@@ -39,23 +39,16 @@ export function targetEnvironmentForLocalEntry(
 }
 
 export type StashPutOutcome =
-  | {
-      readonly _tag: "stored";
-      readonly summary: PromptStashSummary;
-      readonly evictedIds: ReadonlyArray<string>;
-    }
+  | { readonly _tag: "stored"; readonly summary: PromptStashSummary }
   | { readonly _tag: "already-taken" }
   | { readonly _tag: "too-large" }
+  /** The server holds its maximum; the entry stays on this device until there is room. */
+  | { readonly _tag: "full" }
   | { readonly _tag: "failed" };
 
 /** A taken entry lives on a server already, so it leaves the local queue like a stored one. */
 export function applyPutOutcome(id: string, outcome: StashPutOutcome["_tag"]): string[] {
   return outcome === "stored" || outcome === "already-taken" ? [id] : [];
-}
-
-/** The entry's own id never counts: a server that dropped it says so through another path. */
-export function evictedOtherEntries(evictedIds: ReadonlyArray<string>, entryId: string): boolean {
-  return evictedIds.some((id) => id !== entryId);
 }
 
 // The server keeps an upload's suffix when it moves `pending-<suffix>` to `stash-<suffix>`.
@@ -143,8 +136,6 @@ export interface StashSyncPassDeps {
 export interface StashSyncPassResult {
   /** An entry failed in a way a later pass may fix. */
   readonly retry: boolean;
-  /** A put pushed out some other entry. */
-  readonly evicted: boolean;
   readonly tooLarge: ReadonlyArray<string>;
 }
 
@@ -156,7 +147,6 @@ export async function runStashSyncPass(deps: StashSyncPassDeps): Promise<StashSy
   const { drop, upload } = planLocalStashUploads(deps.readEntries(), deps.serverIds);
   if (drop.length > 0) deps.dropEntries(drop);
   let retry = false;
-  let evicted = false;
   const tooLarge: string[] = [];
   for (const entry of upload) {
     if (deps.isHeld(entry.id)) continue;
@@ -185,7 +175,6 @@ export async function runStashSyncPass(deps: StashSyncPassDeps): Promise<StashSy
         outcome = result._tag;
         if (result._tag === "stored") {
           orphaned = uploadsNotKept(attachmentIds, result.summary);
-          if (evictedOtherEntries(result.evictedIds, entry.id)) evicted = true;
         } else if (result._tag === "too-large") {
           tooLarge.push(entry.id);
         } else if (result._tag === "failed") {
@@ -199,7 +188,7 @@ export async function runStashSyncPass(deps: StashSyncPassDeps): Promise<StashSy
       settle(outcome === "stored" ? "stored" : "local");
     }
   }
-  return { retry, evicted, tooLarge };
+  return { retry, tooLarge };
 }
 
 const OTHER_TAB_TAKE_GRACE_MS = 2 * 60 * 1000;

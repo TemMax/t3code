@@ -1,6 +1,7 @@
 import {
   ComposerContextId,
   PROMPT_STASH_CONSUMED_TTL_MS,
+  PROMPT_STASH_MAX_ENTRIES,
   PROMPT_STASH_MAX_ENTRY_JSON_BYTES,
   type PromptStashAttachment,
   type PromptStashEntry,
@@ -358,28 +359,29 @@ it.layer(NodeServices.layer)("PromptStash", (it) => {
     }).pipe(Effect.provide(layerPromptStash)),
   );
 
-  it.effect("evicts only beyond the cap and deletes evicted files", () =>
+  it.effect("refuses a new entry when full and keeps every stored one", () =>
     Effect.gen(function* () {
       const stash = yield* PromptStash.PromptStash;
       const { exists } = yield* dirs;
-      const createdAt = (n: number) => `2026-11-20T10:00:${n.toString().padStart(2, "0")}.000Z`;
       const oldest = [image(100)];
       yield* upload(oldest);
-      assert.deepEqual((yield* stash.put(entry("e00", oldest, createdAt(0)))).evictedIds, []);
-      for (let n = 1; n < 40; n++) {
-        const id = `e${n.toString().padStart(2, "0")}`;
-        assert.deepEqual((yield* stash.put(entry(id, [], createdAt(n)))).evictedIds, []);
+      yield* stash.put(entry("e000", oldest));
+      for (let n = 1; n < PROMPT_STASH_MAX_ENTRIES; n++) {
+        yield* stash.put(entry(`e${n.toString().padStart(3, "0")}`));
       }
-      for (let n = 40; n < 50; n++) {
-        yield* stash.put(entry(`e${n}`, [], createdAt(n)));
-      }
+
+      assert.equal(yield* failureOf(stash.put(entry("overflow"))), "full");
+
       assert.isTrue(yield* exists(`stash-${uuidFor(100)}.png`));
-
-      const result = yield* stash.put(entry("e50", [], createdAt(50)));
-
-      assert.deepEqual(result.evictedIds, ["e00"]);
-      assert.isFalse(yield* exists(`stash-${uuidFor(100)}.png`));
-      assert.equal(yield* failureOf(stash.put(entry("e00", [], createdAt(0)))), "already-taken");
+      const [snapshot] = yield* stash.streamChanges.pipe(Stream.take(1), Stream.runCollect);
+      const ids = snapshot?.upserted.map((summary) => summary.id) ?? [];
+      assert.lengthOf(ids, PROMPT_STASH_MAX_ENTRIES);
+      assert.include(ids, "e000");
+      assert.notInclude(ids, "overflow");
+      // A repeat of a stored entry is not a new one, and room made by a remove is usable.
+      assert.deepEqual((yield* stash.put(entry("e000", oldest))).evictedIds, []);
+      yield* stash.remove({ entryId: "e001" });
+      assert.equal((yield* stash.put(entry("overflow"))).summary.id, "overflow");
     }).pipe(Effect.provide(layerPromptStash)),
   );
 
@@ -623,50 +625,6 @@ it.layer(NodeServices.layer)("PromptStash", (it) => {
           yield* failureOf(stash.take({ entryId: "a", requestId: "r2" })),
           "already-taken",
         );
-      }).pipe(Effect.provide(PromptStash.layer));
-    }).pipe(Effect.provide(layerConfig)),
-  );
-
-  it.effect("a put never evicts its own entry", () =>
-    Effect.gen(function* () {
-      const stash = yield* PromptStash.PromptStash;
-      const { entryPath, fs } = yield* dirs;
-      const createdAt = (n: number) => `2026-11-20T10:00:${n.toString().padStart(2, "0")}.000Z`;
-      for (let n = 0; n < 50; n++) {
-        yield* stash.put(entry(`e${n.toString().padStart(2, "0")}`, [], createdAt(n + 10)));
-      }
-
-      const result = yield* stash.put(entry("late", [], createdAt(0)));
-
-      assert.deepEqual(result.evictedIds, ["e00"]);
-      assert.isTrue(yield* fs.exists(entryPath("late")));
-      assert.deepEqual((yield* stash.put(entry("late", [], createdAt(0)))).summary, result.summary);
-    }).pipe(Effect.provide(layerPromptStash)),
-  );
-
-  it.effect("eviction follows server receipt time, not createdAt", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const { entryPath, fs } = yield* dirs;
-      const createdAt = (n: number) => `2026-11-20T10:00:${n.toString().padStart(2, "0")}.000Z`;
-      // A version-1 file is the bare entry; its receipt time is the file's mtime.
-      yield* fs.writeFileString(
-        entryPath("legacy"),
-        JSON.stringify(entry("legacy", [], createdAt(59))),
-      );
-      const dayAgoSeconds = (NOW_MS - DAY_MS) / 1000;
-      yield* fs.utimes(entryPath("legacy"), dayAgoSeconds, dayAgoSeconds);
-
-      yield* Effect.gen(function* () {
-        const stash = yield* PromptStash.PromptStash;
-        for (let n = 1; n < 50; n++) {
-          yield* TestClock.adjust(1);
-          yield* stash.put(entry(`e${n.toString().padStart(2, "0")}`, [], createdAt(50 - n)));
-        }
-        yield* TestClock.adjust(1);
-        assert.deepEqual((yield* stash.put(entry("e50", [], createdAt(0)))).evictedIds, ["legacy"]);
-        yield* TestClock.adjust(1);
-        assert.deepEqual((yield* stash.put(entry("e51", [], createdAt(0)))).evictedIds, ["e01"]);
       }).pipe(Effect.provide(PromptStash.layer));
     }).pipe(Effect.provide(layerConfig)),
   );

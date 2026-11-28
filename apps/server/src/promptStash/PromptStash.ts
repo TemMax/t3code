@@ -52,7 +52,6 @@ type ConsumedRecord = typeof ConsumedRecord.Type;
 const ConsumedFileJson = Schema.fromJsonString(
   Schema.Struct({ version: Schema.Literal(1), consumed: Schema.Array(ConsumedRecord) }),
 );
-/** `receivedAt` is server time, so eviction order does not trust client clocks. */
 const EntryFileV2 = Schema.Struct({
   version: Schema.Literal(2),
   receivedAt: Schema.Number,
@@ -89,15 +88,6 @@ const toSummary = ({ records: _records, ...summary }: PromptStashEntry): PromptS
 
 const newestFirst = (a: PromptStashSummary, b: PromptStashSummary) =>
   a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1;
-
-const oldestReceivedFirst = (a: StoredEntry, b: StoredEntry) =>
-  a.receivedAt !== b.receivedAt
-    ? a.receivedAt - b.receivedAt
-    : a.entry.id < b.entry.id
-      ? -1
-      : a.entry.id > b.entry.id
-        ? 1
-        : 0;
 
 const storageError = (error: { readonly message: string }) =>
   new PromptStashError({ reason: "storage", detail: error.message });
@@ -440,6 +430,14 @@ const make = Effect.gen(function* () {
       });
     }
 
+    // Never discard a stashed prompt to make room; the user decides what to remove.
+    if (current.entries.size >= PROMPT_STASH_MAX_ENTRIES) {
+      return yield* new PromptStashError({
+        reason: "full",
+        detail: `The stash already holds ${PROMPT_STASH_MAX_ENTRIES} prompts.`,
+      });
+    }
+
     const receivedAt = yield* Clock.currentTimeMillis;
     let entryWriteStarted = false;
     return yield* Effect.gen(function* () {
@@ -472,29 +470,12 @@ const make = Effect.gen(function* () {
         entry: storedEntry,
         receivedAt,
       });
-      const evicted = [...entries.values()]
-        .filter((candidate) => candidate.entry.id !== storedEntry.id)
-        .toSorted(oldestReceivedFirst)
-        .slice(0, Math.max(0, entries.size - PROMPT_STASH_MAX_ENTRIES))
-        .map((candidate) => candidate.entry);
-      let consumed = current.consumed;
-      if (evicted.length > 0) {
-        const nowMs = yield* Clock.currentTimeMillis;
-        const nextConsumed = pruneConsumed(consumed, nowMs);
-        for (const evictedEntry of evicted) {
-          yield* removeAttachmentFiles(evictedEntry);
-          yield* fs.remove(entryPath(evictedEntry.id), { force: true });
-          entries.delete(evictedEntry.id);
-          nextConsumed.set(evictedEntry.id, { entryId: evictedEntry.id, at: nowMs });
-        }
-        yield* writeConsumed(nextConsumed);
-        consumed = nextConsumed;
-      }
-
       const summary = toSummary(storedEntry);
-      const evictedIds = evicted.map((evictedEntry) => evictedEntry.id);
-      yield* commit({ entries, consumed }, { upserted: [summary], removedIds: evictedIds });
-      return { summary, evictedIds };
+      yield* commit(
+        { entries, consumed: current.consumed },
+        { upserted: [summary], removedIds: [] },
+      );
+      return { summary, evictedIds: [] };
     }).pipe(Effect.onError(() => rollbackPut(entry, entryWriteStarted)));
   });
 

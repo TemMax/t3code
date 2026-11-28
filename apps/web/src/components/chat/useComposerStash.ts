@@ -65,10 +65,8 @@ import {
   releasePersistedAttachmentUpload,
   verifyStashedAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
-import { announceEvicted } from "../../promptStash/announceEvicted";
 import { serverStashSummariesAtom } from "../../promptStash/serverStashSummaries";
 import {
-  evictedOtherEntries,
   mergeStashMenuItems,
   stashMenuItemId,
   type StashMenuItem,
@@ -163,6 +161,20 @@ async function downloadStashedImage(
  * The prompt stash: saving the draft aside, restoring or deleting an entry, the badge pulse,
  * and the stash shortcut. Its state lives here so the composer body only wires it up.
  */
+function announceStashFull(max: number): void {
+  toastManager.add({
+    type: "warning",
+    title: m(msg("Stash is full")),
+    description: m(
+      msg(
+        "The stash holds {max} prompts. Restore or delete one to make room; the composer was left as-is.",
+        { max },
+      ),
+    ),
+    data: { hideCopyButton: true },
+  });
+}
+
 export function useComposerStash(input: {
   readonly environmentId: EnvironmentId;
   readonly composerDraftTarget: ChatComposerProps["composerDraftTarget"];
@@ -1134,19 +1146,18 @@ export function useComposerStash(input: {
           },
           { reportFailure: false },
         );
-        if (result._tag === "Success" && !result.value.evictedIds.includes(entryId)) {
+        if (result._tag === "Success") {
           settleUploads(true);
-          if (evictedOtherEntries(result.value.evictedIds, entryId)) {
-            announceEvicted(PROMPT_STASH_MAX_ENTRIES);
-          }
           return;
         }
-        if (result._tag === "Failure") {
-          console.warn(
-            "Prompt stash put failed; stashing locally",
-            squashAtomCommandFailure(result),
-          );
+        const failure = squashAtomCommandFailure(result);
+        // A full server keeps nothing, and a local copy would only wait for the same refusal.
+        if (promptStashErrorReason(failure) === "full") {
+          returnToComposer();
+          announceStashFull(PROMPT_STASH_MAX_ENTRIES);
+          return;
         }
+        console.warn("Prompt stash put failed; stashing locally", failure);
       }
       // Ordering matters in both directions: writing before clearing means a
       // crash or closed tab mid-encode still leaves the prompt recoverable,
@@ -1167,17 +1178,8 @@ export function useComposerStash(input: {
 
       // A full or rejected write kept nothing, so leave the composer untouched.
       if (full) {
-        toastManager.add({
-          type: "warning",
-          title: m(msg("Stash is full")),
-          description: m(
-            msg(
-              "The stash holds {max} prompts. Restore or delete one to make room; the composer was left as-is.",
-              { max: MAX_STASH_ENTRIES },
-            ),
-          ),
-          data: { hideCopyButton: true },
-        });
+        if (cleared) returnToComposer();
+        announceStashFull(MAX_STASH_ENTRIES);
         return;
       }
       if (!written) {

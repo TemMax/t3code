@@ -108,7 +108,7 @@ Rewinding removes later messages from the active thread and provider history (re
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).
 
 - The stash is shared by every device connected to the same server. Prompts stashed while a device is offline move to the server when it reconnects; taking a stashed prompt from the server needs a connection.
-- The shared stash holds 50 prompts and drops the oldest to make room. Prompts kept only on this device (offline, or a server without the shared stash) hold up to 100 in browser storage and are never auto-deleted: when that is full, stashing leaves the composer as it is.
+- The stash holds up to 100 prompts, on the server and on this device alike, and never deletes one to make room. When it is full, stashing leaves the composer as it is; restore or delete a stash first. Prompts stashed offline stay on the device until the server has room.
 - On a server with the shared stash, a stashed prompt with attachments restores in the environment that holds it, and its attachments do not expire. A prompt without attachments restores in any environment.
 - Prompts stashed on this device while offline keep the old rule: uploads expire after 24 hours; use **Attach again** or remove expired files before sending.
 

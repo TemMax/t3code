@@ -22,7 +22,6 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { promptStashCommands } from "../state/promptStash";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentPresentations } from "../state/presentation";
-import { announceEvicted } from "./announceEvicted";
 import {
   retryablePendingTakes,
   runStashSyncPass,
@@ -137,11 +136,12 @@ async function putEntry(
     { environmentId, input },
     { reportFailure: false },
   );
-  if (result._tag === "Success") return { _tag: "stored", ...result.value };
+  if (result._tag === "Success") return { _tag: "stored", summary: result.value.summary };
   const error = squashAtomCommandFailure(result);
   const reason = promptStashErrorReason(error);
   if (reason === "already-taken") return { _tag: "already-taken" };
   if (reason === "entry-too-large") return { _tag: "too-large" };
+  if (reason === "full") return { _tag: "full" };
   console.warn("Prompt stash upload failed", error);
   return { _tag: "failed" };
 }
@@ -209,10 +209,17 @@ async function runPass(): Promise<boolean> {
     if (!(await retryPendingTake(take))) settled = false;
   }
 
+  const serverStashes = get(serverStashSummariesAtom).filter(({ environmentId }) =>
+    connected.has(environmentId),
+  );
   const serverIds = new Set(
-    get(serverStashSummariesAtom)
-      .filter(({ environmentId }) => connected.has(environmentId))
-      .flatMap(({ summaries }) => summaries.map((summary) => summary.id)),
+    serverStashes.flatMap(({ summaries }) => summaries.map((summary) => summary.id)),
+  );
+  // A full server refuses the put, so its entries wait here without uploading their images.
+  const fullEnvironmentIds = new Set<string>(
+    serverStashes
+      .filter(({ summaries }) => summaries.length >= PROMPT_STASH_MAX_ENTRIES)
+      .map(({ environmentId }) => environmentId),
   );
   const store = usePromptStashStore.getState();
   const result = await runStashSyncPass({
@@ -220,7 +227,11 @@ async function runPass(): Promise<boolean> {
     serverIds,
     targetFor: (entry) => {
       const environmentId = localEntryTarget(entry);
-      return environmentId !== null && writable.has(environmentId) ? environmentId : null;
+      return environmentId !== null &&
+        writable.has(environmentId) &&
+        !fullEnvironmentIds.has(environmentId)
+        ? environmentId
+        : null;
     },
     isHeld: (entryId) => takingEntryIds.has(entryId) || tooLargeEntryIds.has(entryId),
     uploadImages: uploadEntryImages,
@@ -236,7 +247,6 @@ async function runPass(): Promise<boolean> {
       });
     },
   });
-  if (result.evicted) announceEvicted(PROMPT_STASH_MAX_ENTRIES);
   for (const entryId of result.tooLarge) {
     tooLargeEntryIds.add(entryId);
     toastManager.add({
