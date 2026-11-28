@@ -1152,7 +1152,7 @@ export function useComposerStash(input: {
       // crash or closed tab mid-encode still leaves the prompt recoverable,
       // while clearing before the async image work means edits typed during
       // encoding are not wiped.
-      const { evicted, written, durable } = stashEntryToQueue({
+      const { full, written, durable } = stashEntryToQueue({
         id: entryId,
         createdAt,
         prompt,
@@ -1165,9 +1165,21 @@ export function useComposerStash(input: {
         environmentId,
       });
 
-      // If it was rejected (quota) the store has already rolled itself back,
-      // so leave the composer untouched rather than making it the second
-      // casualty of a reload.
+      // A full or rejected write kept nothing, so leave the composer untouched.
+      if (full) {
+        toastManager.add({
+          type: "warning",
+          title: m(msg("Stash is full")),
+          description: m(
+            msg(
+              "The stash holds {max} prompts. Restore or delete one to make room; the composer was left as-is.",
+              { max: MAX_STASH_ENTRIES },
+            ),
+          ),
+          data: { hideCopyButton: true },
+        });
+        return;
+      }
       if (!written) {
         if (cleared) returnToComposer();
         toastManager.add({
@@ -1197,17 +1209,6 @@ export function useComposerStash(input: {
 
       if (!cleared) clearStashedComposer();
       settleUploads(false);
-
-      if (evicted) {
-        for (const file of evicted.files ?? []) {
-          releasePersistedAttachmentUpload({
-            id: file.id,
-            environmentId: file.environmentId,
-            attachmentId: file.attachmentId,
-          });
-        }
-        announceEvicted(MAX_STASH_ENTRIES);
-      }
 
       // Images are re-encoded for the stash rather than stored verbatim: the
       // composer allows up to 10MB per image, but localStorage gives the whole

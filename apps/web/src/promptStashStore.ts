@@ -18,7 +18,8 @@ const ORPHANED_PENDING_IMAGES_AGE_MS = 2 * 60 * 1000;
 // The server answers a repeated take with the first result for this long.
 const PENDING_TAKE_TTL_MS = 24 * 60 * 60 * 1000;
 
-export const MAX_STASH_ENTRIES = 20;
+// A sanity bound; storage quota is the real limit and reports its own failure.
+export const MAX_STASH_ENTRIES = 100;
 // Share localStorage's ~5MB quota with drafts; record oversized attachments in droppedImageNames.
 export const MAX_STASH_ENTRY_ATTACHMENT_CHARS = 2_700_000;
 
@@ -202,8 +203,9 @@ interface PromptStashStoreState {
   addPendingTake: (take: Omit<PendingStashTake, "at">) => void;
   removePendingTake: (requestId: string) => void;
   stashEntry: (entry: PromptStashEntry) => {
-    evicted: PromptStashEntry | null;
-    /** False when the write failed outright (e.g. quota); nothing was kept. */
+    /** True when the stash already holds MAX_STASH_ENTRIES; nothing was written. */
+    full: boolean;
+    /** False when the write failed outright (e.g. quota or a full stash); nothing was kept. */
     written: boolean;
     /** False for failed writes or in-memory fallback; the entry will not survive reload. */
     durable: boolean;
@@ -240,17 +242,20 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
     set(() => ({ pendingTakes }));
   },
   stashEntry: (entry) => {
-    const nextEntries = [entry, ...latestEntries(get().entries)];
-    const evicted = nextEntries.length > MAX_STASH_ENTRIES ? (nextEntries.pop() ?? null) : null;
+    const currentEntries = latestEntries(get().entries);
+    // Never discard a stashed prompt to make room; the user decides what to remove.
+    if (currentEntries.length >= MAX_STASH_ENTRIES) {
+      return { full: true, written: false, durable: false };
+    }
+    const nextEntries = [entry, ...currentEntries];
     const { written, durable } = persistEntries(nextEntries);
-    // Failed writes must not duplicate the intact composer; eviction also commits only on success.
+    // Failed writes must not duplicate the intact composer.
     if (!written) {
-      return { evicted: null, written: false, durable: false };
+      return { full: false, written: false, durable: false };
     }
     if (entry.pendingImageCount) encodingEntryIds.add(entry.id);
-    if (evicted) encodingEntryIds.delete(evicted.id);
     set(() => ({ entries: nextEntries }));
-    return { evicted, written: true, durable };
+    return { full: false, written: true, durable };
   },
   takeEntry: (entryId) => {
     const entries = latestEntries(get().entries);
