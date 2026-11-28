@@ -855,6 +855,24 @@ describe("server prompt stash", () => {
       .dropEntries(usePromptStashStore.getState().entries.map((entry) => entry.id));
   });
 
+  it("a full server stash leaves the prompt in the composer", async () => {
+    const thread = threadWithHistory("thread-stash-full", 1);
+    using _stash = serveServerStash();
+    using _fullPut = answerRpc(WS_METHODS.promptStashPut, () =>
+      Effect.fail(new PromptStashError({ reason: "full", detail: "The stash is full" })),
+    );
+    using _environment = installFakeEnvironment([thread]);
+    await using _app = await openStashThread(thread);
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await insertText("Nowhere to go");
+    await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
+
+    await expect.element(page.getByText("Stash is full")).toBeVisible();
+    expect(editor.element().textContent).toContain("Nowhere to go");
+    expect(usePromptStashStore.getState().entries).toEqual([]);
+  });
+
   it("a take that loses its reply twice comes back to the stash after reconnect", async () => {
     const thread = threadWithHistory("thread-stash-lost-take", 1);
     using stash = serveServerStash([textStashEntry("stash-lost-take", "Lost on the way")]);

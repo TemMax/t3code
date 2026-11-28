@@ -102,7 +102,6 @@ const image = (id: string): PromptStashEntry["attachments"][number] => ({
 function stored(...attachmentIds: string[]): StashPutOutcome {
   return {
     _tag: "stored",
-    evictedIds: [],
     summary: {
       id: "summary",
       createdAt: "2026-11-21T12:00:00.000Z",
@@ -155,7 +154,7 @@ function fakePass(
 describe("runStashSyncPass", () => {
   it("plans from storage, not memory", async () => {
     const pass = fakePass([entry("from-storage", { attachments: [image("shot")] })]);
-    expect(await pass.run()).toEqual({ retry: false, evicted: false, tooLarge: [] });
+    expect(await pass.run()).toEqual({ retry: false, tooLarge: [] });
     expect(pass.calls).toEqual({ puts: ["from-storage"], deleted: [], dropped: ["from-storage"] });
   });
 
@@ -204,7 +203,15 @@ describe("runStashSyncPass", () => {
     const pass = fakePass([entry("huge", { attachments: [image("shot")] })], {
       put: async () => ({ _tag: "too-large" }),
     });
-    expect(await pass.run()).toEqual({ retry: false, evicted: false, tooLarge: ["huge"] });
+    expect(await pass.run()).toEqual({ retry: false, tooLarge: ["huge"] });
+    expect(pass.calls).toMatchObject({ deleted: ["pending-shot"], dropped: [] });
+  });
+
+  it("keeps an entry the full server refused, without retrying", async () => {
+    const pass = fakePass([entry("waiting", { attachments: [image("shot")] })], {
+      put: async () => ({ _tag: "full" }),
+    });
+    expect(await pass.run()).toEqual({ retry: false, tooLarge: [] });
     expect(pass.calls).toMatchObject({ deleted: ["pending-shot"], dropped: [] });
   });
 });
