@@ -2830,6 +2830,25 @@ effectIt.effect("agent notes stay pending when the turn start fails", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+effectIt.effect("agent notes stay pending when marking them delivered fails", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+  harness.dispatch.mockImplementationOnce(() => Effect.die("event store is unavailable"));
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+
+    yield* start();
+    expect(harness.startTurn).toHaveBeenCalledTimes(1);
+    expect(harness.pendingNoteIds()).toEqual(["note-1"]);
+
+    yield* start();
+    expect(harness.startTurn.mock.calls[1]?.[0].message.text).toContain(
+      otherWorkerNote("Schema is merged."),
+    );
+    expect(harness.pendingNoteIds()).toEqual([]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 effectIt.effect("agent notes wait for the next prompted turn", () => {
   const harness = makeLocalCommandHarness({ text: "", manualContinuation: true, group: "worker" });
   harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));

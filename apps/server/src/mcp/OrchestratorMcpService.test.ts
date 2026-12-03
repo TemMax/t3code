@@ -5855,6 +5855,18 @@ describe("OrchestratorMcpService thread lookup", () => {
       }),
     );
 
+    it.effect("a retried note keeps one command id", () =>
+      Effect.gen(function* () {
+        const input = { threadId: lead.id, message: "Half done.", clientRequestId: "retry-1" };
+        const first = yield* send(as(worker), input);
+        const second = yield* send(as(worker), input);
+        const other = yield* send(as(worker), { ...input, clientRequestId: "retry-2" });
+        assert.isDefined(first.notes[0]?.commandId);
+        assert.equal(second.notes[0]?.commandId, first.notes[0]?.commandId);
+        assert.notEqual(other.notes[0]?.commandId, first.notes[0]?.commandId);
+      }),
+    );
+
     it.effect("a note cannot carry an output schema", () =>
       Effect.gen(function* () {
         for (const extra of [{ outputSchema: { type: "object" } }, { freshContext: true }]) {

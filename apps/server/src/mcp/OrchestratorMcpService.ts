@@ -3872,6 +3872,15 @@ const make = Effect.gen(function* () {
           .noteToThread({
             targetThreadId: input.threadId,
             text: input.message,
+            ...(input.clientRequestId === undefined
+              ? {}
+              : {
+                  commandId: stableCommandId({
+                    scope,
+                    requestKey: input.clientRequestId,
+                    operation: "thread-note",
+                  }),
+                }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             ...(parent === undefined && scope.client?.senderThread !== undefined
               ? { linkedSender: scope.client.senderThread }

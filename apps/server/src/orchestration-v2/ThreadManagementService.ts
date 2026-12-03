@@ -502,6 +502,8 @@ export interface ThreadManagementServiceShape {
   readonly noteToThread: (input: {
     readonly targetThreadId: ThreadId;
     readonly text: string;
+    /** A stable id makes a retried send record the note once. */
+    readonly commandId?: CommandId;
     readonly senderThreadId?: ThreadId;
     readonly linkedSender?: OrchestrationV2LinkedSender;
   }) => Effect.Effect<{ readonly noteId: string }, ThreadManagementFailure>;
@@ -1076,9 +1078,9 @@ const make = Effect.gen(function* () {
   const noteToThread: ThreadManagementServiceShape["noteToThread"] = Effect.fn(
     "ThreadManagementService.noteToThread",
   )(function* (input) {
-    const commandId = CommandId.make(
-      `server:thread-note:${yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())}`,
-    );
+    const commandId =
+      input.commandId ??
+      CommandId.make(`server:thread-note:${yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())}`);
     yield* dispatch({
       type: "thread.note.submit",
       commandId,

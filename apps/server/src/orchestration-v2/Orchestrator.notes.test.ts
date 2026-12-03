@@ -297,6 +297,27 @@ it.effect("noteToThread records a note", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a retried note with the same command id is recorded once", () =>
+  Effect.gen(function* () {
+    const { threads, threadId, create, pending } = yield* harness;
+    yield* create("lead");
+    yield* create("worker");
+    const send = threads.noteToThread({
+      targetThreadId: threadId("lead"),
+      senderThreadId: threadId("worker"),
+      commandId: CommandId.make("notes-retried-send"),
+      text: "Half done.",
+    });
+    const first = yield* send;
+    const second = yield* send;
+    assert.equal(second.noteId, first.noteId);
+    assert.deepEqual(
+      (yield* pending("lead")).map((entry) => entry.id),
+      [first.noteId],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("deleting the receiver removes its notes", () =>
   Effect.gen(function* () {
     const { orchestrator, threadId, create, note, pending } = yield* harness;
