@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
 
+import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import {
@@ -21,9 +22,13 @@ export function BoardCard(props: {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const openPrLink = useOpenPrLink(scopeThreadRef(environmentId, card.threadId));
   const [briefOpen, setBriefOpen] = useState(false);
   const presentation = presentBoardCard(card, messages);
-  const clampable = card.brief !== null && card.brief.length > BOARD_BRIEF_CLAMP_CHARS;
+  // Two short lines fit the clamp; a third line is cut even when the text is short.
+  const clampable =
+    card.brief !== null &&
+    (card.brief.length > BOARD_BRIEF_CLAMP_CHARS || card.brief.split("\n").length > 2);
 
   return (
     <li
@@ -60,8 +65,9 @@ export function BoardCard(props: {
           const word = presentPullRequestWord(pullRequest, messages);
           return (
             <a
-              key={pullRequest.number}
+              key={pullRequest.url}
               href={pullRequest.url}
+              onClick={(event) => openPrLink(event, pullRequest.url)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 rounded-full border border-border px-1.5 hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
