@@ -212,6 +212,9 @@ import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { pendingNoteCountOf } from "@t3tools/client-runtime/state/thread-notes";
+import { ThreadAgentNotesBar } from "./ThreadAgentNotesBar";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadGroupStrip } from "./ThreadGroupStrip";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
@@ -1757,6 +1760,13 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {pendingNoteCountOf(props.selectedThread) > 0 ? (
+                      <ThreadAgentNotesBar
+                        threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+                        count={pendingNoteCountOf(props.selectedThread)}
+                        updatedAt={props.selectedThread.pendingNotesUpdatedAt ?? null}
+                      />
+                    ) : null}
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}
