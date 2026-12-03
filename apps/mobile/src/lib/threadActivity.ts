@@ -567,6 +567,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
       case "subagent":
       case "delegated_task":
       case "group_worker":
+      case "agent_notes":
         return "hammer";
       case "command":
         return "command";

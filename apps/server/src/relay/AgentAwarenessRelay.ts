@@ -126,6 +126,8 @@ function shouldPublishAgentAwarenessEvent(
     case "board.topic-updated":
     case "board.topic-removed":
     case "thread.board-visit-recorded":
+    case "thread.note-recorded":
+    case "thread.notes-delivered":
     case "thread.marked-unread":
     case "thread.runtime-mode-updated":
     case "thread.interaction-mode-updated":

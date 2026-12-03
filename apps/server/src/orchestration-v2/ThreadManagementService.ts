@@ -485,6 +485,7 @@ export interface ThreadManagementServiceShape {
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listGroupMemberThreadIds: Orchestrator.OrchestratorV2["Service"]["listGroupMemberThreadIds"];
   readonly getThreadBoard: Orchestrator.OrchestratorV2["Service"]["getThreadBoard"];
+  readonly getThreadNotes: Orchestrator.OrchestratorV2["Service"]["getThreadNotes"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
@@ -2020,6 +2021,7 @@ const make = Effect.gen(function* () {
     getThreadShell: orchestrator.getThreadShell,
     listGroupMemberThreadIds: orchestrator.listGroupMemberThreadIds,
     getThreadBoard: orchestrator.getThreadBoard,
+    getThreadNotes: orchestrator.getThreadNotes,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(
       function (threadId) {
         return ensureProjectionTranscript(threadId).pipe(

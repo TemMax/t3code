@@ -498,6 +498,9 @@ export interface OrchestratorV2Shape {
   readonly getThreadBoard: (input: {
     readonly threadId: ThreadId;
   }) => Effect.Effect<OrchestrationV2ThreadBoard, OrchestratorV2Error>;
+  readonly getThreadNotes: (input: {
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<OrchestrationV2ThreadNotes, OrchestratorV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, OrchestratorV2Error>;
@@ -587,6 +590,9 @@ export interface OrchestratorV2Shape {
 
 export type OrchestrationV2ThreadBoard =
   typeof OrchestrationV2RpcSchemas.getThreadBoard.output.Type;
+
+export type OrchestrationV2ThreadNotes =
+  typeof OrchestrationV2RpcSchemas.getThreadNotes.output.Type;
 
 const emptyThreadBoard: OrchestrationV2ThreadBoard = {
   leadThreadId: null,
@@ -788,6 +794,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.interrupt.unresponsive":
     case "thread.stop":
     case "provider.switch":
+    case "thread.note.submit":
+    case "thread.notes.deliver":
       return command.threadId;
     case "delegated_task.request":
     case "delegated_task.remote.request":
@@ -17026,6 +17034,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.guest-message.dismiss":
         yield* dispatchGuestShare(command, events, effects);
         break;
+      case "thread.note.submit":
+      case "thread.notes.deliver":
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Notes are not available yet.",
+        });
       case "provider-session.detach":
         yield* dispatchProviderSessionDetach(command, events, effects);
         break;
@@ -18398,6 +18413,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           authorInGroup: board.authorInGroup(topic),
         })),
       };
+    }),
+    getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function* () {
+      return { notes: [] };
     }),
     getThreadProjection: Effect.fn("OrchestratorV2.getThreadProjection")(function (threadId) {
       return projectionStore

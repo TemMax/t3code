@@ -589,6 +589,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** The lead asked for this worker's report at once instead of with the whole group's. */
   groupReportNow: Schema.optional(Schema.Boolean),
   boardTopicCount: Schema.optional(NonNegativeInt),
+  pendingNoteCount: Schema.optional(NonNegativeInt),
+  pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardViewedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -663,6 +665,29 @@ export const OrchestrationV2BoardTopic = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type OrchestrationV2BoardTopic = typeof OrchestrationV2BoardTopic.Type;
+
+export const THREAD_NOTE_TEXT_MAX = 2_000;
+export const THREAD_PENDING_NOTE_LIMIT = 20;
+
+/** `threadId` is the thread that receives the note. */
+export const OrchestrationV2ThreadNote = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(THREAD_NOTE_TEXT_MAX)),
+  createdAt: IsoDateTime,
+  deliveredRunId: Schema.NullOr(RunId),
+  deliveredAt: Schema.NullOr(IsoDateTime),
+});
+export type OrchestrationV2ThreadNote = typeof OrchestrationV2ThreadNote.Type;
+
+const OrchestrationV2ThreadNotesDelivered = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  noteIds: Schema.Array(TrimmedNonEmptyString),
+  deliveredAt: IsoDateTime,
+});
 
 const OrchestrationV2BoardTopicRemoved = Schema.Struct({ topicId: TrimmedNonEmptyString });
 
@@ -1580,6 +1605,11 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       /** One key per reported worker run, so a held report is sent once. Older reports omit it. */
       reportKeys: Schema.optional(Schema.Array(Schema.String)),
     }),
+    Schema.Struct({
+      kind: Schema.Literal("agent_notes"),
+      noteIds: Schema.Array(TrimmedNonEmptyString),
+      senderThreadIds: Schema.Array(ThreadId),
+    }),
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),
@@ -2318,6 +2348,16 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.note-recorded"),
+    payload: OrchestrationV2ThreadNote,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.notes-delivered"),
+    payload: OrchestrationV2ThreadNotesDelivered,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("board.topic-removed"),
     payload: OrchestrationV2BoardTopicRemoved,
   }),
@@ -2579,6 +2619,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   groupOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   groupLaunchedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   boardTopicCount: Schema.optional(NonNegativeInt),
+  pendingNoteCount: Schema.optional(NonNegativeInt),
+  pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardViewedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3306,6 +3348,16 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("board.topic-updated"),
     payload: OrchestrationV2BoardTopic,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.note-recorded"),
+    payload: OrchestrationV2ThreadNote,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.notes-delivered"),
+    payload: OrchestrationV2ThreadNotesDelivered,
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
@@ -4052,6 +4104,21 @@ const OrchestrationV2InternalCommand = Schema.Union([
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.note.submit"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    text: OrchestrationV2ThreadNote.fields.text,
+    senderThreadId: Schema.optional(ThreadId),
+    linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.notes.deliver"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    noteIds: Schema.Array(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.activity.record"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4295,6 +4362,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadTitles: "orchestration.getThreadTitles",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getThreadBoard: "orchestration.getThreadBoard",
+  getThreadNotes: "orchestration.getThreadNotes",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
@@ -4995,6 +5063,10 @@ export const OrchestrationV2RpcSchemas = {
         Schema.Struct({ ...OrchestrationV2BoardTopic.fields, authorInGroup: Schema.Boolean }),
       ),
     }),
+  },
+  getThreadNotes: {
+    input: Schema.Struct({ threadId: ThreadId }),
+    output: Schema.Struct({ notes: Schema.Array(OrchestrationV2ThreadNote) }),
   },
   getWorktreeThreadIds: {
     input: OrchestrationV2GetWorktreeThreadIdsInput,

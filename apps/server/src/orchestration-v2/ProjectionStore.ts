@@ -1126,6 +1126,8 @@ export function applyToProjection(
     case "board.topic-updated":
     case "board.topic-removed":
     case "thread.board-visit-recorded":
+    case "thread.note-recorded":
+    case "thread.notes-delivered":
       return projection;
     case "run.created":
     case "run.updated":
@@ -3596,6 +3598,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "board.topic-updated" &&
             event.type !== "board.topic-removed" &&
             event.type !== "thread.board-visit-recorded" &&
+            event.type !== "thread.note-recorded" &&
+            event.type !== "thread.notes-delivered" &&
             event.type !== "thread.marked-unread" &&
             event.type !== "thread.metadata-updated" &&
             event.type !== "thread.pull-request-synced" &&

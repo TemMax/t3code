@@ -592,7 +592,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
-  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "note"])),
   wake: Schema.optional(OrchestratorMcpGroupWake),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
@@ -620,6 +620,14 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
+
+export const OrchestratorMcpThreadNoteResult = Schema.Struct({
+  threadId: ThreadId,
+  link: OrchestratorMcpThreadSendResult.fields.link,
+  delivery: Schema.Literal("noted"),
+  noteId: TrimmedNonEmptyString,
+});
+export type OrchestratorMcpThreadNoteResult = typeof OrchestratorMcpThreadNoteResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
