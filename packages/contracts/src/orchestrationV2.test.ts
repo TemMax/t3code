@@ -26,7 +26,10 @@ import {
   OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
+  OrchestrationV2ThreadNote,
   OrchestrationV2TurnItemJson,
+  THREAD_NOTE_TEXT_MAX,
+  THREAD_PENDING_NOTE_LIMIT,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -723,6 +726,79 @@ describe("background work kinds from older or newer servers", () => {
       decodeOrchestrationV2ProviderThreadJson({
         ...encodeOrchestrationV2ProviderThreadJson(providerThread),
         pendingBackgroundTasks: [{ taskId: "", kind: "command" }],
+      }),
+    ).toThrow();
+  });
+
+  it("thread note: unknown notification source", () => {
+    const item = decodeOrchestrationV2TurnItemJson({
+      ...storedNotification({ kind: "future_kind", noteIds: ["note-1"] }),
+      summary: "Notes from other agents",
+      detail: "Two notes arrived.",
+    });
+    expect(item).toMatchObject({
+      type: "notification",
+      source: { kind: "background_task" },
+      summary: "Notes from other agents",
+      detail: "Two notes arrived.",
+    });
+  });
+});
+
+describe("thread notes", () => {
+  const noteCodec = Schema.toCodecJson(OrchestrationV2ThreadNote);
+  const decodeNote = Schema.decodeUnknownSync(noteCodec);
+  const encodeNote = Schema.encodeSync(noteCodec);
+  const pendingNote = {
+    id: "note-1",
+    threadId: "thread-receiver",
+    senderThreadId: "thread-sender",
+    text: "The API moved to v2; rebase before you push.",
+    createdAt: "2026-12-03T10:00:00.000Z",
+    deliveredRunId: null,
+    deliveredAt: null,
+  };
+
+  it("thread note: decodes a pending and a delivered note", () => {
+    const deliveredNote = {
+      id: "note-2",
+      threadId: "thread-receiver",
+      linkedSender: {
+        environmentId: "environment-linked",
+        threadId: "thread-remote",
+        title: "Remote worker",
+      },
+      text: "Schema review is done.",
+      createdAt: "2026-12-03T10:00:00.000Z",
+      deliveredRunId: "run-1",
+      deliveredAt: "2026-12-03T10:05:00.000Z",
+    };
+    for (const note of [pendingNote, deliveredNote]) {
+      expect(encodeNote(decodeNote(note))).toEqual(note);
+    }
+  });
+
+  it("thread note: refuses text over the limit", () => {
+    expect(THREAD_PENDING_NOTE_LIMIT).toBe(20);
+    expect(
+      decodeNote({ ...pendingNote, text: "x".repeat(THREAD_NOTE_TEXT_MAX) }).text,
+    ).toHaveLength(THREAD_NOTE_TEXT_MAX);
+    expect(() =>
+      decodeNote({ ...pendingNote, text: "x".repeat(THREAD_NOTE_TEXT_MAX + 1) }),
+    ).toThrow();
+  });
+
+  it("thread note: clients cannot dispatch note commands", () => {
+    const decodeClientCommand = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestrationV2Command),
+    );
+    expect(() =>
+      decodeClientCommand({
+        type: "thread.note.submit",
+        commandId: "command-note",
+        threadId: "thread-receiver",
+        text: "Rebase before you push.",
+        senderThreadId: "thread-sender",
       }),
     ).toThrow();
   });

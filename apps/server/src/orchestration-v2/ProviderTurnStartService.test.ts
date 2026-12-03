@@ -27,6 +27,7 @@ import {
   TurnItemId,
   ProjectId,
   type OrchestrationV2BoardTopic,
+  type OrchestrationV2ThreadNote,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationV2ThreadProjection,
@@ -84,6 +85,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
@@ -243,6 +245,7 @@ function startWithMissingWorktree(
         }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+        Layer.mock(Orchestrator.OrchestratorV2)({}),
       ),
     ),
   );
@@ -1396,6 +1399,19 @@ function makeLocalCommandHarness(input: {
       projection.runs.find((candidate) => candidate.id === id),
     ),
   );
+  let notes: ReadonlyArray<OrchestrationV2ThreadNote> = [];
+  const dispatch = vi.fn<Orchestrator.OrchestratorV2["Service"]["dispatch"]>((command) =>
+    Effect.sync(() => {
+      if (command.type === "thread.notes.deliver") {
+        notes = notes.map((note) =>
+          command.noteIds.includes(note.id)
+            ? { ...note, deliveredRunId: command.runId, deliveredAt: DateTime.formatIso(now) }
+            : note,
+        );
+      }
+      return { sequence: 0, storedEvents: [] };
+    }),
+  );
   const recreatedBeforeDispatch = { pending: input.recreatedBeforeDispatch === true };
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
@@ -1465,6 +1481,8 @@ function makeLocalCommandHarness(input: {
             ),
           listBoardTopics: (leadId) =>
             Effect.succeed(boardTopics.filter((topic) => topic.leadThreadId === leadId)),
+          listPendingThreadNotes: () =>
+            Effect.succeed(notes.filter((note) => note.deliveredRunId === null)),
           getTurnStartHistory: () =>
             startsTurns || input.previousTurn !== undefined
               ? Effect.succeed([])
@@ -1501,11 +1519,27 @@ function makeLocalCommandHarness(input: {
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
         }),
+        Layer.mock(Orchestrator.OrchestratorV2)({ dispatch }),
       ),
     ),
   );
   return {
     layer,
+    dispatch,
+    addNote: (note: Pick<OrchestrationV2ThreadNote, "id" | "text" | "senderThreadId">) => {
+      notes = [
+        ...notes,
+        {
+          ...note,
+          threadId,
+          createdAt: DateTime.formatIso(now),
+          deliveredRunId: null,
+          deliveredAt: null,
+        },
+      ];
+    },
+    pendingNoteIds: () =>
+      notes.filter((note) => note.deliveredRunId === null).map((note) => note.id),
     interruptRun,
     settledRuns,
     getThreadRecords,
@@ -2602,7 +2636,7 @@ const workerGroupSummary = (other: string) =>
     "- Lead (lead): idle",
     `- Other: ${other}`,
     "- Me (you): working",
-    "Messages between group members are queued until the receiver's turn ends; read details with t3_thread_read.",
+    "A worker's message to its lead is a note read at the lead's next turn; mode \"queue\" starts a turn. Read details with t3_thread_read.",
   ].join("\n");
 
 /** Starts the harness run again on one service, so the service keeps what it delivered. */
@@ -2638,8 +2672,8 @@ effectIt.effect("prepends the group summary once and again only after the group 
 
 const workerBoardSummary = (updates: string) =>
   workerGroupSummary("working").replace(
-    "\nMessages",
-    `\nBoard updates: ${updates}\nRead the board with t3_thread_board.\nMessages`,
+    "\nA worker's",
+    `\nBoard updates: ${updates}\nRead the board with t3_thread_board.\nA worker's`,
   );
 
 effectIt.effect(
@@ -2742,6 +2776,129 @@ effectIt.effect("leaves a thread outside any group unchanged", () =>
     expect(harness.startRootRun.mock.calls[0]?.[0].session.startTurn).toBe(harness.startTurn);
   }),
 );
+
+const otherWorkerId = ThreadId.make("group-worker");
+const otherWorkerNote = (text: string) =>
+  [
+    "Notes from other agents since your last turn. They did not start a turn; answer one with t3_thread_send only if it needs an answer:",
+    `- From T3 thread "group-worker" ("Other"): ${text}`,
+  ].join("\n");
+const deliveredNotes = (harness: ReturnType<typeof makeLocalCommandHarness>) =>
+  harness.dispatch.mock.calls.flatMap(([command]) =>
+    command.type === "thread.notes.deliver" ? [[command.runId, command.noteIds]] : [],
+  );
+
+effectIt.effect("agent notes are prepended once and marked delivered", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+    const runId = harness.projection().runs.at(-1)!.id;
+
+    yield* start();
+    expect(deliveredNotes(harness)).toEqual([[runId, ["note-1"]]]);
+    yield* start();
+
+    expect(
+      harness.startTurn.mock.calls[0]?.[0].message.text.startsWith(
+        `${otherWorkerNote("Schema is merged.")}\n\n`,
+      ),
+    ).toBe(true);
+    expect(harness.startTurn.mock.calls[1]?.[0].message.text).toBe("Next step");
+    expect(deliveredNotes(harness)).toHaveLength(1);
+    expect(harness.pendingNoteIds()).toEqual([]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+effectIt.effect("agent notes stay pending when the turn start fails", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+  harness.startTurn.mockImplementationOnce(() => Effect.die("provider refused the turn"));
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+
+    yield* Effect.exit(start());
+    expect(harness.startTurn).toHaveBeenCalledTimes(1);
+    expect(deliveredNotes(harness)).toEqual([]);
+    expect(harness.pendingNoteIds()).toEqual(["note-1"]);
+
+    yield* start();
+    expect(harness.startTurn.mock.calls[1]?.[0].message.text).toContain(
+      otherWorkerNote("Schema is merged."),
+    );
+    expect(harness.pendingNoteIds()).toEqual([]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+effectIt.effect("agent notes stay pending when marking them delivered fails", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+  harness.dispatch.mockImplementationOnce(() => Effect.die("event store is unavailable"));
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+
+    yield* start();
+    expect(harness.startTurn).toHaveBeenCalledTimes(1);
+    expect(harness.pendingNoteIds()).toEqual(["note-1"]);
+
+    yield* start();
+    expect(harness.startTurn.mock.calls[1]?.[0].message.text).toContain(
+      otherWorkerNote("Schema is merged."),
+    );
+    expect(harness.pendingNoteIds()).toEqual([]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+effectIt.effect("agent notes wait for the next prompted turn", () => {
+  const harness = makeLocalCommandHarness({ text: "", manualContinuation: true, group: "worker" });
+  harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+    const resumed = harness.projection();
+    const prompted = (text: string) => ({
+      ...resumed,
+      runs: resumed.runs.map(({ manualContinuationOfRunId: _resumed, ...run }) => run),
+      messages: resumed.messages.map((message) => ({ ...message, text })),
+    });
+
+    // The first turn takes the group summary, so later turns carry only the notes.
+    yield* start(prompted("Warm up"));
+    harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+    yield* start();
+    yield* start(prompted("/review"));
+    expect(deliveredNotes(harness)).toEqual([]);
+    expect(harness.pendingNoteIds()).toEqual(["note-1"]);
+    yield* start(prompted("Next step"));
+
+    expect(
+      harness.startTurn.mock.calls
+        .slice(1)
+        .map(([turn]) => [turn.resume === true, turn.message.text]),
+    ).toEqual([
+      [true, ""],
+      [false, "/review"],
+      [false, withInlineContext(otherWorkerNote("Schema is merged."), "Next step")],
+    ]);
+    expect(harness.pendingNoteIds()).toEqual([]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+effectIt.effect("agent notes come before the group summary", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "worker" });
+  harness.addNote({ id: "note-1", senderThreadId: otherWorkerId, text: "Schema is merged." });
+  return Effect.gen(function* () {
+    yield* harness.start;
+
+    const text = withInlineContext(
+      `${otherWorkerNote("Schema is merged.")}\n\n${workerGroupSummary("working")}`,
+      "Next step",
+    );
+    expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([text]);
+    expect(harness.startTurn.mock.calls[0]?.[0].inlineContextLength).toBe(
+      text.length - "Next step".length,
+    );
+  });
+});
 
 effectIt.effect.each([
   { scheduled: false, status: "superseded" },

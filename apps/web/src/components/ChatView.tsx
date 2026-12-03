@@ -214,6 +214,8 @@ import {
 import { threadPullRequestPanelTarget } from "./pullRequest/pullRequestDetail.logic";
 import { LinkPullRequestDialogHost } from "./pullRequest/LinkPullRequestDialog";
 import { GuestPendingMessages } from "./chat/GuestShareControls";
+import { PendingAgentNotes } from "./chat/PendingAgentNotes";
+import { pendingNoteCountOf } from "@t3tools/client-runtime/state/thread-notes";
 import { useDeviceState } from "~/state/device";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
@@ -3257,6 +3259,7 @@ export default function ChatView(props: ChatViewProps) {
       message.status === "pending" ? [message.id] : [],
     ) ?? [];
   const pendingGuestMessageCount = pendingGuestMessageIds.length;
+  const pendingAgentNoteCount = pendingNoteCountOf(serverThread);
   const pendingGuestMessageKey = pendingGuestMessageIds.join(",");
   const previousPendingGuestMessagesRef = useRef({
     threadKey: routeThreadKey,
@@ -3384,6 +3387,7 @@ export default function ChatView(props: ChatViewProps) {
     !hasThreadNow &&
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
+    pendingAgentNoteCount === 0 &&
     !hasQueuedTurns ? null : (
       <>
         {pendingHandoff === null ? null : (
@@ -3404,6 +3408,15 @@ export default function ChatView(props: ChatViewProps) {
           goal={goalNow}
         />
         {threadStatusLine}
+        {pendingAgentNoteCount > 0 && serverThread ? (
+          <PendingAgentNotes
+            threadRef={routeThreadRef}
+            count={pendingAgentNoteCount}
+            updatedAt={serverThread.pendingNotesUpdatedAt ?? null}
+            cwd={gitCwd ?? undefined}
+            onOpenThread={onOpenRelatedThreadStable}
+          />
+        ) : null}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
             threadRef={scopeThreadRef(activeThread.environmentId, activeThread.id)}

@@ -68,7 +68,9 @@ it.effect.each([
         ) VALUES ('topic-1', 'lead-1', 'schema', ${updatedAt}, ${updatedAt}, '{}')
       `;
 
-      const executed = (yield* runMigrations()).map(([id, name]) => `${id}_${name}`);
+      const executed = (yield* runMigrations({ toMigrationInclusive: 120 })).map(
+        ([id, name]) => `${id}_${name}`,
+      );
       assert.equal(executed[0], firstUpstream);
       assert.equal(executed.at(-1), "120_GroupBoard");
       assert.equal(executed.length, 120 - recordedId + 1);

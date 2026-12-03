@@ -51,6 +51,35 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it("an agent notes notification is a standalone row with its detail as preview", () => {
+  const item = {
+    ...base("notes", "2026-11-18T00:00:00.000Z", 1),
+    type: "notification" as const,
+    source: {
+      kind: "agent_notes" as const,
+      noteIds: ["note-1"],
+      senderThreadIds: [sourceThreadId],
+    },
+    outcome: "completed" as const,
+    summary: "1 message from agents",
+    detail: "Check the migration before you merge.",
+  };
+  const entries = buildThreadFeed([
+    projected({ ...command(), id: TurnItemId.make("before") }, 0),
+    projected(item, 1),
+    projected({ ...command(), id: TurnItemId.make("after") }, 2),
+  ]);
+  const groups = entries.flatMap((entry) => (entry.type === "activity-group" ? [entry] : []));
+  const notes = groups.find((group) =>
+    group.activities.some((activity) => activity.projectedItem.item.id === item.id),
+  );
+  expect(notes?.activities).toHaveLength(1);
+  const activity = notes?.activities[0];
+  expect(activity?.icon).toBe("hammer");
+  expect(activity?.summary).toBe(item.summary);
+  expect(activity?.getFullDetail()).toBe(item.detail);
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",

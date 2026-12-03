@@ -75,6 +75,7 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_context_handoffs",
   "orchestration_v2_projection_runtime_requests",
   "orchestration_v2_projection_plans",
+  "orchestration_v2_projection_thread_notes",
   "mcp_app_model_context",
   // A legacy thread's transcript source; deleting it means the importer has nothing to restore.
   "projection_thread_messages",

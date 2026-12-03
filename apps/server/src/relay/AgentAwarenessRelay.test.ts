@@ -211,6 +211,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadShell: unused,
     listGroupMemberThreadIds: unused,
     getThreadBoard: unused,
+    getThreadNotes: unused,
+    noteToThread: unused,
     getShellSnapshot: unused,
     getAgentAwarenessSnapshot: (threadId) =>
       threadId === undefined

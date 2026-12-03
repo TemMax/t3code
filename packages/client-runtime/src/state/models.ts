@@ -211,6 +211,8 @@ export interface EnvironmentThreadShell {
   readonly boardTopicCount?: number;
   readonly boardUpdatedAt?: string | null;
   readonly boardViewedAt?: string | null;
+  readonly pendingNoteCount?: number;
+  readonly pendingNotesUpdatedAt?: string | null;
   readonly activeOrderKey: string | null;
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
@@ -382,6 +384,8 @@ export function presentThreadShell(
     boardTopicCount: thread.boardTopicCount ?? 0,
     boardUpdatedAt: thread.boardUpdatedAt ?? null,
     boardViewedAt: thread.boardViewedAt ?? null,
+    pendingNoteCount: thread.pendingNoteCount ?? 0,
+    pendingNotesUpdatedAt: thread.pendingNotesUpdatedAt ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.lastVisitedAt === undefined
       ? {}

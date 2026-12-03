@@ -427,6 +427,10 @@
       "types": "./src/state/threadBoard.ts",
       "default": "./src/state/threadBoard.ts"
     },
+    "./state/thread-notes": {
+      "types": "./src/state/threadNotes.ts",
+      "default": "./src/state/threadNotes.ts"
+    },
     "./state/subagent-activity": {
       "types": "./src/state/subagentActivity.ts",
       "default": "./src/state/subagentActivity.ts"

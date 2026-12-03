@@ -99,6 +99,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
+    threadNotes: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:thread-notes",
+      tag: ORCHESTRATION_V2_WS_METHODS.getThreadNotes,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     threadLinkMetadata: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-link-metadata",
       staleTimeMs: 0,

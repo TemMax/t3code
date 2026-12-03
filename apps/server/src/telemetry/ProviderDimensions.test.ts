@@ -110,5 +110,8 @@ it("reports only identifier-shaped failure codes and known delivery values", () 
   expect(handoffSettings("t3_thread_send", {}, { delivery: "queued" })).toEqual({
     delivery: "queued",
   });
+  expect(handoffSettings("t3_thread_send", {}, { delivery: "noted" })).toEqual({
+    delivery: "noted",
+  });
   expect(handoffSettings("t3_thread_send", {}, { delivery: "/Users/julius" })).toEqual({});
 });

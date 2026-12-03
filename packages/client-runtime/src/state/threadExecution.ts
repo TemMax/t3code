@@ -938,6 +938,7 @@ export function notificationChildThreadId(
     case "background_task":
     case "system":
     case "group_worker":
+    case "agent_notes":
       return undefined;
     default:
       source satisfies never;
