@@ -5874,6 +5874,19 @@ describe("OrchestratorMcpService thread lookup", () => {
       }),
     );
 
+    it.effect("another refusal on a thread with room keeps its own error", () =>
+      Effect.gen(function* () {
+        const { outcome } = yield* send(as(worker), {
+          threadId: other.id,
+          message: "Refused.",
+          mode: "note",
+        });
+        assert.isTrue(Exit.isFailure(outcome));
+        assert.include(JSON.stringify(outcome), "orchestration_error");
+        assert.notInclude(JSON.stringify(outcome), "unread notes");
+      }),
+    );
+
     it.effect("a stored note's retry succeeds even when it filled the last slot", () =>
       Effect.gen(function* () {
         const { outcome, notes } = yield* send(as(worker), {
