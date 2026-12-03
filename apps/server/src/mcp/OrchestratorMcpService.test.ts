@@ -5699,6 +5699,170 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  describe("notes", () => {
+    const lead = liveThreadShell(ThreadId.make("thread:note-lead"));
+    const member = (id: string, orderKey: string): OrchestrationV2ThreadShell => ({
+      ...liveThreadShell(ThreadId.make(id)),
+      groupParentThreadId: lead.id,
+      groupOrderKey: orderKey,
+      groupLaunchedByThreadId: lead.id,
+    });
+    const worker = member("thread:note-worker", "a1");
+    const sibling = member("thread:note-sibling", "a2");
+    const outsider = liveThreadShell(ThreadId.make("thread:note-outsider"));
+    const other = liveThreadShell(ThreadId.make("thread:note-other"));
+    const shells = [lead, worker, sibling, outsider, other];
+    const as = (shell: OrchestrationV2ThreadShell): McpInvocationScope => ({
+      ...client,
+      thread: {
+        threadId: shell.id,
+        providerSessionId: `provider-session:${shell.id}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+    });
+    const send = (
+      scope: McpInvocationScope,
+      input: Parameters<
+        OrchestratorMcpService.OrchestratorMcpService["Service"]["sendToThread"]
+      >[1],
+    ) =>
+      Effect.gen(function* () {
+        const notes: Array<
+          Parameters<ThreadManagementService.ThreadManagementService["Service"]["noteToThread"]>[0]
+        > = [];
+        const sends: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        const sent = yield* Ref.make(0);
+        const projection = (threadId: ThreadId) =>
+          idleThreadProjection(shells.find((shell) => shell.id === threadId) ?? lead);
+        const outcome = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp.sendToThread(scope, input);
+        }).pipe(
+          Effect.provide(
+            service(shells, sent, {
+              getThreadRecords: (threadId) => Effect.succeed(projection(threadId) as never),
+              getProjectThreadRecords: (request) => Effect.succeed(projection(request.threadId)),
+              noteToThread: (note) =>
+                Effect.sync(() => {
+                  notes.push(note);
+                  return { noteId: "thread-note:command:test" };
+                }),
+              sendToThread: (request) =>
+                Effect.sync(() => {
+                  sends.push(request);
+                  return {
+                    run: { id: RunId.make("run:sent"), status: "queued" },
+                    delivery: "queued",
+                  } as never;
+                }),
+            }),
+          ),
+          Effect.exit,
+        );
+        return { outcome, notes, sends };
+      });
+
+    it.effect("a worker's send to its lead becomes a note", () =>
+      Effect.gen(function* () {
+        for (const mode of [undefined, "steer"] as const) {
+          const { outcome, notes, sends } = yield* send(as(worker), {
+            threadId: lead.id,
+            message: "found it",
+            ...(mode === undefined ? {} : { mode }),
+          });
+          assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
+          if (!Exit.isSuccess(outcome)) return;
+          assert.deepStrictEqual(outcome.value, {
+            threadId: lead.id,
+            link: outcome.value.link,
+            delivery: "noted",
+            noteId: "thread-note:command:test",
+          });
+          assert.deepStrictEqual(notes, [
+            { targetThreadId: lead.id, text: "found it", senderThreadId: worker.id },
+          ]);
+          assert.lengthOf(sends, 0);
+        }
+      }),
+    );
+
+    it.effect("a worker's explicit queue to its lead is not a note", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(worker), {
+          threadId: lead.id,
+          message: "found it",
+          mode: "queue",
+        });
+        assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
+        assert.lengthOf(notes, 0);
+        assert.equal(sends[0]?.mode, "queue");
+      }),
+    );
+
+    it.effect("a worker's send with an output schema still queues", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(worker), {
+          threadId: lead.id,
+          message: "found it",
+          outputSchema: { type: "object" },
+        });
+        assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
+        assert.lengthOf(notes, 0);
+        assert.lengthOf(sends, 1);
+        assert.deepStrictEqual(sends[0]?.outputSchema, { type: "object" });
+      }),
+    );
+
+    it.effect("a worker's send to a sibling is not a note", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(worker), {
+          threadId: sibling.id,
+          message: "over to you",
+        });
+        assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
+        assert.lengthOf(notes, 0);
+        assert.equal(sends[0]?.mode, "auto");
+      }),
+    );
+
+    it.effect("any agent can send a note outside a group", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(outsider), {
+          threadId: other.id,
+          message: "for later",
+          mode: "note",
+        });
+        assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
+        if (Exit.isSuccess(outcome)) assert.equal(outcome.value.delivery, "noted");
+        assert.deepStrictEqual(notes, [
+          { targetThreadId: other.id, text: "for later", senderThreadId: outsider.id },
+        ]);
+        assert.lengthOf(sends, 0);
+      }),
+    );
+
+    it.effect("a note cannot carry an output schema", () =>
+      Effect.gen(function* () {
+        for (const extra of [{ outputSchema: { type: "object" } }, { freshContext: true }]) {
+          const { outcome, notes, sends } = yield* send(as(outsider), {
+            threadId: other.id,
+            message: "for later",
+            mode: "note",
+            ...extra,
+          });
+          assert.isTrue(Exit.isFailure(outcome));
+          assert.include(JSON.stringify(outcome), "invalid_request");
+          assert.include(
+            JSON.stringify(outcome),
+            "A note cannot carry freshContext or outputSchema.",
+          );
+          assert.lengthOf(notes, 0);
+          assert.lengthOf(sends, 0);
+        }
+      }),
+    );
+  });
+
   it.effect("refuses waiting without orchestration capability before reading the target", () =>
     Effect.gen(function* () {
       const sent = yield* Ref.make(0);

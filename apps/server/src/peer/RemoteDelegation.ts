@@ -9,6 +9,7 @@ import {
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
+  type OrchestratorMcpThreadNoteResult,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
@@ -109,8 +110,11 @@ export class RemoteDelegation extends Context.Service<
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
       request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
-      sent: OrchestratorMcpThreadSendResult,
-    ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+      sent: OrchestratorMcpThreadSendResult | OrchestratorMcpThreadNoteResult,
+    ) => Effect.Effect<
+      OrchestratorMcpThreadSendResult | OrchestratorMcpThreadNoteResult,
+      OrchestratorMcpFailure
+    >;
     /**
      * Stops the task's thread there, then completes it here as cancelled. A
      * task that already has its result keeps it; its thread there is still

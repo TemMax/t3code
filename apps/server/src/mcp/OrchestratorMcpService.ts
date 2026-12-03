@@ -47,6 +47,7 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
+  type OrchestratorMcpThreadNoteResult,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
@@ -230,7 +231,10 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
-  ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<
+    OrchestratorMcpThreadSendResult | OrchestratorMcpThreadNoteResult,
+    OrchestratorMcpFailure
+  >;
   readonly waitForThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadWaitInput,
@@ -3833,12 +3837,47 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
-      if (input.mode === "note") {
-        return yield* failure("invalid_request", "Notes are not available yet.");
+      if (
+        input.mode === "note" &&
+        (input.freshContext === true || input.outputSchema !== undefined)
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "A note cannot carry freshContext or outputSchema.",
+        );
       }
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
+
+      // A worker's plain send to its own lead waits for the lead's next turn instead of waking it.
+      const workerToLead =
+        parent?.thread.groupParentThreadId != null &&
+        target.thread.id === parent.thread.groupParentThreadId;
+      const isNote =
+        input.mode === "note" ||
+        (workerToLead &&
+          (input.mode === undefined || input.mode === "auto" || input.mode === "steer") &&
+          input.freshContext !== true &&
+          input.outputSchema === undefined);
+      if (isNote) {
+        const { noteId } = yield* threadManagement
+          .noteToThread({
+            targetThreadId: input.threadId,
+            text: input.message,
+            ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+            ...(parent === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        return {
+          threadId: input.threadId,
+          link: threadLinkFor(scope, input.threadId, target.thread.title),
+          delivery: "noted",
+          noteId,
+        } satisfies OrchestratorMcpThreadNoteResult;
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);

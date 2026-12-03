@@ -181,6 +181,7 @@ export function handoffSettings(tool: string, args: unknown, result: unknown): F
           "queued",
           "steered",
           "restarted",
+          "noted",
         ]),
       });
     case "t3_thread_send_attachments":

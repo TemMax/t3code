@@ -1431,3 +1431,62 @@ it.effect("leaves a worker's message to a thread outside its group unchanged", (
     parents: { [worker]: lead },
   }).pipe(Effect.map((modes) => expect(modes).toEqual(["steer_active"])));
 });
+
+it.effect("a note to a running thread stays pending", () => {
+  const lead = groupThread("note-lead");
+  const worker = groupThread("note-worker");
+  const dispatched: Array<string> = [];
+  const layerTest = ThreadManagementService.layer.pipe(
+    Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getThreadShell: (id) =>
+          Effect.succeed({
+            id,
+            projectId: groupSendProjectId,
+            deletedAt: null,
+            groupParentThreadId: id === worker ? lead : null,
+          } as never),
+        getThreadRecords: (id) =>
+          Effect.succeed({
+            thread: {
+              id,
+              projectId: groupSendProjectId,
+              deletedAt: null,
+              archivedAt: null,
+              worktreePath: null,
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+            },
+            runs: [
+              {
+                id: RunId.make("run:thread-management:note"),
+                status: "running",
+                activeAttemptId: "attempt:thread-management:note",
+              },
+            ],
+            providerTurns: [{ runAttemptId: "attempt:thread-management:note", status: "running" }],
+            messages: [],
+            turnItems: [],
+          } as unknown as OrchestrationV2ThreadProjection),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched.push(command.type);
+            return { sequence: 1, storedEvents: [] } as never;
+          }),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(Layer.mock(ThreadWorktreeRestore)({ restore: () => Effect.void })),
+    Layer.provideMerge(layerReceiptsTest),
+  );
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const { noteId } = yield* threads.noteToThread({
+      targetThreadId: lead,
+      text: "Found the flaky test.",
+      senderThreadId: worker,
+    });
+    expect(noteId).toMatch(/^thread-note:/);
+    expect(dispatched).toEqual(["thread.note.submit"]);
+  }).pipe(Effect.provide(layerTest));
+});
