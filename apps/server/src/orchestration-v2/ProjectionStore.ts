@@ -10181,8 +10181,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const listFirstUserMessageTexts = Effect.fn("ProjectionStore.listFirstUserMessageTexts")(
       function* (threadIds: ReadonlyArray<ThreadId>) {
         if (threadIds.length === 0) return new Map<ThreadId, string>();
-        const rows = yield* sql<{ readonly payload_json: string }>`
-          SELECT message.payload_json
+        // A launch message can be 120000 characters and a card shows 600: cut it in SQL.
+        const rows = yield* sql<{ readonly thread_id: string; readonly text: string | null }>`
+          SELECT
+            thread.thread_id AS thread_id,
+            substr(json_extract(message.payload_json, '$.text'), 1, 2000) AS text
           FROM orchestration_v2_projection_threads AS thread
           CROSS JOIN orchestration_v2_projection_messages AS message
           WHERE thread.thread_id IN ${sql.in(threadIds)}
@@ -10194,10 +10197,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               LIMIT 1
             )
         `;
-        const messages = yield* Effect.forEach(rows, (row) =>
-          decodeMessagePayload(row.payload_json),
+        return new Map(
+          rows.flatMap((row) =>
+            row.text === null ? [] : [[ThreadId.make(row.thread_id), row.text] as const],
+          ),
         );
-        return new Map(messages.map((message) => [message.threadId, message.text]));
       },
       Effect.mapError(shellSnapshotReadError),
     );
