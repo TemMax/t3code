@@ -4609,6 +4609,7 @@
   "819ebc41b67a9f0e": "Alle laufenden Agenten in {label} werden gestoppt.",
   "1bd7c7bf63bc77ca": "{label} stoppen?",
   "b942430dce2fe881": "Stoppen",
+  "7b3379ba27ff3420": "{count, plural, one {Agenten · {count} Nachricht} other {Agenten · {count} Nachrichten}}",
   "318f262e7c81966a": "Vom Anbieter verwalteter Agent. Seine Arbeit erscheint im Transkript.",
   "8f4c65f679c5c2ae": "Öffnet den Thread dieses Agenten",
   "bf1748c788d31e19": "Öffnet eine schreibgeschützte Ansicht des Threads dieses Agenten auf {label}",

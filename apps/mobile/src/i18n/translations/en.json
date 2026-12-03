@@ -4611,6 +4611,7 @@
   "819ebc41b67a9f0e": "Every running agent in {label} stops.",
   "1bd7c7bf63bc77ca": "Stop {label}?",
   "b942430dce2fe881": "Stop",
+  "7b3379ba27ff3420": "{count, plural, one {Agents · {count} message} other {Agents · {count} messages}}",
   "318f262e7c81966a": "Provider-managed agent. Its work appears in the transcript.",
   "8f4c65f679c5c2ae": "Opens this agent's thread",
   "bf1748c788d31e19": "Opens a read-only view of this agent's thread on {label}",

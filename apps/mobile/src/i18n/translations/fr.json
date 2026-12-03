@@ -4603,6 +4603,7 @@
   "819ebc41b67a9f0e": "Tous les agents en cours dans {label} s’arrêtent.",
   "1bd7c7bf63bc77ca": "Arrêter {label} ?",
   "b942430dce2fe881": "Arrêter",
+  "7b3379ba27ff3420": "{count, plural, one {Agents · {count} message} other {Agents · {count} messages}}",
   "318f262e7c81966a": "Agent géré par le fournisseur. Son travail apparaît dans la transcription.",
   "8f4c65f679c5c2ae": "Ouvre le fil de cet agent",
   "bf1748c788d31e19": "Ouvre une vue en lecture seule du fil de cet agent sur {label}",
