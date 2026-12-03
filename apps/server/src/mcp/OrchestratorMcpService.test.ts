@@ -5711,7 +5711,11 @@ describe("OrchestratorMcpService thread lookup", () => {
     const sibling = member("thread:note-sibling", "a2");
     const outsider = liveThreadShell(ThreadId.make("thread:note-outsider"));
     const other = liveThreadShell(ThreadId.make("thread:note-other"));
-    const shells = [lead, worker, sibling, outsider, other];
+    const full: OrchestrationV2ThreadShell = {
+      ...liveThreadShell(ThreadId.make("thread:note-full")),
+      pendingNoteCount: 20,
+    };
+    const shells = [lead, worker, sibling, outsider, other, full];
     const as = (shell: OrchestrationV2ThreadShell): McpInvocationScope => ({
       ...client,
       thread: {
@@ -5852,6 +5856,20 @@ describe("OrchestratorMcpService thread lookup", () => {
         assert.include(JSON.stringify(outcome), "A note holds at most 2000 characters.");
         assert.deepEqual(notes, []);
         assert.deepEqual(sends, []);
+      }),
+    );
+
+    it.effect("a note to a thread with 20 unread notes is refused with a hint", () =>
+      Effect.gen(function* () {
+        const { outcome, notes } = yield* send(as(worker), {
+          threadId: full.id,
+          message: "One more.",
+          mode: "note",
+        });
+        assert.isTrue(Exit.isFailure(outcome));
+        assert.include(JSON.stringify(outcome), "invalid_request");
+        assert.include(JSON.stringify(outcome), "This thread has 20 unread notes.");
+        assert.deepEqual(notes, []);
       }),
     );
 

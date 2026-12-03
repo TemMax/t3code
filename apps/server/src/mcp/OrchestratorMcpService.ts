@@ -50,6 +50,7 @@ import {
   type OrchestratorMcpThreadNoteResult,
   type OrchestratorMcpThreadSendResult,
   THREAD_NOTE_TEXT_MAX,
+  THREAD_PENDING_NOTE_LIMIT,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
@@ -3866,6 +3867,13 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "invalid_request",
             `A note holds at most ${THREAD_NOTE_TEXT_MAX} characters. Shorten it, or send with mode "queue" to start a turn.`,
+          );
+        }
+        // The orchestrator refuses this too; saying it here keeps the hint in the agent's error.
+        if ((target.thread.pendingNoteCount ?? 0) >= THREAD_PENDING_NOTE_LIMIT) {
+          return yield* failure(
+            "invalid_request",
+            `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. Send with mode "queue" to start a turn.`,
           );
         }
         const { noteId } = yield* threadManagement
