@@ -5841,6 +5841,20 @@ describe("OrchestratorMcpService thread lookup", () => {
       }),
     );
 
+    it.effect("a note over the length limit is refused with a hint", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(worker), {
+          threadId: lead.id,
+          message: "x".repeat(2001),
+        });
+        assert.isTrue(Exit.isFailure(outcome));
+        assert.include(JSON.stringify(outcome), "invalid_request");
+        assert.include(JSON.stringify(outcome), "A note holds at most 2000 characters.");
+        assert.deepEqual(notes, []);
+        assert.deepEqual(sends, []);
+      }),
+    );
+
     it.effect("a note cannot carry an output schema", () =>
       Effect.gen(function* () {
         for (const extra of [{ outputSchema: { type: "object" } }, { freshContext: true }]) {

@@ -49,6 +49,7 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadNoteResult,
   type OrchestratorMcpThreadSendResult,
+  THREAD_NOTE_TEXT_MAX,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
@@ -3861,6 +3862,12 @@ const make = Effect.gen(function* () {
           input.freshContext !== true &&
           input.outputSchema === undefined);
       if (isNote) {
+        if (input.message.trim().length > THREAD_NOTE_TEXT_MAX) {
+          return yield* failure(
+            "invalid_request",
+            `A note holds at most ${THREAD_NOTE_TEXT_MAX} characters. Shorten it, or send with mode "queue" to start a turn.`,
+          );
+        }
         const { noteId } = yield* threadManagement
           .noteToThread({
             targetThreadId: input.threadId,
