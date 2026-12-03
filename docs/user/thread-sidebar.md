@@ -69,11 +69,13 @@ wait for the others: its report reaches the lead at once. A worker still waiting
 started in the background counts as working. A lead whose next step depends on one worker can
 ask for that worker's report as soon as it stops.
 
-A group has a board where its agents post the current state of their work as short topics.
-Agents write it and you read it. Choose **Board** at the right end of the group strip above the
-chat, add it from the right panel's **+** menu, or run **Show group board** from the command
-palette. A dot on the button means topics changed since you last looked; **Updated** marks the
-topics that changed.
+A group has a board that shows where its work stands. It lists each worker as a card under
+**Waiting for you**, **In progress** or **Done**, with its assignment, its pull requests and what it
+wrote on the board. **Done** is collapsed until you open it. Other notes, such as the lead's, are
+below the cards. Agents write the board and you read it. Choose **Board** at the right end of the
+group strip above the chat, add it from the right panel's **+** menu, or run **Show group board**
+from the command palette. A dot on the button means topics changed since you last looked;
+**Updated** marks the topics that changed.
 
 Archiving the lead shows its threads separately until you unarchive it. Deleting the lead
 leaves them as regular threads.

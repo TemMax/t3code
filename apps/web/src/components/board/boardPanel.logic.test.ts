@@ -3,7 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   boardVisitKey,
+  presentBoardCard,
   presentBoardTopic,
+  presentPendingRequest,
+  presentPullRequestWord,
   resolveBoardLeadShell,
   threadHasBoard,
 } from "./boardPanel.logic";
@@ -70,5 +73,57 @@ describe("boardVisitKey", () => {
     expect(boardVisitKey([{ updatedAt: earlier }])).toBe(base);
     expect(boardVisitKey([{ updatedAt: earlier }, { updatedAt: earlier }])).not.toBe(base);
     expect(boardVisitKey([{ updatedAt: later }])).not.toBe(base);
+  });
+});
+
+describe("board card presentation", () => {
+  it("names every card state", () => {
+    expect(
+      (["working", "needs_input", "done", "failed", "stopped", "idle"] as const).map(
+        (state) => presentBoardCard({ state, pendingRequestKind: null }).stateLabel,
+      ),
+    ).toEqual(["Working", "Needs input", "Done", "Failed", "Stopped", "Not started"]);
+  });
+
+  it("words a pull request by merged, draft, review and checks in that order", () => {
+    const word = (overrides: Partial<Parameters<typeof presentPullRequestWord>[0]> = {}) =>
+      presentPullRequestWord({
+        state: "open",
+        isDraft: false,
+        reviewDecision: null,
+        checksState: null,
+        ...overrides,
+      });
+    const everything = {
+      isDraft: true,
+      reviewDecision: "changes-requested",
+      checksState: "failing",
+    } as const;
+    expect(word({ ...everything, state: "merged" })).toBe("merged");
+    expect(word({ ...everything, state: "closed" })).toBe("closed");
+    expect(word(everything)).toBe("draft");
+    expect(word({ ...everything, isDraft: false })).toBe("changes requested");
+    expect(word({ ...everything, isDraft: false, reviewDecision: "approved" })).toBe("approved");
+    expect(word({ ...everything, isDraft: false, reviewDecision: "review-required" })).toBe(
+      "checks failing",
+    );
+    expect(word({ checksState: "pending" })).toBe("checks running");
+    expect(word({ checksState: "passing" })).toBe("open");
+    expect(word({ state: null, ...everything })).toBeNull();
+  });
+
+  it("a pending command is an approval, a user_input an answer", () => {
+    expect(presentPendingRequest(null)).toBeNull();
+    for (const kind of ["command", "file-read", "file-change", "permission"] as const) {
+      expect(presentPendingRequest(kind)).toBe("waiting for approval");
+    }
+    for (const kind of [
+      "user_input",
+      "mcp-elicitation",
+      "dynamic_tool_call",
+      "auth_refresh",
+    ] as const) {
+      expect(presentPendingRequest(kind)).toBe("waiting for an answer");
+    }
   });
 });
