@@ -3869,13 +3869,6 @@ const make = Effect.gen(function* () {
             `A note holds at most ${THREAD_NOTE_TEXT_MAX} characters. Shorten it, or send with mode "queue" to start a turn.`,
           );
         }
-        // The orchestrator refuses this too; saying it here keeps the hint in the agent's error.
-        if ((target.thread.pendingNoteCount ?? 0) >= THREAD_PENDING_NOTE_LIMIT) {
-          return yield* failure(
-            "invalid_request",
-            `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. Send with mode "queue" to start a turn.`,
-          );
-        }
         const { noteId } = yield* threadManagement
           .noteToThread({
             targetThreadId: input.threadId,
@@ -3894,7 +3887,18 @@ const make = Effect.gen(function* () {
               ? { linkedSender: scope.client.senderThread }
               : {}),
           })
-          .pipe(Effect.mapError(threadManagementFailure));
+          .pipe(
+            // Dispatch goes first so a retry of a stored note is answered by its receipt; the
+            // orchestrator's own refusal reaches the agent without its hint.
+            Effect.mapError((error) =>
+              (target.thread.pendingNoteCount ?? 0) >= THREAD_PENDING_NOTE_LIMIT
+                ? failure(
+                    "invalid_request",
+                    `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. Send with mode "queue" to start a turn.`,
+                  )
+                : threadManagementFailure(error),
+            ),
+          );
         return {
           threadId: input.threadId,
           link: threadLinkFor(scope, input.threadId, target.thread.title),

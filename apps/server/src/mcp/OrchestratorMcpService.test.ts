@@ -5747,10 +5747,12 @@ describe("OrchestratorMcpService thread lookup", () => {
               getThreadRecords: (threadId) => Effect.succeed(projection(threadId) as never),
               getProjectThreadRecords: (request) => Effect.succeed(projection(request.threadId)),
               noteToThread: (note) =>
-                Effect.sync(() => {
-                  notes.push(note);
-                  return { noteId: "thread-note:command:test" };
-                }),
+                note.text === "Refused."
+                  ? Effect.fail(new Error("Failed to dispatch thread.note.submit") as never)
+                  : Effect.sync(() => {
+                      notes.push(note);
+                      return { noteId: "thread-note:command:test" };
+                    }),
               sendToThread: (request) =>
                 Effect.sync(() => {
                   sends.push(request);
@@ -5859,17 +5861,29 @@ describe("OrchestratorMcpService thread lookup", () => {
       }),
     );
 
-    it.effect("a note to a thread with 20 unread notes is refused with a hint", () =>
+    it.effect("a note refused by a thread with 20 unread notes carries the hint", () =>
       Effect.gen(function* () {
-        const { outcome, notes } = yield* send(as(worker), {
+        const { outcome } = yield* send(as(worker), {
           threadId: full.id,
-          message: "One more.",
+          message: "Refused.",
           mode: "note",
         });
         assert.isTrue(Exit.isFailure(outcome));
         assert.include(JSON.stringify(outcome), "invalid_request");
         assert.include(JSON.stringify(outcome), "This thread has 20 unread notes.");
-        assert.deepEqual(notes, []);
+      }),
+    );
+
+    it.effect("a stored note's retry succeeds even when it filled the last slot", () =>
+      Effect.gen(function* () {
+        const { outcome, notes } = yield* send(as(worker), {
+          threadId: full.id,
+          message: "Stored before the retry.",
+          mode: "note",
+          clientRequestId: "retry-full",
+        });
+        assert.isTrue(Exit.isSuccess(outcome));
+        assert.equal(notes.length, 1);
       }),
     );
 

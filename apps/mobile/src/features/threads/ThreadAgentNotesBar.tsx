@@ -36,9 +36,7 @@ export function ThreadAgentNotesBar(props: {
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ expanded }}
-        // With the row's own height this is a 44pt target that stops short of the sender link below.
-        hitSlop={{ top: 14, bottom: 2 }}
-        className="min-h-8 flex-row items-center gap-2"
+        className="min-h-11 flex-row items-center gap-2"
         onPress={() => {
           void Haptics.selectionAsync();
           setExpanded((value) => !value);
@@ -166,7 +164,7 @@ function SenderTitle(props: {
   return (
     <Pressable
       accessibilityRole="link"
-      hitSlop={{ top: 2, bottom: 25 }}
+      className="min-h-11 justify-center"
       onPress={() =>
         openLinkedThread({
           environmentId: String(target.environmentId),
