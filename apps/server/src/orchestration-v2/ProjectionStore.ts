@@ -684,6 +684,10 @@ export interface ProjectionStoreV2Shape {
   readonly listBoardTopics: (
     leadThreadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2BoardTopic>, ProjectionStoreV2Error>;
+  /** The text of each thread's earliest user message; a thread without one is absent. */
+  readonly listFirstUserMessageTexts: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, string>, ProjectionStoreV2Error>;
   /** Notes the thread received and no run has delivered yet, oldest first. */
   readonly listPendingThreadNotes: (
     threadId: ThreadId,
@@ -10174,6 +10178,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
     );
 
+    const listFirstUserMessageTexts = Effect.fn("ProjectionStore.listFirstUserMessageTexts")(
+      function* (threadIds: ReadonlyArray<ThreadId>) {
+        if (threadIds.length === 0) return new Map<ThreadId, string>();
+        const rows = yield* sql<{ readonly payload_json: string }>`
+          SELECT message.payload_json
+          FROM orchestration_v2_projection_threads AS thread
+          CROSS JOIN orchestration_v2_projection_messages AS message
+          WHERE thread.thread_id IN ${sql.in(threadIds)}
+            AND message.message_id = (
+              SELECT first.message_id
+              FROM orchestration_v2_projection_messages AS first
+              WHERE first.thread_id = thread.thread_id AND first.role = 'user'
+              ORDER BY first.created_at, first.message_id
+              LIMIT 1
+            )
+        `;
+        const messages = yield* Effect.forEach(rows, (row) =>
+          decodeMessagePayload(row.payload_json),
+        );
+        return new Map(messages.map((message) => [message.threadId, message.text]));
+      },
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const listPendingThreadNotes = Effect.fn("ProjectionStore.listPendingThreadNotes")(
       function* (threadId: ThreadId) {
         const rows = yield* sql<{ readonly payload_json: string }>`
@@ -10343,6 +10371,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadShell: readOnReader(getThreadShell),
       listGroupMemberThreadIds: readOnReader(listGroupMemberThreadIds),
       listBoardTopics: readOnReader(listBoardTopics),
+      listFirstUserMessageTexts: readOnReader(listFirstUserMessageTexts),
       listPendingThreadNotes: readOnReader(listPendingThreadNotes),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

@@ -1,0 +1,146 @@
+import {
+  ProjectId,
+  ProviderInstanceId,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { expect, it } from "vite-plus/test";
+
+import { boardCardBrief, boardCardOf, boardCardStage } from "./BoardCards.ts";
+import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
+
+const shellWith = (
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+  pullRequests: ReadonlyArray<ThreadPullRequestLink> = [],
+): OrchestrationV2ThreadShell => ({
+  ...v2PullRequestThread({
+    id: ThreadId.make("thread-worker"),
+    projectId: ProjectId.make("project-1"),
+    title: "Fix the flaky test",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    pullRequests,
+    latestUserMessageAt: null,
+    createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+  }),
+  ...overrides,
+});
+
+const link = (
+  number: number,
+  snapshot: ThreadPullRequestLink["snapshot"],
+  source: ThreadPullRequestLink["source"] = "agent",
+): ThreadPullRequestLink => ({
+  host: "github.com",
+  repository: "acme/app",
+  number,
+  url: `https://github.com/acme/app/pull/${number}`,
+  source,
+  linkedAt: "2026-12-01T10:00:00.000Z",
+  snapshot,
+  stack: null,
+});
+
+const pendingRequest = (kind: "user_input" | "dynamic_tool_call") => ({
+  id: RuntimeRequestId.make("request-1"),
+  kind,
+  createdAt: DateTime.makeUnsafe("2026-12-01T10:00:00.000Z"),
+});
+
+it("maps every state to its stage", () => {
+  expect(
+    (["needs input", "failed", "working", "idle", "done", "stopped"] as const).map((state) => [
+      state,
+      boardCardStage(state),
+    ]),
+  ).toEqual([
+    ["needs input", "needs_you"],
+    ["failed", "needs_you"],
+    ["working", "in_progress"],
+    ["idle", "in_progress"],
+    ["done", "done"],
+    ["stopped", "done"],
+  ]);
+});
+
+it("cuts a long brief to the limit", () => {
+  const brief = boardCardBrief(`  ${"x".repeat(700)}  `);
+  expect(brief).toHaveLength(600);
+  expect(brief?.endsWith("…")).toBe(true);
+  expect(boardCardBrief(`  ${"y".repeat(600)}\n`)).toBe("y".repeat(600));
+});
+
+it("a thread without a user message has no brief", () => {
+  expect(boardCardOf({ shell: shellWith(), firstUserMessageText: null }).brief).toBeNull();
+  expect(boardCardBrief(" \n ")).toBeNull();
+});
+
+it("takes pull request state from the snapshot", () => {
+  const shell = shellWith({}, [
+    link(42, {
+      state: "open",
+      title: "Fix the flaky test",
+      headBranch: "fix/flaky",
+      baseBranch: "main",
+      isDraft: true,
+      updatedAt: null,
+      syncedAt: "2026-12-01T10:00:00.000Z",
+      reviewDecision: "approved",
+      checksState: "pending",
+    }),
+    link(43, null),
+    link(44, null, "stack-dismissed"),
+  ]);
+  expect(boardCardOf({ shell, firstUserMessageText: "Fix it." }).pullRequests).toEqual([
+    {
+      number: 42,
+      url: "https://github.com/acme/app/pull/42",
+      state: "open",
+      isDraft: true,
+      reviewDecision: "approved",
+      checksState: "pending",
+    },
+    {
+      number: 43,
+      url: "https://github.com/acme/app/pull/43",
+      state: null,
+      isDraft: false,
+      reviewDecision: null,
+      checksState: null,
+    },
+  ]);
+});
+
+it("names the pending request only while input is needed", () => {
+  const waiting = boardCardOf({
+    shell: shellWith({ status: "running", pendingRuntimeRequest: pendingRequest("user_input") }),
+    firstUserMessageText: null,
+  });
+  expect([waiting.state, waiting.stage, waiting.pendingRequestKind]).toEqual([
+    "needs_input",
+    "needs_you",
+    "user_input",
+  ]);
+  const working = boardCardOf({
+    shell: shellWith({
+      status: "running",
+      pendingRuntimeRequest: pendingRequest("dynamic_tool_call"),
+    }),
+    firstUserMessageText: null,
+  });
+  expect([working.state, working.stage, working.pendingRequestKind]).toEqual([
+    "working",
+    "in_progress",
+    null,
+  ]);
+});
