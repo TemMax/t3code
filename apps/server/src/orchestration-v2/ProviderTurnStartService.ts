@@ -74,6 +74,8 @@ import {
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { groupSummaryMember, groupTurnSummary } from "./GroupTurnSummary.ts";
+import { agentNotesContext } from "./AgentNotesContext.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -299,6 +301,11 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 
 const RESUME_PROMPT = "Continue where you left off.";
 
+const NO_PENDING_NOTES: { readonly noteIds: ReadonlyArray<string>; readonly text: string } = {
+  noteIds: [],
+  text: "",
+};
+
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
 
@@ -354,6 +361,7 @@ export const layer: Layer.Layer<
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
+  | Orchestrator.OrchestratorV2
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
@@ -373,6 +381,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
     const deliveredGroupSummaries = yield* Ref.make(
       new Map<
         string,
@@ -463,6 +472,31 @@ export const layer: Layer.Layer<
         Effect.logWarning("Failed to load the group summary for a turn", {
           cause: Cause.pretty(cause),
         }).pipe(Effect.as(undefined)),
+      ),
+    );
+
+    const loadPendingNotes = Effect.fn("ProviderTurnStartService.loadPendingNotes")(
+      function* (threadId: ThreadId) {
+        const notes = yield* projectionStore.listPendingThreadNotes(threadId);
+        const labelled = yield* Effect.forEach(notes, (note) =>
+          note.linkedSender !== undefined
+            ? Effect.succeed({
+                senderLabel: `"${note.linkedSender.title}" on another machine`,
+                text: note.text,
+              })
+            : note.senderThreadId === undefined
+              ? Effect.succeed({ senderLabel: "another agent", text: note.text })
+              : Effect.map(projectionStore.getThreadShell(note.senderThreadId), (sender) => ({
+                  senderLabel: `T3 thread "${note.senderThreadId}" ("${sender?.title ?? "Agent"}")`,
+                  text: note.text,
+                })),
+        );
+        return { noteIds: notes.map((note) => note.id), text: agentNotesContext(labelled) };
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to load pending agent notes for a turn", {
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.as(NO_PENDING_NOTES)),
       ),
     );
 
@@ -2378,6 +2412,9 @@ export const layer: Layer.Layer<
         });
       });
       const groupSummary = goalCommand ? undefined : yield* loadGroupTurnSummary(input.threadId);
+      // Unlike the group summary, a slash command never consumes notes: its text is sent alone.
+      const pendingNotes =
+        goalCommand || slashCommand ? NO_PENDING_NOTES : yield* loadPendingNotes(input.threadId);
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);
@@ -2413,6 +2450,10 @@ export const layer: Layer.Layer<
             groupSummary === undefined || compact || goalCommand || turnInput.resume === true
               ? ""
               : groupSummary.text;
+          const notesContext =
+            compact || goalCommand || slashCommand || turnInput.resume === true
+              ? ""
+              : pendingNotes.text;
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
@@ -2422,7 +2463,13 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [groupContext, delivery.context, sideChatContext, restartNote]
+          const context = [
+            notesContext,
+            groupContext,
+            delivery.context,
+            sideChatContext,
+            restartNote,
+          ]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -2505,6 +2552,30 @@ export const layer: Layer.Layer<
                           delivery: { nativeThreadId, status: "inline" as const, itemIds: [] },
                         }),
                       ]),
+                  ...(notesContext === ""
+                    ? []
+                    : [
+                        orchestrator
+                          .dispatch({
+                            type: "thread.notes.deliver",
+                            commandId: CommandId.make(
+                              `command:effect:thread-notes.deliver:${attempt.id}`,
+                            ),
+                            threadId: projection.thread.id,
+                            runId: run.id,
+                            noteIds: pendingNotes.noteIds,
+                          })
+                          .pipe(
+                            Effect.asVoid,
+                            // Undelivered notes stay pending, so the next turn reads them again.
+                            Effect.catchCause((cause) =>
+                              Effect.logWarning("Failed to mark agent notes delivered", {
+                                runId: run.id,
+                                cause: Cause.pretty(cause),
+                              }),
+                            ),
+                          ),
+                      ]),
                 ],
                 (record) =>
                   record.pipe(
@@ -2533,7 +2604,7 @@ export const layer: Layer.Layer<
         ),
       );
       const deliverySession =
-        carriesPendingContext || groupSummary !== undefined
+        carriesPendingContext || groupSummary !== undefined || pendingNotes.text !== ""
           ? makeDeliverySession(session, startWithHandoffs)
           : session;
       return runExecution.startRootRun({
