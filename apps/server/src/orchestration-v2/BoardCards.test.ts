@@ -144,3 +144,22 @@ it("names the pending request only while input is needed", () => {
     null,
   ]);
 });
+
+it("a finished turn with awaited background work is still in progress", () => {
+  const held = boardCardOf({
+    shell: shellWith({
+      status: "completed",
+      pendingBackgroundTasks: [{ taskId: "task-1", kind: "command", awaited: true }],
+    }),
+    firstUserMessageText: null,
+  });
+  expect([held.state, held.stage]).toEqual(["working", "in_progress"]);
+  const unheld = boardCardOf({
+    shell: shellWith({
+      status: "completed",
+      pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }],
+    }),
+    firstUserMessageText: null,
+  });
+  expect([unheld.state, unheld.stage]).toEqual(["done", "done"]);
+});

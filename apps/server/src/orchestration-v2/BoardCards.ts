@@ -4,6 +4,7 @@ import {
   type OrchestrationV2BoardCardStage,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { groupSummaryMemberState, type GroupSummaryState } from "./GroupTurnSummary.ts";
 
@@ -32,7 +33,12 @@ export function boardCardOf(input: {
   readonly firstUserMessageText: string | null;
 }): OrchestrationV2BoardCard {
   const { shell } = input;
-  const summaryState = groupSummaryMemberState(shell);
+  const turnState = groupSummaryMemberState(shell);
+  // A finished turn that left a command or subagent running is still at work, as in the sidebar.
+  const summaryState =
+    turnState === "done" && backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+      ? "working"
+      : turnState;
   const state = summaryState === "needs input" ? "needs_input" : summaryState;
   return {
     threadId: shell.id,

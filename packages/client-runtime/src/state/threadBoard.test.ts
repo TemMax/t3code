@@ -157,6 +157,14 @@ describe("threadBoard", () => {
       keyOf({
         source: {
           ...base.source,
+          pendingBackgroundTasks: [{ taskId: "task-1", kind: "command", awaited: true }],
+        },
+      }),
+    ).not.toBe(baseKey);
+    expect(
+      keyOf({
+        source: {
+          ...base.source,
           pendingRuntimeRequest: {
             id: RuntimeRequestId.make("req-1"),
             kind: "command",
