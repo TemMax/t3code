@@ -18414,8 +18414,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })),
       };
     }),
-    getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function* () {
-      return { notes: [] };
+    getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function () {
+      return Effect.succeed({ notes: [] });
     }),
     getThreadProjection: Effect.fn("OrchestratorV2.getThreadProjection")(function (threadId) {
       return projectionStore
