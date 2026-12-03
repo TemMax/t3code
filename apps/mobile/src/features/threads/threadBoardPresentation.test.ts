@@ -1,7 +1,13 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { presentBoardTopic, resolveBoardLeadShell } from "./threadBoardPresentation";
+import {
+  presentBoardCardPending,
+  presentBoardCardPullRequest,
+  presentBoardCardState,
+  presentBoardTopic,
+  resolveBoardLeadShell,
+} from "./threadBoardPresentation";
 
 const environmentId = EnvironmentId.make("env-1");
 const shell = (id: string, groupParentThreadId: string | null = null) => ({
@@ -51,5 +57,55 @@ describe("resolveBoardLeadShell", () => {
 
   it("returns null for an ungrouped thread", () => {
     expect(resolveBoardLeadShell(shells, environmentId, ThreadId.make("solo"))).toBeNull();
+  });
+});
+
+describe("board card words", () => {
+  it("names every card state", () => {
+    expect(
+      (["working", "needs_input", "done", "failed", "stopped", "idle"] as const).map((state) =>
+        presentBoardCardState(state),
+      ),
+    ).toEqual(["Working", "Needs input", "Done", "Failed", "Stopped", "Not started"]);
+  });
+
+  it("words a pull request by merged, draft, review and checks in that order", () => {
+    const pullRequest = (
+      overrides: Partial<Parameters<typeof presentBoardCardPullRequest>[0]> = {},
+    ) =>
+      presentBoardCardPullRequest({
+        state: "open",
+        isDraft: false,
+        reviewDecision: null,
+        checksState: null,
+        ...overrides,
+      });
+    const everything = {
+      isDraft: true,
+      reviewDecision: "changes-requested",
+      checksState: "failing",
+    } as const;
+    expect(pullRequest({ ...everything, state: "merged" })).toBe("merged");
+    expect(pullRequest({ ...everything, state: "closed" })).toBe("closed");
+    expect(pullRequest(everything)).toBe("draft");
+    expect(pullRequest({ ...everything, isDraft: false })).toBe("changes requested");
+    expect(pullRequest({ ...everything, isDraft: false, reviewDecision: "approved" })).toBe(
+      "approved",
+    );
+    expect(pullRequest({ checksState: "failing", reviewDecision: "review-required" })).toBe(
+      "checks failing",
+    );
+    expect(pullRequest({ checksState: "pending" })).toBe("checks running");
+    expect(pullRequest({ checksState: "passing" })).toBe("open");
+    expect(pullRequest({ state: null })).toBeNull();
+  });
+
+  it("a pending command is an approval, a user_input an answer", () => {
+    expect(presentBoardCardPending(null)).toBeNull();
+    for (const kind of ["command", "file-read", "file-change", "permission"] as const) {
+      expect(presentBoardCardPending(kind)).toBe("waiting for approval");
+    }
+    expect(presentBoardCardPending("user_input")).toBe("waiting for an answer");
+    expect(presentBoardCardPending("dynamic_tool_call")).toBe("waiting for an answer");
   });
 });

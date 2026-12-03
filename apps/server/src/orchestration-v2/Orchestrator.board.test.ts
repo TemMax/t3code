@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -11,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
+import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -405,5 +407,109 @@ it.effect("a board holds at most 50 topics", () =>
     );
     yield* write("w", "Topic 0", "Updated state.");
     assert.equal((yield* topics("lead")).length, 50);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a group worker has a card with its assignment", () =>
+  Effect.gen(function* () {
+    const { eventSink, threadId, create, attach, board } = yield* harness;
+    yield* create("lead");
+    yield* create("w");
+    yield* attach("w", "lead");
+    const userMessage = (id: string, text: string, at: string) => ({
+      id: EventId.make(`event:board-${id}`),
+      type: "message.updated" as const,
+      threadId: threadId("w"),
+      occurredAt: DateTime.makeUnsafe(at),
+      payload: {
+        id: MessageId.make(`message:board-${id}`),
+        threadId: threadId("w"),
+        runId: null,
+        nodeId: null,
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        role: "user" as const,
+        text,
+        attachments: [],
+        streaming: false,
+        createdAt: DateTime.makeUnsafe(at),
+        updatedAt: DateTime.makeUnsafe(at),
+      },
+    });
+    yield* eventSink.write({
+      events: [
+        userMessage(
+          "assignment",
+          "  Make the retry test deterministic.  ",
+          "2026-12-01T10:00:00.000Z",
+        ),
+        userMessage("follow-up", "Also check the timeout.", "2026-12-01T10:05:00.000Z"),
+      ],
+    });
+
+    for (const reader of ["lead", "w"]) {
+      const cards = (yield* board(reader)).cards ?? [];
+      assert.deepEqual(
+        cards.map((card) => [card.threadId, card.title, card.brief, card.archived]),
+        [[threadId("w"), "w", "Make the retry test deterministic.", false]],
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a detached worker loses its card", () =>
+  Effect.gen(function* () {
+    const { threadId, detach, write, board, topics, group } = yield* harness;
+    yield* group;
+    yield* write("w", "API shape", "Use cursor pagination.");
+    const [topic] = yield* topics("lead");
+    yield* detach("w");
+    const result = yield* board("lead");
+    assert.deepEqual(
+      (result.cards ?? []).map((card) => card.threadId),
+      [threadId("x")],
+    );
+    assert.deepEqual(
+      result.topics.map((entry) => [entry.id, entry.authorInGroup]),
+      [[topic?.id, false]],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a thread outside a group gets the empty board", () =>
+  Effect.gen(function* () {
+    const { create, board } = yield* harness;
+    yield* create("alone");
+    const result = yield* board("alone");
+    assert.deepEqual(result, { leadThreadId: null, viewedAt: null, topics: [] });
+    assert.isFalse("cards" in result);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("cards follow the group order", () =>
+  Effect.gen(function* () {
+    const { orchestrator, threadId, board, shell, group } = yield* harness;
+    yield* group;
+    const order = Effect.map(board("lead"), (result) =>
+      (result.cards ?? []).map((card) => card.threadId),
+    );
+    assert.deepEqual(yield* order, [threadId("w"), threadId("x")]);
+
+    const moveBefore = (name: string, other: string) =>
+      Effect.gen(function* () {
+        const orderKey = pinOrderKeyBetween(null, (yield* shell(other)).groupOrderKey ?? null);
+        assert.isNotNull(orderKey);
+        if (orderKey === null) return;
+        yield* orchestrator.dispatch({
+          type: "thread.group.reorder",
+          commandId: CommandId.make(`board-reorder-${name}-${orderKey}`),
+          threadId: threadId(name),
+          orderKey,
+        });
+      });
+    yield* moveBefore("x", "w");
+    assert.deepEqual(yield* order, [threadId("x"), threadId("w")]);
+    yield* moveBefore("w", "x");
+    assert.deepEqual(yield* order, [threadId("w"), threadId("x")]);
   }).pipe(Effect.provide(layerTest)),
 );

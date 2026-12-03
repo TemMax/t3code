@@ -168,6 +168,7 @@ import {
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
 import { EventSinkV2 } from "./EventSink.ts";
+import { boardCardOf } from "./BoardCards.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -600,6 +601,24 @@ const emptyThreadBoard: OrchestrationV2ThreadBoard = {
   viewedAt: null,
   topics: [],
 };
+
+/** Mirrors compareWorkers in client-runtime's threadGroups, so cards read in sidebar order. */
+function compareGroupWorkers(
+  left: OrchestrationV2ThreadShell,
+  right: OrchestrationV2ThreadShell,
+): number {
+  const leftKey = left.groupOrderKey ?? null;
+  const rightKey = right.groupOrderKey ?? null;
+  if (leftKey !== rightKey) {
+    if (leftKey === null) return 1;
+    if (rightKey === null) return -1;
+    return leftKey < rightKey ? -1 : 1;
+  }
+  const byCreatedAt =
+    DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt);
+  if (byCreatedAt !== 0) return byCreatedAt;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
@@ -2250,6 +2269,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       lead,
       topics,
+      memberIds,
       inGroup: (threadId: ThreadId) =>
         threadId === lead.id ? memberIds.size > 0 : memberIds.has(threadId),
       authorInGroup: (topic: OrchestrationV2BoardTopic) =>
@@ -18561,6 +18581,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (thread === null || thread.deletedAt !== null) return emptyThreadBoard;
       const board = yield* resolveBoard(thread);
       if (board === null || !board.inGroup(thread.id)) return emptyThreadBoard;
+      const shells = yield* Effect.forEach(board.memberIds, (memberId) =>
+        projectionStore
+          .getThreadShell(memberId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: memberId, cause }),
+            ),
+          ),
+      );
+      const workers = shells.filter((shell) => shell !== null).toSorted(compareGroupWorkers);
+      const briefs = yield* projectionStore
+        .listFirstUserMessageTexts(workers.map((worker) => worker.id))
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: board.lead.id, cause }),
+          ),
+        );
       return {
         leadThreadId: board.lead.id,
         viewedAt: board.lead.boardViewedAt ?? null,
@@ -18568,6 +18605,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...topic,
           authorInGroup: board.authorInGroup(topic),
         })),
+        cards: workers.map((shell) =>
+          boardCardOf({ shell, firstUserMessageText: briefs.get(shell.id) ?? null }),
+        ),
       };
     }),
     getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function* ({ threadId }) {

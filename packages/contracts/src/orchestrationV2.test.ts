@@ -12,6 +12,7 @@ import {
   TrimmedNonEmptyString,
 } from "./index.ts";
 import {
+  BOARD_CARD_BRIEF_MAX,
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2Command,
@@ -801,6 +802,49 @@ describe("thread notes", () => {
         senderThreadId: "thread-sender",
       }),
     ).toThrow();
+  });
+});
+
+describe("board cards", () => {
+  const boardOutput = Schema.toCodecJson(OrchestrationV2RpcSchemas.getThreadBoard.output);
+  const decodeBoardOutput = Schema.decodeUnknownSync(boardOutput);
+  const encodeBoardOutput = Schema.encodeSync(boardOutput);
+  const baseOutput = { leadThreadId: "thread-lead", viewedAt: null, topics: [] };
+  const card = {
+    threadId: "thread-worker",
+    title: "Fix the flaky test",
+    brief: "Make the retry test deterministic.",
+    stage: "in_progress",
+    state: "working",
+    activity: { phase: "testing", label: "Running the retry test" },
+    pendingRequestKind: "user_input",
+    pullRequests: [
+      {
+        number: 42,
+        url: "https://github.com/acme/app/pull/42",
+        state: "open",
+        isDraft: true,
+        reviewDecision: "approved",
+        checksState: "pending",
+      },
+    ],
+    archived: false,
+  };
+
+  it("board card: output without cards decodes", () => {
+    expect(decodeBoardOutput(baseOutput).cards).toBeUndefined();
+  });
+
+  it("board card: a full card round-trips", () => {
+    const output = { ...baseOutput, cards: [card] };
+    expect(encodeBoardOutput(decodeBoardOutput(output))).toEqual(output);
+  });
+
+  it("board card: a brief over 600 characters is refused", () => {
+    expect(BOARD_CARD_BRIEF_MAX).toBe(600);
+    const withBrief = (brief: string) => ({ ...baseOutput, cards: [{ ...card, brief }] });
+    expect(decodeBoardOutput(withBrief("x".repeat(600))).cards?.[0]?.brief).toHaveLength(600);
+    expect(() => decodeBoardOutput(withBrief("x".repeat(601)))).toThrow();
   });
 });
 

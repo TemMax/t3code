@@ -63,6 +63,11 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import {
+  PullRequestChecksState,
+  PullRequestReviewDecision,
+  PullRequestState,
+} from "./pullRequest.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -1533,6 +1538,49 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   answers: Schema.optional(ProviderUserInputAnswers),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
+
+export const BOARD_CARD_BRIEF_MAX = 600;
+
+export const OrchestrationV2BoardCardStage = Schema.Literals(["needs_you", "in_progress", "done"]);
+export type OrchestrationV2BoardCardStage = typeof OrchestrationV2BoardCardStage.Type;
+
+export const OrchestrationV2BoardCardState = Schema.Literals([
+  "working",
+  "needs_input",
+  "done",
+  "failed",
+  "stopped",
+  "idle",
+]);
+export type OrchestrationV2BoardCardState = typeof OrchestrationV2BoardCardState.Type;
+
+export const OrchestrationV2BoardCardPullRequest = Schema.Struct({
+  number: PositiveInt,
+  url: TrimmedNonEmptyString,
+  state: Schema.NullOr(PullRequestState),
+  isDraft: Schema.Boolean,
+  reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+  checksState: Schema.NullOr(PullRequestChecksState),
+});
+export type OrchestrationV2BoardCardPullRequest = typeof OrchestrationV2BoardCardPullRequest.Type;
+
+export const OrchestrationV2BoardCard = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  brief: Schema.NullOr(Schema.String.check(Schema.isMaxLength(BOARD_CARD_BRIEF_MAX))),
+  stage: OrchestrationV2BoardCardStage,
+  state: OrchestrationV2BoardCardState,
+  activity: Schema.NullOr(
+    Schema.Struct({
+      phase: OrchestrationV2ThreadActivityPhase,
+      label: TrimmedNonEmptyString,
+    }),
+  ),
+  pendingRequestKind: Schema.NullOr(OrchestrationV2RuntimeRequest.fields.kind),
+  pullRequests: Schema.Array(OrchestrationV2BoardCardPullRequest),
+  archived: Schema.Boolean,
+});
+export type OrchestrationV2BoardCard = typeof OrchestrationV2BoardCard.Type;
 
 const SubagentNotificationSource = Schema.Struct({
   kind: Schema.Literal("subagent"),
@@ -5062,6 +5110,7 @@ export const OrchestrationV2RpcSchemas = {
       topics: Schema.Array(
         Schema.Struct({ ...OrchestrationV2BoardTopic.fields, authorInGroup: Schema.Boolean }),
       ),
+      cards: Schema.optional(Schema.Array(OrchestrationV2BoardCard)),
     }),
   },
   getThreadNotes: {

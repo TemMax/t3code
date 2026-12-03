@@ -1,32 +1,35 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  boardCardsRefreshKey,
+  layoutBoard,
+  type BOARD_STAGE_ORDER,
+} from "@t3tools/client-runtime/state/thread-board";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react-native";
+import { T, useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { RelativeTime } from "../../components/RelativeTime";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { cn } from "../../lib/cn";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { steadyNavigationThreadShellsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import {
   fileRoutePathSegments,
   resolveFileLinkPath,
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
-import { statusDotClass } from "./ThreadGroupStrip";
-import { presentBoardTopic } from "./threadBoardPresentation";
+import { BoardTopicRow, ThreadBoardCard } from "./ThreadBoardCard";
 import { resolveThreadListV2Status } from "./threadListV2";
+import { useReturnToThread } from "./thread-inspector-navigation";
 
 type BoardTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
@@ -34,9 +37,9 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
   const target = route.params;
   const navigation = useNavigation();
   const gt = useGT();
-  const messages = useMessages();
   const insets = useSafeAreaInsets();
-  const styles = useMarkdownPreviewStyles();
+  const returnToThread = useReturnToThread();
+  const openPullRequest = useOpenPullRequest();
   const shells = useAtomValue(steadyNavigationThreadShellsAtom);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const query = useEnvironmentQuery(
@@ -72,15 +75,20 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
   const leadThreadId =
     board?.leadThreadId ?? shellOf(target.threadId)?.groupParentThreadId ?? target.threadId;
   const boardUpdatedAt = shellOf(leadThreadId)?.boardUpdatedAt ?? null;
+  const members = shells.filter(
+    (shell) =>
+      shell.environmentId === target.environmentId && shell.groupParentThreadId === leadThreadId,
+  );
+  const refreshKey = JSON.stringify([boardUpdatedAt, boardCardsRefreshKey(members)]);
   const refreshBoard = query.refresh;
   // Taken at mount, before the read, so a post that lands during the read still refreshes.
-  const lastRefreshedFor = useRef(boardUpdatedAt);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches the server read when an agent posts, which only the shell reports
+  const lastRefreshedFor = useRef(refreshKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches the server read when an agent posts or a worker's state moves, which only the shells report
   useEffect(() => {
-    if (lastRefreshedFor.current === boardUpdatedAt) return;
-    lastRefreshedFor.current = boardUpdatedAt;
+    if (lastRefreshedFor.current === refreshKey) return;
+    lastRefreshedFor.current = refreshKey;
     refreshBoard();
-  }, [boardUpdatedAt, refreshBoard]);
+  }, [refreshKey, refreshBoard]);
 
   const openLink = (href: string) => {
     const link = resolveMarkdownLinkPresentation(href);
@@ -99,6 +107,34 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
 
   const viewedAt = opened?.viewedAt ?? null;
   const topics = board?.topics ?? [];
+  const layout = board === null ? null : layoutBoard(board);
+  const [doneOpen, setDoneOpen] = useState(false);
+
+  const editorOf = (threadId: ThreadId) => {
+    const editor = shellOf(threadId);
+    return editor === undefined
+      ? null
+      : { title: editor.title, status: resolveThreadListV2Status(editor) };
+  };
+  const topicRow = (topic: (typeof topics)[number]) => (
+    <BoardTopicRow
+      key={topic.id}
+      topic={topic}
+      viewedAt={viewedAt}
+      editor={editorOf(topic.lastEditorThreadId)}
+      onLinkPress={openLink}
+    />
+  );
+  const stageTitle = (stage: (typeof BOARD_STAGE_ORDER)[number]) =>
+    stage === "needs_you"
+      ? gt("Waiting for you", { $context: "board stage" })
+      : stage === "in_progress"
+        ? gt("In progress", { $context: "board stage" })
+        : gt("Done", { $context: "board stage" });
+  const stageCount = (count: number) => (
+    <Text className="text-sm text-foreground-muted">{count}</Text>
+  );
+  const sectionHeaderClass = "min-h-11 flex-row items-center gap-2 pt-3";
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
@@ -118,70 +154,77 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
             <Text selectable className="pt-6 text-center text-sm text-danger-foreground">
               {query.error}
             </Text>
-          ) : board === null ? null : topics.length === 0 ? (
+          ) : board === null ? null : topics.length === 0 &&
+            (layout === null || layout.stages.every((stage) => stage.cards.length === 0)) ? (
             <Text className="pt-6 text-center text-sm text-foreground-muted">
               <T>No topics yet. Agents in this group post their current state here.</T>
             </Text>
+          ) : layout === null ? (
+            topics.map(topicRow)
           ) : (
-            topics.map((topic) => {
-              const presentation = presentBoardTopic(topic, viewedAt, messages);
-              const editor = shells.find(
-                (shell) =>
-                  shell.environmentId === target.environmentId &&
-                  shell.id === topic.lastEditorThreadId,
-              );
-              return (
-                <View key={topic.id} className="gap-2 border-b border-border py-4">
-                  <View className="flex-row items-center gap-2">
-                    <Text className="min-w-0 shrink text-base font-semibold text-foreground">
-                      {topic.title}
-                    </Text>
-                    {presentation.updated ? (
-                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                        <Text className="text-xs text-foreground">
-                          <T context="badge on a board topic changed since last visit">Updated</T>
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  <SelectableMarkdownText
-                    markdown={topic.text}
-                    textStyle={styles.nativeTextStyle}
-                    // Android's renderer aligns relative to each paragraph's direction.
-                    textAlign={Platform.OS === "android" ? undefined : "left"}
-                    onLinkPress={openLink}
-                  />
-                  <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-                    <Text className="text-xs text-foreground-muted">
-                      <RelativeTime timestamp={topic.updatedAt} />
-                    </Text>
-                    {editor === undefined ? null : (
-                      <View className="min-w-0 shrink flex-row items-center gap-1.5">
-                        <View
-                          className={cn(
-                            "h-1.5 w-1.5 shrink-0 rounded-full",
-                            statusDotClass(resolveThreadListV2Status(editor)),
-                          )}
+            <>
+              {layout.stages.map(({ stage, cards }) => {
+                if (cards.length === 0) return null;
+                const collapsed = stage === "done" && !doneOpen;
+                const title = stageTitle(stage);
+                return (
+                  <View key={stage}>
+                    {stage === "done" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: doneOpen }}
+                        accessibilityLabel={title}
+                        className={sectionHeaderClass}
+                        onPress={() => setDoneOpen((open) => !open)}
+                      >
+                        <Text className="text-sm font-semibold text-foreground">{title}</Text>
+                        {stageCount(cards.length)}
+                        <SymbolView
+                          name={doneOpen ? "chevron.down" : "chevron.right"}
+                          size={12}
+                          tintColorClassName="accent-foreground-muted"
                         />
-                        <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
-                          {editor.title}
-                        </Text>
+                      </Pressable>
+                    ) : (
+                      <View accessibilityRole="header" className={sectionHeaderClass}>
+                        <Text className="text-sm font-semibold text-foreground">{title}</Text>
+                        {stageCount(cards.length)}
                       </View>
                     )}
-                    {presentation.editedLabel === null ? null : (
-                      <Text className="text-xs text-foreground-muted">
-                        {presentation.editedLabel}
-                      </Text>
-                    )}
-                    {presentation.authorLeft ? (
-                      <Text className="text-xs text-foreground-muted">
-                        <T>Author left the group</T>
-                      </Text>
-                    ) : null}
+                    {collapsed
+                      ? null
+                      : cards.map(({ card, topics: cardTopics }) => (
+                          <ThreadBoardCard
+                            key={card.threadId}
+                            card={card}
+                            topics={cardTopics}
+                            viewedAt={viewedAt}
+                            editorOf={editorOf}
+                            onOpenThread={(threadId) =>
+                              returnToThread({
+                                environmentId: String(target.environmentId),
+                                threadId: String(threadId),
+                              })
+                            }
+                            onOpenPullRequest={(url) => void openPullRequest(url)}
+                            onLinkPress={openLink}
+                          />
+                        ))}
                   </View>
+                );
+              })}
+              {layout.notes.length === 0 ? null : (
+                <View>
+                  <View accessibilityRole="header" className={sectionHeaderClass}>
+                    <Text className="text-sm font-semibold text-foreground">
+                      <T>Group notes</T>
+                    </Text>
+                    {stageCount(layout.notes.length)}
+                  </View>
+                  {layout.notes.map(topicRow)}
                 </View>
-              );
-            })
+              )}
+            </>
           )}
         </ScrollView>
       </ScreenContent>
