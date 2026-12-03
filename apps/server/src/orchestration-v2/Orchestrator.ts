@@ -75,6 +75,7 @@ import {
   orchestrationV2RunWorkStartedAt,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  THREAD_PENDING_NOTE_LIMIT,
   ProviderInteractionMode,
   isRuntimeModeAbove,
   resolveProviderInstanceEnabled,
@@ -703,6 +704,9 @@ const nextGroupOrderKey = (previous: string | null, next: string | null): string
 const isValidGroupOrderKey = (key: string): boolean => pinOrderKeyBetween(key, null) !== null;
 
 const MAX_BOARD_TOPICS = 50;
+
+const agentNotesSummary = (count: number) =>
+  count === 1 ? "1 agent message" : `${count} agent messages`;
 
 /** A topic moving to another lead's board keeps its title unless that board already uses it. */
 const movedBoardTopicTitle = (
@@ -4934,6 +4938,157 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt,
     });
   });
+
+  // A note waits for the receiver's next turn: it starts no run and never wakes the thread.
+  const dispatchThreadNoteSubmit = Effect.fn("orchestrationV2.dispatch.threadNoteSubmit")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.note.submit" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const invalid = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      const receiver = yield* findThread(command.threadId);
+      if (receiver === null) return yield* invalid(`Thread ${command.threadId} was not found.`);
+      if (receiver.deletedAt !== null) {
+        return yield* invalid(`Thread ${command.threadId} is deleted.`);
+      }
+      if (command.senderThreadId === command.threadId) {
+        return yield* invalid("A thread cannot send itself a note.");
+      }
+      if ((receiver.pendingNoteCount ?? 0) >= THREAD_PENDING_NOTE_LIMIT) {
+        return yield* invalid(
+          `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. Send with mode "queue" to start a turn.`,
+        );
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.note-recorded",
+        threadId: receiver.id,
+        providerInstanceId: receiver.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: `thread-note:${command.commandId}`,
+          threadId: receiver.id,
+          ...(command.senderThreadId === undefined
+            ? {}
+            : { senderThreadId: command.senderThreadId }),
+          ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+          text: command.text,
+          createdAt: DateTime.formatIso(now),
+          deliveredRunId: null,
+          deliveredAt: null,
+        },
+      });
+    },
+  );
+
+  const dispatchThreadNotesDeliver = Effect.fn("orchestrationV2.dispatch.threadNotesDeliver")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.notes.deliver" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const run = yield* projectionStore
+        .getRun(command.threadId, command.runId)
+        .pipe(mapDispatchError(command));
+      if (run === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} does not belong to thread ${command.threadId}.`,
+        });
+      }
+      const requested = new Set(command.noteIds);
+      const notes = (yield* projectionStore
+        .listPendingThreadNotes(command.threadId)
+        .pipe(mapDispatchError(command))).filter((note) => requested.has(note.id));
+      // Delivered notes are skipped, so a repeated delivery plans no events.
+      if (notes.length === 0) return;
+
+      const senderTitle = Effect.fn("orchestrationV2.dispatch.threadNotesDeliver.senderTitle")(
+        function* (note: (typeof notes)[number]) {
+          const sender =
+            note.senderThreadId === undefined ? null : yield* findThread(note.senderThreadId);
+          return sender?.title ?? note.linkedSender?.title ?? "Agent";
+        },
+      );
+      const detail = (yield* Effect.forEach(
+        notes,
+        (note) => senderTitle(note).pipe(Effect.map((title) => `From "${title}":\n${note.text}`)),
+        { concurrency: 1 },
+      )).join("\n\n");
+      const noteIds = notes.map((note) => note.id);
+      const senderThreadIds = [
+        ...new Set(notes.flatMap((note) => (note.senderThreadId ? [note.senderThreadId] : []))),
+      ];
+      const providerTurnId =
+        run.rootNodeId === null
+          ? null
+          : (providerTurnForRun(
+              yield* projectionStore
+                .getRunProviderRecords(command.threadId, run.id, run.rootNodeId)
+                .pipe(mapDispatchError(command)),
+              run,
+            )?.id ?? null);
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      yield* emitEvent({
+        type: "thread.notes-delivered",
+        threadId: thread.id,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          threadId: thread.id,
+          runId: run.id,
+          noteIds,
+          deliveredAt: DateTime.formatIso(now),
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`turn-item:agent-notes:${command.commandId}`),
+          threadId: thread.id,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal({ thread }),
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "notification",
+          source: { kind: "agent_notes", noteIds, senderThreadIds },
+          outcome: "updated",
+          summary: agentNotesSummary(notes.length),
+          detail,
+        },
+      });
+    },
+  );
 
   // Recheck under the lock after reading the host. Record the watch first so wake events carry it.
   const dispatchPullRequestWatchSync = Effect.fn("orchestrationV2.dispatch.pullRequestWatchSync")(
@@ -17035,12 +17190,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchGuestShare(command, events, effects);
         break;
       case "thread.note.submit":
+        yield* dispatchThreadNoteSubmit(command, events);
+        break;
       case "thread.notes.deliver":
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Notes are not available yet.",
-        });
+        yield* dispatchThreadNotesDeliver(command, events);
+        break;
       case "provider-session.detach":
         yield* dispatchProviderSessionDetach(command, events, effects);
         break;
@@ -17416,6 +17570,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
           command.type === "thread.board.visit" ||
+          // Notes another run already delivered are skipped.
+          command.type === "thread.notes.deliver" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
@@ -18414,8 +18570,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })),
       };
     }),
-    getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function () {
-      return Effect.succeed({ notes: [] });
+    getThreadNotes: Effect.fn("OrchestratorV2.getThreadNotes")(function* ({ threadId }) {
+      const notes = yield* projectionStore
+        .listPendingThreadNotes(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      return { notes };
     }),
     getThreadProjection: Effect.fn("OrchestratorV2.getThreadProjection")(function (threadId) {
       return projectionStore

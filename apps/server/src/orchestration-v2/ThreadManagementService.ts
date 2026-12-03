@@ -50,6 +50,7 @@ import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -497,6 +498,13 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  /** Leaves a note for the target's next turn; it starts no run. */
+  readonly noteToThread: (input: {
+    readonly targetThreadId: ThreadId;
+    readonly text: string;
+    readonly senderThreadId?: ThreadId;
+    readonly linkedSender?: OrchestrationV2LinkedSender;
+  }) => Effect.Effect<{ readonly noteId: string }, ThreadManagementFailure>;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -1063,6 +1071,23 @@ const make = Effect.gen(function* () {
             ? "restarted"
             : "steered";
     return { dispatch: dispatched, projection, message, run, turnItem, delivery };
+  });
+
+  const noteToThread: ThreadManagementServiceShape["noteToThread"] = Effect.fn(
+    "ThreadManagementService.noteToThread",
+  )(function* (input) {
+    const commandId = CommandId.make(
+      `server:thread-note:${yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())}`,
+    );
+    yield* dispatch({
+      type: "thread.note.submit",
+      commandId,
+      threadId: input.targetThreadId,
+      text: input.text,
+      ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
+      ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+    });
+    return { noteId: `thread-note:${commandId}` };
   });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
@@ -2033,6 +2058,7 @@ const make = Effect.gen(function* () {
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
+    noteToThread,
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,

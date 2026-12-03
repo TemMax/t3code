@@ -100,6 +100,7 @@ describe("V2 preview upgrade", () => {
         [118, "WorkflowPools"],
         [119, "WorkflowRunSubject"],
         [120, "GroupBoard"],
+        [121, "ThreadNotes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -243,6 +244,7 @@ describe("V2 preview upgrade", () => {
         [118, "WorkflowPools"],
         [119, "WorkflowRunSubject"],
         [120, "GroupBoard"],
+        [121, "ThreadNotes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
