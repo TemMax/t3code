@@ -104,7 +104,7 @@ export function ThreadBoardCard(props: {
   const [briefExpanded, setBriefExpanded] = useState(false);
   const pending = presentBoardCardPending(card.pendingRequestKind, messages);
   const brief = card.brief?.trim() ?? "";
-  const clampable = brief.length > BRIEF_CLAMP_THRESHOLD;
+  const clampable = brief.length > BRIEF_CLAMP_THRESHOLD || brief.split("\n").length > 2;
   return (
     <View className="mb-3 rounded-2xl border border-border px-4">
       <Pressable
@@ -129,23 +129,32 @@ export function ThreadBoardCard(props: {
           const status = presentBoardCardPullRequest(pullRequest, messages);
           return (
             <Pressable
-              key={pullRequest.number}
+              key={pullRequest.url}
               accessibilityRole="button"
-              accessibilityLabel={gt("Open pull request {number}, {status}", {
-                number: pullRequest.number,
-                status,
-              })}
+              accessibilityLabel={
+                status === null
+                  ? gt("Open pull request {number}", { number: pullRequest.number })
+                  : gt("Open pull request {number}, {status}", {
+                      number: pullRequest.number,
+                      status,
+                    })
+              }
               className="min-h-11 justify-center"
               onPress={() => props.onOpenPullRequest(pullRequest.url)}
             >
               <View className="rounded-full bg-subtle px-2.5 py-1">
                 <Text className="text-xs text-foreground">
-                  {`#${pullRequest.number} ${status}`}
+                  {status === null ? `#${pullRequest.number}` : `#${pullRequest.number} ${status}`}
                 </Text>
               </View>
             </Pressable>
           );
         })}
+        {card.archived ? (
+          <Text className="text-sm text-foreground-muted">
+            {gt("Archived", { $context: "board card, the worker thread is archived" })}
+          </Text>
+        ) : null}
       </View>
       {brief === "" ? null : (
         <Text

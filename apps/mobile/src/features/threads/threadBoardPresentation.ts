@@ -86,7 +86,8 @@ export function presentBoardCardPullRequest(
     "state" | "isDraft" | "reviewDecision" | "checksState"
   >,
   resolve: MessageResolver = m,
-): string {
+): string | null {
+  if (pullRequest.state === null) return null;
   if (pullRequest.state === "merged") return resolve(msg("merged", { $context: "pull request" }));
   if (pullRequest.state === "closed") return resolve(msg("closed", { $context: "pull request" }));
   if (pullRequest.isDraft) return resolve(msg("draft", { $context: "pull request" }));

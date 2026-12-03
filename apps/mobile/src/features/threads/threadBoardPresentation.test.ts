@@ -97,7 +97,7 @@ describe("board card words", () => {
     );
     expect(pullRequest({ checksState: "pending" })).toBe("checks running");
     expect(pullRequest({ checksState: "passing" })).toBe("open");
-    expect(pullRequest({ state: null })).toBe("open");
+    expect(pullRequest({ state: null })).toBeNull();
   });
 
   it("a pending command is an approval, a user_input an answer", () => {
