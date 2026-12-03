@@ -106,7 +106,7 @@ export function groupTurnSummary(input: {
             .join("; ")}`,
           "Read the board with t3_thread_board.",
         ]),
-    "Messages between group members are queued until the receiver's turn ends; read details with t3_thread_read.",
+    "A worker's message to its lead is a note read at the lead's next turn; mode \"queue\" starts a turn. Read details with t3_thread_read.",
   ].join("\n");
   const fingerprint = JSON.stringify([
     self,
