@@ -74,6 +74,7 @@ import {
   OrchestrationV2RunJson as OrchestrationV2RunJsonSchema,
   OrchestrationV2RuntimeRequestJson as OrchestrationV2RuntimeRequestJsonSchema,
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
+  OrchestrationV2ThreadNote,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
   RunId,
@@ -683,6 +684,10 @@ export interface ProjectionStoreV2Shape {
   readonly listBoardTopics: (
     leadThreadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2BoardTopic>, ProjectionStoreV2Error>;
+  /** Notes the thread received and no run has delivered yet, oldest first. */
+  readonly listPendingThreadNotes: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ThreadNote>, ProjectionStoreV2Error>;
   /** The thread whose current guest share has this id. Scans thread rows; only redeem uses it. */
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
@@ -1399,6 +1404,16 @@ const boardShellFields = (
   ...(thread.boardViewedAt == null ? {} : { boardViewedAt: thread.boardViewedAt }),
 });
 
+// Only a thread that ever received a note carries these.
+const noteShellFields = (
+  thread: Pick<OrchestrationV2AppThread, "pendingNoteCount" | "pendingNotesUpdatedAt">,
+) => ({
+  ...(thread.pendingNoteCount === undefined ? {} : { pendingNoteCount: thread.pendingNoteCount }),
+  ...(thread.pendingNotesUpdatedAt == null
+    ? {}
+    : { pendingNotesUpdatedAt: thread.pendingNotesUpdatedAt }),
+});
+
 const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
@@ -1458,6 +1473,9 @@ const encodeContextTransferPayload = Schema.encodeEffect(
 );
 const encodeBoardTopicPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2BoardTopic),
+);
+const encodeThreadNotePayload = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2ThreadNote),
 );
 
 const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
@@ -1549,6 +1567,9 @@ const decodeContextTransferPayload = Schema.decodeUnknownEffect(
 );
 const decodeBoardTopicPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2BoardTopic),
+);
+const decodeThreadNotePayload = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2ThreadNote),
 );
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
@@ -2090,6 +2111,7 @@ export function threadShellFromProjection(
     groupOrderKey: projection.thread.groupOrderKey ?? null,
     groupLaunchedByThreadId: projection.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(projection.thread),
+    ...noteShellFields(projection.thread),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
@@ -2406,6 +2428,7 @@ function shellFromState(input: {
     groupOrderKey: input.state.thread.groupOrderKey ?? null,
     groupLaunchedByThreadId: input.state.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(input.state.thread),
+    ...noteShellFields(input.state.thread),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
@@ -2538,6 +2561,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(orchestration_v2_projection_threads.payload_json, '$.boardViewedAt')
         )
       END
+    `;
+
+    // The note fold owns these fields, for the same reason as the board summary.
+    const keepPendingNotes = (payload: Statement.Fragment) => sql`
+      CASE
+        WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.pendingNoteCount') IS NULL
+        THEN ${payload}
+        ELSE json_set(
+          ${payload},
+          '$.pendingNoteCount',
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.pendingNoteCount'),
+          '$.pendingNotesUpdatedAt',
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.pendingNotesUpdatedAt')
+        )
+      END
+    `;
+
+    const updatePendingNotes = (threadId: ThreadId, updatedAt: string) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(
+        payload_json,
+        '$.pendingNoteCount',
+        (
+          SELECT COUNT(*) FROM orchestration_v2_projection_thread_notes
+          WHERE thread_id = ${threadId} AND delivered_run_id IS NULL
+        ),
+        '$.pendingNotesUpdatedAt',
+        ${updatedAt}
+      )
+      WHERE thread_id = ${threadId}
     `;
 
     // Writes all three fields together, so a lead with any board field has them all.
@@ -2692,6 +2745,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 viewedAt: event.payload.boardViewedAt,
               });
               break;
+            case "thread.note-recorded": {
+              const note = event.payload;
+              const payloadJson = yield* encodeThreadNotePayload(note);
+              yield* sql`
+              INSERT INTO orchestration_v2_projection_thread_notes (
+                note_id,
+                thread_id,
+                created_at,
+                delivered_run_id,
+                payload_json
+              )
+              VALUES (
+                ${note.id},
+                ${note.threadId},
+                ${note.createdAt},
+                ${note.deliveredRunId},
+                ${payloadJson}
+              )
+              ON CONFLICT(note_id) DO NOTHING
+            `;
+              yield* updatePendingNotes(note.threadId, note.createdAt);
+              break;
+            }
+            case "thread.notes-delivered": {
+              const { threadId, runId, noteIds, deliveredAt } = event.payload;
+              if (noteIds.length > 0) {
+                yield* sql`
+                UPDATE orchestration_v2_projection_thread_notes
+                SET
+                  delivered_run_id = ${runId},
+                  payload_json = json_set(
+                    payload_json,
+                    '$.deliveredRunId',
+                    ${runId},
+                    '$.deliveredAt',
+                    ${deliveredAt}
+                  )
+                WHERE thread_id = ${threadId}
+                  AND delivered_run_id IS NULL
+                  AND note_id IN ${sql.in(noteIds)}
+              `;
+              }
+              yield* updatePendingNotes(threadId, deliveredAt);
+              break;
+            }
             case "thread.created":
             case "thread.archived":
             case "thread.unarchived":
@@ -2765,13 +2863,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = ${keepBoardSummary}
+                payload_json = ${keepPendingNotes(keepBoardSummary)}
             `;
-              // A lead's board goes with it.
+              // A lead's board and a receiver's notes go with it.
               if (event.type === "thread.deleted") {
                 yield* sql`
                 DELETE FROM orchestration_v2_projection_board_topics
                 WHERE lead_thread_id = ${event.payload.id}
+              `;
+                yield* sql`
+                DELETE FROM orchestration_v2_projection_thread_notes
+                WHERE thread_id = ${event.payload.id}
               `;
               }
               // EventSink applies committed events serially; retries retain the original membership.
@@ -10072,6 +10174,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
     );
 
+    const listPendingThreadNotes = Effect.fn("ProjectionStore.listPendingThreadNotes")(
+      function* (threadId: ThreadId) {
+        const rows = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json
+        FROM orchestration_v2_projection_thread_notes
+        WHERE thread_id = ${threadId} AND delivered_run_id IS NULL
+        ORDER BY created_at, note_id
+      `;
+        return yield* Effect.forEach(rows, (row) => decodeThreadNotePayload(row.payload_json));
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
     )(function* ({ before, projectIds, limit }) {
@@ -10227,6 +10343,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadShell: readOnReader(getThreadShell),
       listGroupMemberThreadIds: readOnReader(listGroupMemberThreadIds),
       listBoardTopics: readOnReader(listBoardTopics),
+      listPendingThreadNotes: readOnReader(listPendingThreadNotes),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
