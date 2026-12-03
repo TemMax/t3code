@@ -167,7 +167,12 @@ export function BoardPanel(props: {
           const list = (
             <ul className="flex flex-col divide-y divide-border">
               {cards.map(({ card, topics }) => (
-                <BoardCard key={card.threadId} environmentId={environmentId} card={card}>
+                <BoardCard
+                  key={card.threadId}
+                  environmentId={environmentId}
+                  viewThreadRef={threadRef}
+                  card={card}
+                >
                   {topics.map((topic) => (
                     <div
                       key={topic.id}

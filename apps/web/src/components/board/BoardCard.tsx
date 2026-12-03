@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, OrchestrationV2BoardCard } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationV2BoardCard, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
@@ -15,14 +15,16 @@ import {
 
 export function BoardCard(props: {
   readonly environmentId: EnvironmentId;
+  /** The thread on screen: a pull request opens in its panel, not in the worker's. */
+  readonly viewThreadRef: ScopedThreadRef;
   readonly card: OrchestrationV2BoardCard;
   readonly children?: ReactNode;
 }) {
-  const { environmentId, card, children } = props;
+  const { environmentId, viewThreadRef, card, children } = props;
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
-  const openPrLink = useOpenPrLink(scopeThreadRef(environmentId, card.threadId));
+  const openPrLink = useOpenPrLink(viewThreadRef);
   const [briefOpen, setBriefOpen] = useState(false);
   const presentation = presentBoardCard(card, messages);
   // Two short lines fit the clamp; a third line is cut even when the text is short.
@@ -86,7 +88,7 @@ export function BoardCard(props: {
           <p
             className={cn(
               "whitespace-pre-wrap text-sm text-muted-foreground",
-              briefOpen ? "" : "line-clamp-2",
+              briefOpen || !clampable ? "" : "line-clamp-2",
             )}
           >
             {card.brief}
