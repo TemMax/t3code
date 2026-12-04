@@ -457,6 +457,41 @@ it.effect("a group worker has a card with its assignment", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a worker's blocking message to its lead shows on its card", () =>
+  Effect.gen(function* () {
+    const { orchestrator, threadId, create, attach, board } = yield* harness;
+    yield* create("lead");
+    yield* create("w");
+    yield* attach("w", "lead");
+    const send = (to: string, from: string | null, id: string, text: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: from === null ? "user" : "agent",
+        creationSource: from === null ? "web" : "mcp",
+        ...(from === null ? {} : { senderThreadId: threadId(from) }),
+        commandId: CommandId.make(`board-question-${id}`),
+        threadId: threadId(to),
+        messageId: MessageId.make(`message:board-question-${id}`),
+        text,
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "queue_after_active" },
+      });
+    const workerCard = Effect.map(board("lead"), (result) =>
+      (result.cards ?? []).find((card) => card.threadId === threadId("w")),
+    );
+
+    yield* send("lead", "w", "ask", "  Which base branch?  ");
+    const asked = yield* workerCard;
+    assert.deepEqual(asked?.question, { askedOf: "lead", text: "Which base branch?" });
+    assert.deepEqual([asked?.state, asked?.stage], ["needs_input", "needs_you"]);
+
+    yield* TestClock.adjust("1 minute");
+    yield* send("w", null, "answer", "Use main.");
+    assert.isNull((yield* workerCard)?.question ?? null);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a detached worker loses its card", () =>
   Effect.gen(function* () {
     const { threadId, detach, write, board, topics, group } = yield* harness;
