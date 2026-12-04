@@ -16,6 +16,7 @@ import { statusDotClass } from "./ThreadGroupStrip";
 import {
   presentBoardCardPending,
   presentBoardCardPullRequest,
+  presentBoardCardQuestion,
   presentBoardCardState,
   presentBoardTopic,
 } from "./threadBoardPresentation";
@@ -102,7 +103,8 @@ export function ThreadBoardCard(props: {
   const gt = useGT();
   const messages = useMessages();
   const [briefExpanded, setBriefExpanded] = useState(false);
-  const pending = presentBoardCardPending(card.pendingRequestKind, messages);
+  const pending = presentBoardCardPending(card.pendingRequestKind, messages, card.question != null);
+  const question = presentBoardCardQuestion(card);
   const brief = card.brief?.trim() ?? "";
   const clampable = brief.length > BRIEF_CLAMP_THRESHOLD || brief.split("\n").length > 2;
   return (
@@ -156,6 +158,11 @@ export function ThreadBoardCard(props: {
           </Text>
         ) : null}
       </View>
+      {question === null ? null : (
+        <Text className="pt-1 text-sm text-foreground-muted" numberOfLines={3}>
+          {question}
+        </Text>
+      )}
       {brief === "" ? null : (
         <Text
           className="pt-1 text-sm text-foreground-muted"

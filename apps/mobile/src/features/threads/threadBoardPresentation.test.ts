@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   presentBoardCardPending,
   presentBoardCardPullRequest,
+  presentBoardCardQuestion,
   presentBoardCardState,
   presentBoardTopic,
   resolveBoardLeadShell,
@@ -107,5 +108,17 @@ describe("board card words", () => {
     }
     expect(presentBoardCardPending("user_input")).toBe("waiting for an answer");
     expect(presentBoardCardPending("dynamic_tool_call")).toBe("waiting for an answer");
+  });
+
+  it("a card question gives its text and the answer label", () => {
+    const card = { question: { text: "Which branch?", askedOf: "lead" as const } };
+    expect(presentBoardCardQuestion(card)).toBe("Which branch?");
+    expect(presentBoardCardPending(null, undefined, true)).toBe("waiting for an answer");
+  });
+
+  it("a card without a question shows no question line", () => {
+    expect(presentBoardCardQuestion({})).toBeNull();
+    expect(presentBoardCardPending(null)).toBeNull();
+    expect(presentBoardCardPending("user_input")).toBe("waiting for an answer");
   });
 });

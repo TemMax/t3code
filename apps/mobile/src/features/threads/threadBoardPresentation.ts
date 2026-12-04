@@ -67,8 +67,9 @@ export function presentBoardCardState(
 export function presentBoardCardPending(
   kind: OrchestrationV2BoardCard["pendingRequestKind"],
   resolve: MessageResolver = m,
+  hasQuestion = false,
 ): string | null {
-  if (kind === null) return null;
+  if (kind === null) return hasQuestion ? resolve(msg("waiting for an answer")) : null;
   switch (kind) {
     case "command":
     case "file-read":
@@ -78,6 +79,12 @@ export function presentBoardCardPending(
     default:
       return resolve(msg("waiting for an answer"));
   }
+}
+
+export function presentBoardCardQuestion(
+  card: Pick<OrchestrationV2BoardCard, "question">,
+): string | null {
+  return card.question?.text ?? null;
 }
 
 export function presentBoardCardPullRequest(
