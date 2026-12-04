@@ -34,7 +34,7 @@ const waitAsLead = (target: OrchestrationV2ThreadShell, lead: OrchestrationV2Thr
   Effect.gen(function* () {
     const run = {
       id: runId,
-      status: "waiting",
+      status: "completed",
     } as unknown as OrchestrationV2ThreadProjection["runs"][number];
     const messageReads: Array<unknown> = [];
     const scope: McpInvocationScope = {
@@ -105,7 +105,7 @@ describe("OrchestratorMcpService t3_thread_wait reply", () => {
       assert.deepEqual(result, {
         threadId: worker.id,
         runId,
-        status: "waiting",
+        status: "completed",
         timedOut: false,
         reply: "Second draft.",
       });
@@ -128,7 +128,7 @@ describe("OrchestratorMcpService t3_thread_wait reply", () => {
       };
       const { result, messageReads } = yield* waitAsLead(stranger, lead);
       assert.notProperty(result, "reply");
-      assert.equal(result.status, "waiting");
+      assert.equal(result.status, "completed");
       assert.lengthOf(messageReads, 0);
     }),
   );

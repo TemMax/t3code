@@ -4031,9 +4031,7 @@ const make = Effect.gen(function* () {
         target.thread.groupParentThreadId === parent.thread.id &&
         !result.timedOut &&
         result.run !== null &&
-        (result.run.status === "waiting" ||
-          result.run.status === "completed" ||
-          result.run.status === "failed")
+        (result.run.status === "completed" || result.run.status === "failed")
           ? result.run
           : undefined;
       const reply =

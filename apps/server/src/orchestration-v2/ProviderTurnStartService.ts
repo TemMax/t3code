@@ -414,7 +414,13 @@ export const layer: Layer.Layer<
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const questions = yield* projectionStore
           .listGroupQuestions(leadId, workerIds)
-          .pipe(Effect.catchCause(() => Effect.succeed(new Map())));
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("group questions unavailable for the turn summary", cause).pipe(
+                Effect.as(new Map<ThreadId, ProjectionStore.GroupMemberQuestion>()),
+              ),
+            ),
+          );
         const members = {
           self: threadId,
           lead: groupSummaryMember(lead, nowMs),

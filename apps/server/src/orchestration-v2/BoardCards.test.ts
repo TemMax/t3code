@@ -128,6 +128,22 @@ it("a question makes the card need input and carries its text", () => {
   expect(card.pendingRequestKind).toBeNull();
 });
 
+it("a question to the lead does not hide a working, failed or settled worker", () => {
+  const cardOf = (shell: Parameters<typeof shellWith>[0]) =>
+    boardCardOf({
+      shell: shellWith(shell),
+      firstUserMessageText: null,
+      question: { askedOf: "lead", text: "Which base branch?" },
+    });
+  expect([cardOf({ status: "running" }).state, cardOf({ status: "running" }).question]).toEqual([
+    "working",
+    null,
+  ]);
+  expect(cardOf({ status: "failed" }).state).toBe("failed");
+  const settled = cardOf({ status: "completed", settledOverride: "settled" });
+  expect([settled.state, settled.stage, settled.question]).toEqual(["done", "done", null]);
+});
+
 it("cuts a long question to the limit", () => {
   const card = boardCardOf({
     shell: shellWith(),

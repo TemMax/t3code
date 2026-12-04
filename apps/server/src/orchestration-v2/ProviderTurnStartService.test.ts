@@ -2798,6 +2798,7 @@ const deliveredNotes = (harness: ReturnType<typeof makeLocalCommandHarness>) =>
 
 effectIt.effect("the lead's group context carries a worker's open question", () => {
   const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.updateGroupShell(otherWorkerId, { status: "completed" });
   harness.askGroupQuestion(otherWorkerId, "lead", "Which base branch?");
   return Effect.gen(function* () {
     const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);

@@ -743,7 +743,7 @@ it.effect("sends no report for a run its lead is waiting on in its own turn", ()
     const leadRun = yield* startTurn(thread("lead"), "Coordinate");
     const run = yield* startTurn(thread("worker"), "Build it");
     yield* waitCall(leadRun, "worker", "running", { threadId: thread("worker") });
-    yield* reactor.handle(yield* endTurn(run, "waiting", "Built."));
+    yield* reactor.handle(yield* endTurn(run, "completed", "Built."));
 
     assert.lengthOf(yield* reports(thread("lead")), 0);
     assert.deepEqual(
@@ -763,7 +763,7 @@ it.effect("sends no report for a run a finished wait already returned", () =>
     const w1 = yield* startTurn(thread("w1"), "First half");
     const w2 = yield* startTurn(thread("w2"), "Second half");
     yield* waitCall(leadRun, "w1", "running", { threadId: thread("w1"), runId: w1.id });
-    yield* reactor.handle(yield* endTurn(w1, "waiting", "First half done."));
+    yield* reactor.handle(yield* endTurn(w1, "completed", "First half done."));
     yield* TestClock.adjust("1 second");
     yield* waitCall(leadRun, "w1", "completed", { threadId: thread("w1"), runId: w1.id });
     yield* TestClock.adjust("1 second");
@@ -819,6 +819,53 @@ it.effect("sends no report for a worker that stopped after asking its lead", () 
       (yield* leadRuns(thread("lead"))).map((leadRun) => leadRun.userMessageId),
       [MessageId.make(`message:group-report:ask:${thread("worker")}:Which parser should I use?`)],
     );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("reports a worker that kept working long after its message to the lead", () =>
+  Effect.gen(function* () {
+    const { reactor, thread, create, startTurn, endTurn, reports, askLead } = yield* harness;
+    yield* create("lead");
+    yield* create("worker", thread("lead"));
+    const run = yield* startTurn(thread("worker"), "Build it");
+    yield* askLead(thread("worker"), thread("lead"), "Opened the pull request.");
+    yield* TestClock.adjust("5 minutes");
+    yield* reactor.handle(yield* endTurn(run, "waiting", "Checks are green."));
+
+    assert.deepEqual(
+      (yield* reports(thread("lead"))).map((report) => report.text),
+      [`worker [finished] (threadId ${thread("worker")}):\nChecks are green.`],
+    );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("reports a worker that failed after asking its lead", () =>
+  Effect.gen(function* () {
+    const { reactor, thread, create, startTurn, endTurn, reports, askLead } = yield* harness;
+    yield* create("lead");
+    yield* create("worker", thread("lead"));
+    const run = yield* startTurn(thread("worker"), "Build it");
+    yield* askLead(thread("worker"), thread("lead"), "Which parser should I use?");
+    yield* reactor.handle(yield* endTurn(run, "failed", "The provider stopped."));
+
+    assert.deepEqual(
+      (yield* reports(thread("lead"))).map((report) => report.notification?.outcome),
+      ["failed"],
+    );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("reports a run that waits on a request while its lead's wait is in flight", () =>
+  Effect.gen(function* () {
+    const { reactor, thread, create, startTurn, endTurn, reports, waitCall } = yield* harness;
+    yield* create("lead");
+    yield* create("worker", thread("lead"));
+    const leadRun = yield* startTurn(thread("lead"), "Coordinate");
+    const run = yield* startTurn(thread("worker"), "Build it");
+    yield* waitCall(leadRun, "worker", "running", { threadId: thread("worker") });
+    yield* reactor.handle(yield* endTurn(run, "waiting", "Built."));
+
+    assert.lengthOf(yield* reports(thread("lead")), 1);
   }).pipe(Effect.provide(layerReactorTest)),
 );
 
@@ -878,7 +925,7 @@ it.effect("still sends the others' report when one worker was already received",
     yield* waitCall(leadRun, "w1", "running", { threadId: thread("w1"), runId: w1.id });
     yield* reactor.handle(yield* endTurn(w2, "waiting", "Second half done."));
     assert.lengthOf(yield* reports(thread("lead")), 0);
-    yield* reactor.handle(yield* endTurn(w1, "waiting", "First half done."));
+    yield* reactor.handle(yield* endTurn(w1, "completed", "First half done."));
 
     const [report, ...others] = yield* reports(thread("lead"));
     assert.lengthOf(others, 0);

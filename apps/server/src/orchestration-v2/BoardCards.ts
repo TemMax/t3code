@@ -65,7 +65,14 @@ export function boardCardOf(input: {
     turnState === "done" && backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
       ? "working"
       : turnState;
-  const question = boardCardQuestion(input.question);
+  const settled = shell.settledOverride === "settled";
+  // A settled worker's question is closed; one still working or failed did not stop to ask its lead.
+  const question =
+    settled ||
+    (input.question?.askedOf === "lead" &&
+      (summaryState === "working" || summaryState === "failed"))
+      ? null
+      : boardCardQuestion(input.question);
   const state: OrchestrationV2BoardCardState =
     question !== null || summaryState === "needs input" ? "needs_input" : summaryState;
   const pullRequests = (shell.pullRequests ?? [])
@@ -85,7 +92,7 @@ export function boardCardOf(input: {
     brief: boardCardBrief(input.firstUserMessageText),
     stage: boardCardStage({
       state,
-      settled: shell.settledOverride === "settled",
+      settled,
       archived,
       hasOpenPullRequest: pullRequests.some((pullRequest) => pullRequest.state === "open"),
     }),

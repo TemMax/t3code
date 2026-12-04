@@ -97,6 +97,8 @@ const make = Effect.gen(function* () {
           : {
               run,
               failed,
+              // A wait without a run id follows the worker's newest run, queued ones included.
+              newest: worker.runs.every((other) => other.ordinal <= run.ordinal),
               // A workspace-preparation retry reruns the same run id, so its new outcome needs its own key.
               key: `${threadId}:${run.id}:${failed ? "failed" : "finished"}`,
             },
@@ -151,14 +153,19 @@ const make = Effect.gen(function* () {
         unreported.map((report) => report.thread.id),
       );
       pending = unreported.filter((report) => {
-        const waited = waits.some(
-          (wait) =>
-            wait.targetThreadId === report.thread.id &&
-            (wait.targetRunId === null || wait.targetRunId === report.run.id) &&
-            (wait.active || DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run))),
-        );
+        // A wait returns only an ended run; one still waiting on a request times out without it.
+        const waited =
+          report.run.status !== "waiting" &&
+          waits.some(
+            (wait) =>
+              wait.targetThreadId === report.thread.id &&
+              (wait.targetRunId === null ? report.newest : wait.targetRunId === report.run.id) &&
+              (wait.active ||
+                DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run))),
+          );
         const question = questions.get(report.thread.id);
         const asked =
+          !report.failed &&
           question?.askedOf === "lead" &&
           DateTime.isGreaterThanOrEqualTo(question.askedAt, report.run.requestedAt);
         return !waited && !asked;

@@ -195,6 +195,18 @@ it.effect("closes the question when a later message reaches the worker", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a worker that kept working after its message has no open question", () =>
+  Effect.gen(function* () {
+    const { fromWorker, message, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Opened the pull request, checks are running.");
+    yield* message(worker, 1.5, "Asked the lead; waiting.", { role: "assistant" });
+    assert.isTrue((yield* questions()).has(worker));
+
+    yield* message(worker, 4, "Checks are green, migrated 14 files.", { role: "assistant" });
+    assert.isFalse((yield* questions()).has(worker));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("ignores notifications and completions", () =>
   Effect.gen(function* () {
     const { message, questions } = yield* harness;
@@ -312,5 +324,34 @@ it.effect(
           updatedAt: at(5),
         },
       ]);
+
+      // The lead's run ended and left the wait running: it no longer counts as a wait in flight.
+      yield* store.apply({
+        id: eventId(),
+        type: "run.created",
+        threadId: lead,
+        occurredAt: at(8),
+        payload: {
+          id: runId,
+          threadId: lead,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:questions:lead-run"),
+          rootNodeId: nodeId,
+          activeAttemptId: null,
+          status: "interrupted",
+          requestedAt: start,
+          startedAt: start,
+          completedAt: at(8),
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      assert.deepEqual(
+        (yield* store.listThreadWaitCalls(lead, at(4))).map((call) => call.active),
+        [false, false],
+      );
     }).pipe(Effect.provide(layerTest)),
 );

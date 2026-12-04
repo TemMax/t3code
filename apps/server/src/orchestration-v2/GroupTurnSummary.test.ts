@@ -208,6 +208,23 @@ it("renders a question asked of the user", () => {
   );
 });
 
+it("drops a lead question from a working or settled worker, and the ask line with it", () => {
+  const asked = { askedOf: "lead", text: "Which base branch?" } as const;
+  const working = {
+    ...groupSummaryMember({ ...shellFor([]), status: "running" }, NOW, asked),
+    title: "B",
+  };
+  expect([working.state, working.question]).toEqual(["working", null]);
+  const settled = {
+    ...groupSummaryMember({ ...shellFor([]), settledOverride: "settled" }, NOW, asked),
+    title: "B",
+  };
+  expect(settled.question).toBeNull();
+  expect(render(lead.threadId, settled).text).not.toContain(ASK_LINE);
+  const toUser = memberB([], { askedOf: "user", text: "Deploy to prod?" });
+  expect(render(lead.threadId, toUser).text).not.toContain(ASK_LINE);
+});
+
 it("renders open pull requests on a finished worker", () => {
   const lines = (worker: GroupSummaryMember) => render(lead.threadId, worker).text.split("\n");
   expect(lines(memberB([{ number: 12, state: "open" }]))).toContain("- B: done, PR #12 open");

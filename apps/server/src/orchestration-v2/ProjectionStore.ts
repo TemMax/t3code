@@ -1609,6 +1609,8 @@ const decodeThreadWaitInput = Schema.decodeUnknownOption(
   ),
 );
 const isRunId = Schema.is(RunId);
+// A worker asks, writes a closing line and stops; later output means it went on without an answer.
+const QUESTION_STOP_WINDOW = "+60 seconds";
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
@@ -10310,6 +10312,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   OR json_extract(answer.payload_json, '$.notification') IS NULL
                 )
             )
+            -- A worker that kept working after its message did not stop for an answer.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM orchestration_v2_projection_messages AS later
+              WHERE later.thread_id = latest.thread_id
+                AND later.role = 'assistant'
+                AND later.created_at >
+                  strftime('%Y-%m-%dT%H:%M:%fZ', latest.asked_at, ${QUESTION_STOP_WINDOW})
+            )
         `;
       const pick = (rows: ReadonlyArray<QuestionRow>, askedOf: GroupMemberQuestion["askedOf"]) => {
         const decided = new Set<string>();
@@ -10341,14 +10352,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly input: string | null;
       }>`
           SELECT
-            item.status AS status,
+            -- A run that ended without closing its tool call leaves the item running for good.
+            CASE
+              WHEN run.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+              THEN 'interrupted'
+              ELSE item.status
+            END AS status,
             item.updated_at AS updated_at,
             json_extract(item.payload_json, '$.toolName') AS tool_name,
             json_extract(item.payload_json, '$.input') AS input
           FROM orchestration_v2_projection_turn_items AS item
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
           WHERE item.thread_id = ${threadId}
             AND item.type = 'dynamic_tool'
-            AND (item.status IN ('running', 'waiting') OR item.updated_at >= ${DateTime.formatIso(since)})
+            AND item.payload_json LIKE '%t3_thread_wait%'
+            AND (item.status IN ('pending', 'running', 'waiting') OR item.updated_at >= ${DateTime.formatIso(since)})
           ORDER BY item.ordinal ASC, item.turn_item_id ASC
         `;
       return rows.flatMap((row): ReadonlyArray<ThreadWaitCall> => {
@@ -10359,7 +10377,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           {
             targetThreadId: input.threadId,
             targetRunId: isRunId(input.runId) ? input.runId : null,
-            active: row.status === "running" || row.status === "waiting",
+            active:
+              row.status === "pending" || row.status === "running" || row.status === "waiting",
             updatedAt: DateTime.makeUnsafe(row.updated_at),
           },
         ];

@@ -72,8 +72,14 @@ export function groupSummaryMember(
   asked?: { readonly askedOf: "user" | "lead"; readonly text: string },
 ): GroupSummaryMember {
   const collapsed = asked?.text.replace(/\s+/g, " ").trim() ?? "";
+  const ownState = groupSummaryMemberState(thread);
+  const settled = thread.settledOverride === "settled";
+  // A settled worker's question is closed; one still working or failed did not stop to ask its lead.
   const question =
-    asked === undefined || collapsed === ""
+    asked === undefined ||
+    collapsed === "" ||
+    settled ||
+    (asked.askedOf === "lead" && (ownState === "working" || ownState === "failed"))
       ? null
       : {
           askedOf: asked.askedOf,
@@ -85,8 +91,8 @@ export function groupSummaryMember(
   return {
     threadId: thread.id,
     title: thread.title,
-    state: question === null ? groupSummaryMemberState(thread) : "needs input",
-    settled: thread.settledOverride === "settled",
+    state: question === null ? ownState : "needs input",
+    settled,
     snoozed: isSnoozed(thread, nowMs),
     question,
     openPullRequests: (thread.pullRequests ?? [])
@@ -141,7 +147,8 @@ export function groupTurnSummary(input: {
             .join("; ")}`,
           "Read the board with t3_thread_board.",
         ]),
-    ...(isLead && workers.some((worker) => worker.question !== null)
+    // The user answers a worker's own request in that worker's thread; a message cannot.
+    ...(isLead && workers.some((worker) => worker.question?.askedOf === "lead")
       ? [
           "Ask the user all open questions above in one message, then answer each worker with t3_thread_send.",
         ]
