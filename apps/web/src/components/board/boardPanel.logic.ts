@@ -86,10 +86,11 @@ export interface BoardCardPresentation {
   readonly dotClass: string;
   readonly pulse: boolean;
   readonly pendingLabel: string | null;
+  readonly questionText: string | null;
 }
 
 export function presentBoardCard(
-  card: Pick<OrchestrationV2BoardCard, "state" | "pendingRequestKind">,
+  card: Pick<OrchestrationV2BoardCard, "state" | "pendingRequestKind" | "question">,
   resolve: MessageResolver = m,
 ): BoardCardPresentation {
   const stateLabel = {
@@ -104,7 +105,12 @@ export function presentBoardCard(
     stateLabel,
     dotClass: CARD_STATE_DOT[card.state],
     pulse: card.state === "working",
-    pendingLabel: presentPendingRequest(card.pendingRequestKind, resolve),
+    pendingLabel:
+      presentPendingRequest(card.pendingRequestKind, resolve) ??
+      (card.question
+        ? resolve(msg("waiting for an answer", { $context: "board card, agent waits on a reply" }))
+        : null),
+    questionText: card.question?.text ?? null,
   };
 }
 

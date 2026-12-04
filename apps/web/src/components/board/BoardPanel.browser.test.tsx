@@ -137,6 +137,33 @@ it("draws cards under their stages and hides Done", async () => {
   await expect.element(page.getByRole("button", { name: "Ship the docs" })).toBeVisible();
 });
 
+it("shows a worker's question on its card", async () => {
+  using _environment = installFakeEnvironment([lead]);
+  using _board = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadBoard, () =>
+    Effect.succeed(
+      board(
+        [
+          card("worker-a", "Pick the base", {
+            stage: "needs_you",
+            state: "needs_input",
+            question: { askedOf: "user", text: "Which base branch?" },
+          }),
+        ],
+        [],
+      ),
+    ),
+  );
+  const router = await boardRoute();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  await expect.element(page.getByRole("heading", { name: /Waiting for you/ })).toBeVisible();
+  const workerCard = page.getByRole("listitem", { name: "Pick the base board card" });
+  await expect.element(workerCard.getByText(/Which base branch\?/)).toBeVisible();
+});
+
 it("puts a worker's topic on its card and the lead's under Group notes", async () => {
   using _environment = installFakeEnvironment([lead]);
   using _board = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadBoard, () =>
