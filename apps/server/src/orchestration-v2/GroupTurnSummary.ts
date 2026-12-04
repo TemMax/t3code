@@ -74,12 +74,12 @@ export function groupSummaryMember(
   const collapsed = asked?.text.replace(/\s+/g, " ").trim() ?? "";
   const ownState = groupSummaryMemberState(thread);
   const settled = thread.settledOverride === "settled";
-  // A settled worker's question is closed; one still working or failed did not stop to ask its lead.
+  // A settled worker's question is closed; a failed one did not stop to ask its lead.
   const question =
     asked === undefined ||
     collapsed === "" ||
     settled ||
-    (asked.askedOf === "lead" && (ownState === "working" || ownState === "failed"))
+    (asked.askedOf === "lead" && ownState === "failed")
       ? null
       : {
           askedOf: asked.askedOf,
@@ -91,7 +91,8 @@ export function groupSummaryMember(
   return {
     threadId: thread.id,
     title: thread.title,
-    state: question === null ? ownState : "needs input",
+    // The lead turn a question starts runs while its worker is still writing its closing line.
+    state: question === null || ownState === "working" ? ownState : "needs input",
     settled,
     snoozed: isSnoozed(thread, nowMs),
     question,

@@ -267,6 +267,7 @@ const harness = Effect.gen(function* () {
     name: string,
     status: "running" | "completed",
     input: { readonly threadId: ThreadId; readonly runId?: string },
+    output?: unknown,
   ) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -298,6 +299,7 @@ const harness = Effect.gen(function* () {
               updatedAt: now,
               toolName: "mcp__t3-code__t3_thread_wait",
               input,
+              ...(output === undefined ? {} : { output }),
             },
           },
         ],
@@ -909,6 +911,34 @@ it.effect("reports a worker's run that continued after its lead answered", () =>
     assert.deepEqual(
       (yield* reports(thread("lead"))).map((report) => report.text),
       [`worker [finished] (threadId ${thread("worker")}):\nBuilt with the streaming parser.`],
+    );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("reports a run once its lead's wait returned without it and the lead's turn ended", () =>
+  Effect.gen(function* () {
+    const { reactor, thread, create, startTurn, endTurn, reports, waitCall } = yield* harness;
+    yield* create("lead");
+    yield* create("worker", thread("lead"));
+    const leadRun = yield* startTurn(thread("lead"), "Coordinate");
+    const run = yield* startTurn(thread("worker"), "Build it");
+    yield* waitCall(leadRun, "worker", "running", { threadId: thread("worker") });
+    yield* reactor.handle(yield* endTurn(run, "completed", "Built."));
+    assert.lengthOf(yield* reports(thread("lead")), 0);
+
+    yield* TestClock.adjust("1 second");
+    yield* waitCall(
+      leadRun,
+      "worker",
+      "completed",
+      { threadId: thread("worker") },
+      { structuredContent: { runId: run.id, status: "running", timedOut: true } },
+    );
+    yield* reactor.handle(yield* endTurn(leadRun, "completed", "Still waiting."));
+
+    assert.deepEqual(
+      (yield* reports(thread("lead"))).map((report) => report.text),
+      [`worker [finished] (threadId ${thread("worker")}):\nBuilt.`],
     );
   }).pipe(Effect.provide(layerReactorTest)),
 );

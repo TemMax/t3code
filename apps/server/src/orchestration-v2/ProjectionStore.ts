@@ -566,6 +566,8 @@ export interface ThreadWaitCall {
   readonly targetRunId: RunId | null;
   /** The call has not returned yet. */
   readonly active: boolean;
+  /** What a finished call returned, when its provider stored a result this server can read. */
+  readonly returned: { readonly runIds: ReadonlyArray<string>; readonly timedOut: boolean } | null;
   readonly updatedAt: DateTime.Utc;
 }
 
@@ -1609,6 +1611,37 @@ const decodeThreadWaitInput = Schema.decodeUnknownOption(
   ),
 );
 const isRunId = Schema.is(RunId);
+const ThreadWaitReturn = Schema.Struct({
+  runId: Schema.NullOr(Schema.String),
+  timedOut: Schema.Boolean,
+  resultRun: Schema.optional(Schema.Struct({ runId: Schema.String })),
+});
+const decodeThreadWaitReturn = Schema.decodeUnknownOption(ThreadWaitReturn);
+const decodeThreadWaitReturnText = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ThreadWaitReturn),
+);
+const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+// A provider stores an MCP result as the result itself, as its JSON text, or wrapped as MCP content.
+const threadWaitReturn = (output: string | null): ThreadWaitCall["returned"] => {
+  const parsed = Option.getOrUndefined(decodeJsonText(output));
+  const wrapped =
+    typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  const content = Array.isArray(wrapped.content)
+    ? (wrapped.content as ReadonlyArray<{ readonly text?: unknown }>)[0]?.text
+    : wrapped.content;
+  const found = Option.getOrUndefined(
+    decodeThreadWaitReturn(wrapped.structuredContent).pipe(
+      Option.orElse(() => decodeThreadWaitReturnText(content)),
+      Option.orElse(() => decodeThreadWaitReturn(parsed)),
+      Option.orElse(() => decodeThreadWaitReturnText(parsed)),
+    ),
+  );
+  if (found === undefined) return null;
+  return {
+    runIds: [found.runId, found.resultRun?.runId].filter((id) => id != null),
+    timedOut: found.timedOut,
+  };
+};
 // A worker asks, writes a closing line and stops; later output means it went on without an answer.
 const QUESTION_STOP_WINDOW = "+60 seconds";
 
@@ -10350,6 +10383,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly updated_at: string;
         readonly tool_name: string | null;
         readonly input: string | null;
+        readonly output: string | null;
       }>`
           SELECT
             -- A run that ended without closing its tool call leaves the item running for good.
@@ -10360,12 +10394,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             END AS status,
             item.updated_at AS updated_at,
             json_extract(item.payload_json, '$.toolName') AS tool_name,
-            json_extract(item.payload_json, '$.input') AS input
+            json_extract(item.payload_json, '$.input') AS input,
+            json_extract(item.payload_json, '$.output') AS output
           FROM orchestration_v2_projection_turn_items AS item
           LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
           WHERE item.thread_id = ${threadId}
             AND item.type = 'dynamic_tool'
-            AND item.payload_json LIKE '%t3_thread_wait%'
+            AND json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_wait'
             AND (item.status IN ('pending', 'running', 'waiting') OR item.updated_at >= ${DateTime.formatIso(since)})
           ORDER BY item.ordinal ASC, item.turn_item_id ASC
         `;
@@ -10373,12 +10408,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         if (resolveT3McpToolId(row.tool_name) !== "t3_thread_wait") return [];
         const input = Option.getOrUndefined(decodeThreadWaitInput(row.input));
         if (input === undefined) return [];
+        const active =
+          row.status === "pending" || row.status === "running" || row.status === "waiting";
         return [
           {
             targetThreadId: input.threadId,
             targetRunId: isRunId(input.runId) ? input.runId : null,
-            active:
-              row.status === "pending" || row.status === "running" || row.status === "waiting",
+            active,
+            returned: active ? null : threadWaitReturn(row.output),
             updatedAt: DateTime.makeUnsafe(row.updated_at),
           },
         ];

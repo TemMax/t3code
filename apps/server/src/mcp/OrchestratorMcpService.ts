@@ -4026,13 +4026,15 @@ const make = Effect.gen(function* () {
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
       // The group report reactor skips a run its lead's wait returned, so the reply comes here.
+      // A wait for delegated work answers with the run that work woke, not the one it followed.
+      const answerRun = result.resultRun ?? result.run;
       const workerRun =
         parent !== undefined &&
         target.thread.groupParentThreadId === parent.thread.id &&
         !result.timedOut &&
-        result.run !== null &&
-        (result.run.status === "completed" || result.run.status === "failed")
-          ? result.run
+        answerRun !== null &&
+        (answerRun.status === "completed" || answerRun.status === "failed")
+          ? answerRun
           : undefined;
       const reply =
         workerRun === undefined

@@ -270,6 +270,7 @@ it.effect(
         status: "running" | "completed",
         toolName: string,
         input: unknown,
+        output?: unknown,
       ) =>
         store.apply({
           id: eventId(),
@@ -297,13 +298,19 @@ it.effect(
             updatedAt: at(minutes),
             toolName,
             input,
+            ...(output === undefined ? {} : { output }),
           },
         });
       yield* toolCall("old-wait", 1, "completed", "t3_thread_wait", { threadId: other });
-      yield* toolCall("recent-wait", 5, "completed", "mcp__t3-code__t3_thread_wait", {
-        threadId: worker,
-        runId: "run:questions-worker",
-      });
+      const returned = { runId: "run:questions-worker", status: "completed", timedOut: false };
+      yield* toolCall(
+        "recent-wait",
+        5,
+        "completed",
+        "mcp__t3-code__t3_thread_wait",
+        { threadId: worker, runId: "run:questions-worker" },
+        { content: JSON.stringify(returned), structuredContent: returned },
+      );
       yield* toolCall(
         "running-wait",
         2,
@@ -316,14 +323,52 @@ it.effect(
 
       const calls = yield* store.listThreadWaitCalls(lead, at(4));
       assert.deepEqual(calls, [
-        { targetThreadId: other, targetRunId: null, active: true, updatedAt: at(2) },
+        {
+          targetThreadId: other,
+          targetRunId: null,
+          active: true,
+          returned: null,
+          updatedAt: at(2),
+        },
         {
           targetThreadId: worker,
           targetRunId: RunId.make("run:questions-worker"),
           active: false,
+          returned: { runIds: ["run:questions-worker"], timedOut: false },
           updatedAt: at(5),
         },
       ]);
+
+      // Other providers store the result as text, as MCP content, or not at all.
+      const timedOut = { runId: "run:a", timedOut: true, resultRun: { runId: "run:b" } };
+      yield* toolCall(
+        "text",
+        9,
+        "completed",
+        "t3_thread_wait",
+        { threadId: worker },
+        [JSON.stringify(timedOut)][0],
+      );
+      yield* toolCall(
+        "content",
+        10,
+        "completed",
+        "t3_thread_wait",
+        { threadId: worker },
+        { content: [{ type: "text", text: JSON.stringify(timedOut) }] },
+      );
+      yield* toolCall("plain", 11, "completed", "t3_thread_wait", { threadId: worker }, timedOut);
+      yield* toolCall("none", 12, "completed", "t3_thread_wait", { threadId: worker });
+      assert.deepEqual(
+        (yield* store.listThreadWaitCalls(lead, at(9))).map((call) => call.returned),
+        [
+          null,
+          { runIds: ["run:a", "run:b"], timedOut: true },
+          { runIds: ["run:a", "run:b"], timedOut: true },
+          { runIds: ["run:a", "run:b"], timedOut: true },
+          null,
+        ],
+      );
 
       // The lead's run ended and left the wait running: it no longer counts as a wait in flight.
       yield* store.apply({
@@ -351,7 +396,7 @@ it.effect(
       });
       assert.deepEqual(
         (yield* store.listThreadWaitCalls(lead, at(4))).map((call) => call.active),
-        [false, false],
+        [false, false, false, false, false, false],
       );
     }).pipe(Effect.provide(layerTest)),
 );

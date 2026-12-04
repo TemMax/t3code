@@ -69,6 +69,7 @@ export function boardCardOf(input: {
   // A settled worker's question is closed; one still working or failed did not stop to ask its lead.
   const question =
     settled ||
+    shell.archivedAt !== null ||
     (input.question?.askedOf === "lead" &&
       (summaryState === "working" || summaryState === "failed"))
       ? null

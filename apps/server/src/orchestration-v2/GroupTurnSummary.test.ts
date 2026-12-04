@@ -208,13 +208,16 @@ it("renders a question asked of the user", () => {
   );
 });
 
-it("drops a lead question from a working or settled worker, and the ask line with it", () => {
+it("keeps a working worker's state beside its question and drops a settled worker's", () => {
   const asked = { askedOf: "lead", text: "Which base branch?" } as const;
   const working = {
     ...groupSummaryMember({ ...shellFor([]), status: "running" }, NOW, asked),
     title: "B",
   };
-  expect([working.state, working.question]).toEqual(["working", null]);
+  expect(render(lead.threadId, working).text.split("\n")).toContain(
+    '- B: working, asks you: "Which base branch?"',
+  );
+  expect(groupSummaryMember({ ...shellFor([]), status: "failed" }, NOW, asked).question).toBeNull();
   const settled = {
     ...groupSummaryMember({ ...shellFor([]), settledOverride: "settled" }, NOW, asked),
     title: "B",

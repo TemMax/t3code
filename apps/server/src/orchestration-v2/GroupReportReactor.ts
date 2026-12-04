@@ -156,18 +156,28 @@ const make = Effect.gen(function* () {
         // A wait returns only an ended run; one still waiting on a request times out without it.
         const waited =
           report.run.status !== "waiting" &&
-          waits.some(
-            (wait) =>
-              wait.targetThreadId === report.thread.id &&
-              (wait.targetRunId === null ? report.newest : wait.targetRunId === report.run.id) &&
-              (wait.active ||
-                DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run))),
-          );
+          waits.some((wait) => {
+            if (wait.targetThreadId !== report.thread.id) return false;
+            const follows =
+              wait.targetRunId === null ? report.newest : wait.targetRunId === report.run.id;
+            // A wait in flight is read again when the lead's run ends, with what it returned.
+            if (wait.active) return follows;
+            return (
+              DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run)) &&
+              (wait.returned === null
+                ? follows
+                : !wait.returned.timedOut && wait.returned.runIds.includes(report.run.id))
+            );
+          });
         const question = questions.get(report.thread.id);
         const asked =
           !report.failed &&
           question?.askedOf === "lead" &&
-          DateTime.isGreaterThanOrEqualTo(question.askedAt, report.run.requestedAt);
+          // A run queued behind the asking one did not ask.
+          DateTime.isGreaterThanOrEqualTo(
+            question.askedAt,
+            report.run.startedAt ?? report.run.requestedAt,
+          );
         return !waited && !asked;
       });
     }
@@ -242,7 +252,10 @@ const make = Effect.gen(function* () {
     function* (event) {
       if (!triggersReport(event)) return;
       const { thread } = yield* projections.getThreadRecords(event.threadId, []);
-      const leadId = thread.groupParentThreadId;
+      // A lead's own run ending settles what its waits returned, so its group is read again.
+      const leadId =
+        thread.groupParentThreadId ??
+        ((yield* projections.listGroupMemberThreadIds(thread.id)).length > 0 ? thread.id : null);
       if (leadId == null) return;
       yield* leadLocks.withLock(
         leadId,
