@@ -18598,6 +18598,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: board.lead.id, cause }),
           ),
         );
+      const questions = yield* projectionStore
+        .listGroupQuestions(
+          board.lead.id,
+          workers.map((worker) => worker.id),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: board.lead.id, cause }),
+          ),
+        );
       return {
         leadThreadId: board.lead.id,
         viewedAt: board.lead.boardViewedAt ?? null,
@@ -18606,7 +18616,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           authorInGroup: board.authorInGroup(topic),
         })),
         cards: workers.map((shell) =>
-          boardCardOf({ shell, firstUserMessageText: briefs.get(shell.id) ?? null }),
+          boardCardOf({
+            shell,
+            firstUserMessageText: briefs.get(shell.id) ?? null,
+            question: questions.get(shell.id) ?? null,
+          }),
         ),
       };
     }),

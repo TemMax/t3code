@@ -9,7 +9,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
-import { boardCardBrief, boardCardOf, boardCardStage } from "./BoardCards.ts";
+import { boardCardBrief, boardCardOf, boardCardQuestion, boardCardStage } from "./BoardCards.ts";
 import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
 
 const shellWith = (
@@ -57,20 +57,100 @@ const pendingRequest = (kind: "user_input" | "dynamic_tool_call") => ({
   createdAt: DateTime.makeUnsafe("2026-12-01T10:00:00.000Z"),
 });
 
-it("maps every state to its stage", () => {
-  expect(
-    (["needs input", "failed", "working", "idle", "done", "stopped"] as const).map((state) => [
-      state,
-      boardCardStage(state),
-    ]),
-  ).toEqual([
-    ["needs input", "needs_you"],
-    ["failed", "needs_you"],
-    ["working", "in_progress"],
-    ["idle", "in_progress"],
-    ["done", "done"],
-    ["stopped", "done"],
-  ]);
+it.each([
+  ["needs_input", false, false, false, "needs_you"],
+  ["failed", false, false, false, "needs_you"],
+  ["stopped", false, false, false, "needs_you"],
+  ["working", false, false, false, "in_progress"],
+  ["idle", false, false, false, "in_progress"],
+  ["done", false, false, true, "in_progress"],
+  ["done", false, false, false, "done"],
+  ["needs_input", true, false, false, "done"],
+  ["failed", false, true, false, "done"],
+  ["working", true, false, false, "done"],
+  ["done", true, false, true, "done"],
+] as const)(
+  "%s, settled %s, archived %s, open pull request %s lands in %s",
+  (state, settled, archived, hasOpenPullRequest, stage) => {
+    expect(boardCardStage({ state, settled, archived, hasOpenPullRequest })).toBe(stage);
+  },
+);
+
+const prSnapshot = (state: "open" | "merged") => ({
+  state,
+  title: "Fix the flaky test",
+  headBranch: "fix/flaky",
+  baseBranch: "main",
+  isDraft: false,
+  updatedAt: null,
+  syncedAt: "2026-12-01T10:00:00.000Z",
+  reviewDecision: null,
+  checksState: null,
+});
+
+it("a finished worker's stage follows its pull request", () => {
+  const stageWith = (pullRequests: ReadonlyArray<ThreadPullRequestLink>) =>
+    boardCardOf({
+      shell: shellWith({ status: "completed" }, pullRequests),
+      firstUserMessageText: null,
+    }).stage;
+  expect(stageWith([link(1, prSnapshot("open"))])).toBe("in_progress");
+  expect(stageWith([link(1, prSnapshot("merged"))])).toBe("done");
+  expect(stageWith([link(1, null)])).toBe("done");
+  expect(stageWith([link(1, prSnapshot("open"), "stack-dismissed")])).toBe("done");
+});
+
+it("settling or archiving a worker moves its card to done", () => {
+  const settled = boardCardOf({
+    shell: shellWith({ status: "failed", settledOverride: "settled" }),
+    firstUserMessageText: null,
+  });
+  expect([settled.state, settled.stage]).toEqual(["failed", "done"]);
+  const archived = boardCardOf({
+    shell: shellWith({
+      status: "failed",
+      archivedAt: DateTime.makeUnsafe("2026-12-02T10:00:00.000Z"),
+    }),
+    firstUserMessageText: null,
+  });
+  expect([archived.state, archived.stage, archived.archived]).toEqual(["failed", "done", true]);
+});
+
+it("a question makes the card need input and carries its text", () => {
+  const card = boardCardOf({
+    shell: shellWith({ status: "completed" }),
+    firstUserMessageText: null,
+    question: { askedOf: "lead", text: "Which base branch?" },
+  });
+  expect(card.state).toBe("needs_input");
+  expect(card.stage).toBe("needs_you");
+  expect(card.question).toEqual({ askedOf: "lead", text: "Which base branch?" });
+  expect(card.pendingRequestKind).toBeNull();
+});
+
+it("cuts a long question to the limit", () => {
+  const card = boardCardOf({
+    shell: shellWith(),
+    firstUserMessageText: null,
+    question: { askedOf: "user", text: "q".repeat(400) },
+  });
+  expect(card.question?.text).toHaveLength(300);
+  expect(card.question?.text.endsWith("…")).toBe(true);
+});
+
+it("a blank question is no question", () => {
+  const card = boardCardOf({
+    shell: shellWith({ status: "completed" }),
+    firstUserMessageText: null,
+    question: { askedOf: "lead", text: "   " },
+  });
+  expect(card.question).toBeNull();
+  expect([card.state, card.stage]).toEqual(["done", "done"]);
+  expect(boardCardQuestion(null)).toBeNull();
+  expect(boardCardQuestion({ askedOf: "user", text: "  Ship it?\n" })).toEqual({
+    askedOf: "user",
+    text: "Ship it?",
+  });
 });
 
 it("cuts a long brief to the limit", () => {
