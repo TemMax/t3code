@@ -16,6 +16,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { forkParked } from "../serverActivation.ts";
+import { groupWorkerReply } from "./GroupWorkerReply.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -27,7 +28,6 @@ export class GroupReportReactor extends Context.Service<
   }
 >()("t3/orchestration-v2/GroupReportReactor") {}
 
-const REPORT_CHARACTER_LIMIT = 2_000;
 const STOPPED_RUN_STATUSES: ReadonlySet<string> = new Set(["waiting", "completed", "failed"]);
 // A stopped or cancelled worker reports nothing, but it can be the last one a held report waited for.
 const QUIET_RUN_STATUSES: ReadonlySet<string> = new Set([
@@ -128,7 +128,7 @@ const make = Effect.gen(function* () {
       (yield* projections.listGroupMemberThreadIds(leadId)).toSorted(),
       readWorker,
     );
-    const pending = workers.flatMap((worker) =>
+    const unreported = workers.flatMap((worker) =>
       worker.report === undefined ||
       reported.has(worker.report.key) ||
       DateTime.toEpochMillis(worker.report.run.requestedAt) <=
@@ -136,6 +136,34 @@ const make = Effect.gen(function* () {
         ? []
         : [{ thread: worker.thread, ...worker.report }],
     );
+    let pending = unreported;
+    // The lead already has a run its own wait returned, or one whose worker asked it and so
+    // started a lead turn; a report would repeat it.
+    if (unreported.length > 0) {
+      const stoppedAt = (run: (typeof unreported)[number]["run"]) =>
+        run.completedAt ?? run.startedAt ?? run.requestedAt;
+      const waits = yield* projections.listThreadWaitCalls(
+        leadId,
+        unreported.map((report) => stoppedAt(report.run)).reduce((a, b) => DateTime.min(a, b)),
+      );
+      const questions = yield* projections.listGroupQuestions(
+        leadId,
+        unreported.map((report) => report.thread.id),
+      );
+      pending = unreported.filter((report) => {
+        const waited = waits.some(
+          (wait) =>
+            wait.targetThreadId === report.thread.id &&
+            (wait.targetRunId === null || wait.targetRunId === report.run.id) &&
+            (wait.active || DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run))),
+        );
+        const question = questions.get(report.thread.id);
+        const asked =
+          question?.askedOf === "lead" &&
+          DateTime.isGreaterThanOrEqualTo(question.askedAt, report.run.requestedAt);
+        return !waited && !asked;
+      });
+    }
     const first = pending[0];
     // One report when the whole group has stopped. A failure, or a worker its lead asked to
     // hear from at once, does not wait for the others.
@@ -152,13 +180,6 @@ const make = Effect.gen(function* () {
           messageRoles: ["assistant"],
           messageRunIds: [report.run.id],
         });
-        const reply =
-          messages
-            .toSorted(
-              (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
-            )
-            .findLast((message) => message.text.trim().length > 0)
-            ?.text.trim() ?? "(no reply)";
         const title = report.thread.title.replace(/\s+/g, " ").trim() || "Untitled worker";
         return {
           title,
@@ -168,9 +189,7 @@ const make = Effect.gen(function* () {
               failed: report.failed,
               threadId: report.thread.id,
             }),
-            reply.length > REPORT_CHARACTER_LIMIT
-              ? `${reply.slice(0, REPORT_CHARACTER_LIMIT)}…\nRead the rest with t3_thread_read.`
-              : reply,
+            groupWorkerReply(messages),
           ].join("\n"),
         };
       }),

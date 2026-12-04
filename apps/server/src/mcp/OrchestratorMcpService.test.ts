@@ -5987,6 +5987,89 @@ describe("OrchestratorMcpService thread lookup", () => {
       );
     }),
   );
+
+  const waitAsLead = (target: OrchestrationV2ThreadShell, lead: OrchestrationV2ThreadShell) =>
+    Effect.gen(function* () {
+      const sent = yield* Ref.make(0);
+      const run = {
+        id: RunId.make("run:wait-worker"),
+        status: "waiting",
+      } as unknown as OrchestrationV2ThreadProjection["runs"][number];
+      const messageReads: Array<unknown> = [];
+      const result = yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* mcp.waitForThread(
+          {
+            ...client,
+            thread: {
+              threadId: lead.id,
+              providerSessionId: "provider-session:wait-lead",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+          },
+          { threadId: target.id },
+        );
+      }).pipe(
+        Effect.provide(
+          service([lead, target], sent, {
+            getThreadRecords: (threadId, fields, options) => {
+              if (threadId === lead.id) return Effect.succeed(idleThreadProjection(lead));
+              messageReads.push({ threadId, fields, options });
+              return Effect.succeed({
+                ...idleThreadProjection(target),
+                messages: [
+                  { text: "Second draft.", createdAt: DateTime.makeUnsafe("2026-10-05T00:01:00Z") },
+                  { text: "   ", createdAt: DateTime.makeUnsafe("2026-10-05T00:02:00Z") },
+                  { text: "First draft.", createdAt: DateTime.makeUnsafe("2026-10-05T00:00:00Z") },
+                ],
+              } as unknown as OrchestrationV2ThreadProjection);
+            },
+            getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+            waitForThread: () => Effect.succeed({ threadId: target.id, run, timedOut: false }),
+          }),
+        ),
+      );
+      return { result, messageReads };
+    });
+
+  it.effect("a lead's wait on its worker returns the worker's reply", () =>
+    Effect.gen(function* () {
+      const lead = liveThreadShell(ThreadId.make("thread:wait-lead"));
+      const worker = {
+        ...liveThreadShell(ThreadId.make("thread:wait-worker")),
+        groupParentThreadId: lead.id,
+      };
+      const { result, messageReads } = yield* waitAsLead(worker, lead);
+      assert.deepEqual(result, {
+        threadId: worker.id,
+        runId: RunId.make("run:wait-worker"),
+        status: "waiting",
+        timedOut: false,
+        reply: "Second draft.",
+      });
+      assert.deepEqual(messageReads, [
+        {
+          threadId: worker.id,
+          fields: ["messages"],
+          options: { messageRoles: ["assistant"], messageRunIds: [RunId.make("run:wait-worker")] },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("a wait on a thread outside the caller's group returns no reply", () =>
+    Effect.gen(function* () {
+      const lead = liveThreadShell(ThreadId.make("thread:wait-lead"));
+      const stranger = {
+        ...liveThreadShell(ThreadId.make("thread:wait-stranger")),
+        groupParentThreadId: ThreadId.make("thread:wait-other-lead"),
+      };
+      const { result, messageReads } = yield* waitAsLead(stranger, lead);
+      assert.notProperty(result, "reply");
+      assert.equal(result.status, "waiting");
+      assert.lengthOf(messageReads, 0);
+    }),
+  );
 });
 
 describe("OrchestratorMcpService thread list", () => {
