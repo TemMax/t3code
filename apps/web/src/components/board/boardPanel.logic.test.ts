@@ -85,6 +85,25 @@ describe("board card presentation", () => {
     ).toEqual(["Working", "Needs input", "Done", "Failed", "Stopped", "Not started"]);
   });
 
+  it("a card question gives its text and the answer label", () => {
+    const asked = presentBoardCard({
+      state: "needs_input",
+      pendingRequestKind: null,
+      question: { askedOf: "lead", text: "Which base branch?" },
+    });
+    expect(asked.questionText).toBe("Which base branch?");
+    expect(asked.pendingLabel).toBe(presentPendingRequest("user_input"));
+  });
+
+  it("a card without a question shows no question line", () => {
+    const plain = presentBoardCard({ state: "working", pendingRequestKind: "command" });
+    expect(plain.questionText).toBeNull();
+    expect(plain.pendingLabel).toBe("waiting for approval");
+    expect(
+      presentBoardCard({ state: "working", pendingRequestKind: null }).pendingLabel,
+    ).toBeNull();
+  });
+
   it("words a pull request by merged, draft, review and checks in that order", () => {
     const word = (overrides: Partial<Parameters<typeof presentPullRequestWord>[0]> = {}) =>
       presentPullRequestWord({
