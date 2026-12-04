@@ -1,0 +1,316 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EventId,
+  MessageId,
+  type ModelSelection,
+  NodeId,
+  type OrchestrationV2ConversationMessage,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+const layerTest = Layer.mergeAll(
+  ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+  SqlitePersistence.layerMemory,
+);
+const providerInstanceId = ProviderInstanceId.make("codex");
+const modelSelection = {
+  instanceId: providerInstanceId,
+  model: "gpt-5.4",
+} satisfies ModelSelection;
+const driver = ProviderDriverKind.make("codex");
+const start = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+const at = (minutes: number) => DateTime.add(start, { minutes });
+
+const lead = ThreadId.make("thread:questions-lead");
+const worker = ThreadId.make("thread:questions-worker");
+const other = ThreadId.make("thread:questions-other");
+
+const harness = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  let eventCount = 0;
+  const eventId = () => EventId.make(`event:questions:${++eventCount}`);
+  const createThread = (threadId: ThreadId, parentThreadId: ThreadId | null) =>
+    store.apply({
+      id: eventId(),
+      type: "thread.created",
+      threadId,
+      occurredAt: start,
+      payload: {
+        createdBy: "user",
+        creationSource: "web",
+        id: threadId,
+        projectId: ProjectId.make("project:questions"),
+        title: threadId,
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        ...(parentThreadId === null ? {} : { groupParentThreadId: parentThreadId }),
+        forkedFrom: null,
+        createdAt: start,
+        updatedAt: start,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+  const message = (
+    threadId: ThreadId,
+    minutes: number,
+    text: string,
+    extra: Partial<OrchestrationV2ConversationMessage> = {},
+  ) =>
+    store.apply({
+      id: eventId(),
+      type: "message.updated",
+      threadId,
+      occurredAt: at(minutes),
+      payload: {
+        id: MessageId.make(`message:questions:${eventCount}`),
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text,
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "mcp",
+        createdAt: at(minutes),
+        updatedAt: at(minutes),
+        ...extra,
+      },
+    });
+  const fromWorker = (sender: ThreadId, minutes: number, text: string) =>
+    message(lead, minutes, text, { senderThreadId: sender });
+  const userQuestion = (threadId: ThreadId, name: string, minutes: number, question: string) =>
+    Effect.gen(function* () {
+      const requestId = RuntimeRequestId.make(`request:questions:${name}`);
+      const nodeId = NodeId.make(`node:questions:${name}`);
+      yield* store.apply({
+        id: eventId(),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        occurredAt: at(minutes),
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: at(minutes),
+          resolvedAt: null,
+        },
+      });
+      yield* store.apply({
+        id: eventId(),
+        type: "turn-item.updated",
+        threadId,
+        nodeId,
+        occurredAt: at(minutes),
+        payload: {
+          id: TurnItemId.make(`item:questions:${name}`),
+          type: "user_input_request",
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: minutes,
+          status: "waiting",
+          title: null,
+          startedAt: at(minutes),
+          completedAt: null,
+          updatedAt: at(minutes),
+          requestId,
+          responseMode: "message",
+          questions: [{ id: "q", header: "Question", question, options: [] }],
+        },
+      });
+    });
+  const questions = (memberIds: ReadonlyArray<ThreadId> = [worker, other]) =>
+    store.listGroupQuestions(lead, memberIds);
+  yield* createThread(lead, null);
+  yield* createThread(worker, lead);
+  yield* createThread(other, lead);
+  return { store, eventId, message, fromWorker, userQuestion, questions };
+});
+
+it.effect("returns a worker's blocking message to its lead as an open question", () =>
+  Effect.gen(function* () {
+    const { fromWorker, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Should I keep the old API?");
+    yield* fromWorker(worker, 2, "  Which branch should I target?  ");
+
+    const found = yield* questions();
+    assert.deepEqual([...found.keys()], [worker]);
+    assert.deepEqual(found.get(worker), {
+      askedOf: "lead",
+      text: "Which branch should I target?",
+      askedAt: at(2),
+    });
+    assert.equal((yield* questions([])).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("closes the question when a later message reaches the worker", () =>
+  Effect.gen(function* () {
+    const { fromWorker, message, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Which branch should I target?");
+    yield* message(worker, 0, "Your task: fix the build.", { createdBy: "user" });
+    yield* message(worker, 2, "A worker finished.", {
+      notification: {
+        source: { kind: "group_worker", workerThreadIds: [other] },
+        outcome: "completed",
+        summary: "A worker finished.",
+      },
+    });
+    assert.equal((yield* questions()).get(worker)?.text, "Which branch should I target?");
+
+    yield* message(worker, 3, "Target main.");
+    assert.isFalse((yield* questions()).has(worker));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ignores notifications and completions", () =>
+  Effect.gen(function* () {
+    const { message, questions } = yield* harness;
+    yield* message(lead, 1, "Worker report", {
+      senderThreadId: worker,
+      notification: {
+        source: { kind: "group_worker", workerThreadIds: [worker] },
+        outcome: "completed",
+        summary: "The worker finished.",
+      },
+    });
+    yield* message(lead, 2, "Delegated result", {
+      senderThreadId: other,
+      delegatedCompletion: {
+        parentRunId: RunId.make("run:questions-lead"),
+        generation: 1,
+        taskIds: [],
+      },
+    });
+    assert.equal((yield* questions()).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("returns the pending user_input question text", () =>
+  Effect.gen(function* () {
+    const { fromWorker, userQuestion, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Which branch should I target?");
+    yield* userQuestion(worker, "older", 2, "Run the migration?");
+    yield* userQuestion(worker, "newer", 3, "Deploy to staging?");
+    yield* fromWorker(other, 4, "Can I delete the fixture?");
+
+    const found = yield* questions();
+    assert.deepEqual(found.get(worker), {
+      askedOf: "user",
+      text: "Deploy to staging?",
+      askedAt: at(3),
+    });
+    assert.equal(found.get(other)?.askedOf, "lead");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a blank question is no question", () =>
+  Effect.gen(function* () {
+    const { fromWorker, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Which branch should I target?");
+    yield* fromWorker(worker, 2, " \n\t ");
+    assert.equal((yield* questions()).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "lists a running wait call and one that returned after the given time, not an older one",
+  () =>
+    Effect.gen(function* () {
+      const { store, eventId } = yield* harness;
+      const runId = RunId.make("run:questions-lead");
+      const nodeId = NodeId.make("node:questions-lead");
+      const toolCall = (
+        name: string,
+        minutes: number,
+        status: "running" | "completed",
+        toolName: string,
+        input: unknown,
+      ) =>
+        store.apply({
+          id: eventId(),
+          type: "turn-item.updated",
+          threadId: lead,
+          runId,
+          nodeId,
+          driver,
+          occurredAt: at(minutes),
+          payload: {
+            id: TurnItemId.make(`item:questions:${name}`),
+            type: "dynamic_tool",
+            threadId: lead,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: minutes,
+            status,
+            title: null,
+            startedAt: at(minutes),
+            completedAt: status === "completed" ? at(minutes) : null,
+            updatedAt: at(minutes),
+            toolName,
+            input,
+          },
+        });
+      yield* toolCall("old-wait", 1, "completed", "t3_thread_wait", { threadId: other });
+      yield* toolCall("recent-wait", 5, "completed", "mcp__t3-code__t3_thread_wait", {
+        threadId: worker,
+        runId: "run:questions-worker",
+      });
+      yield* toolCall(
+        "running-wait",
+        2,
+        "running",
+        "t3_thread_wait",
+        JSON.stringify({ threadId: other }),
+      );
+      yield* toolCall("other-tool", 6, "completed", "t3_thread_read", { threadId: worker });
+      yield* toolCall("no-target", 7, "running", "t3_thread_wait", {});
+
+      const calls = yield* store.listThreadWaitCalls(lead, at(4));
+      assert.deepEqual(calls, [
+        { targetThreadId: other, targetRunId: null, active: true, updatedAt: at(2) },
+        {
+          targetThreadId: worker,
+          targetRunId: RunId.make("run:questions-worker"),
+          active: false,
+          updatedAt: at(5),
+        },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);

@@ -99,6 +99,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -135,6 +136,7 @@ import {
   type ThreadHistoryPrefix,
 } from "./threadHistoryPaging.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -553,6 +555,20 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface GroupMemberQuestion {
+  readonly askedOf: "user" | "lead";
+  readonly text: string;
+  readonly askedAt: DateTime.Utc;
+}
+
+export interface ThreadWaitCall {
+  readonly targetThreadId: ThreadId;
+  readonly targetRunId: RunId | null;
+  /** The call has not returned yet. */
+  readonly active: boolean;
+  readonly updatedAt: DateTime.Utc;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -688,6 +704,16 @@ export interface ProjectionStoreV2Shape {
   readonly listFirstUserMessageTexts: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<ReadonlyMap<ThreadId, string>, ProjectionStoreV2Error>;
+  /** Each member's open question to the user or to its lead; a member without one is absent. */
+  readonly listGroupQuestions: (
+    leadThreadId: ThreadId,
+    memberIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, GroupMemberQuestion>, ProjectionStoreV2Error>;
+  /** The thread's `t3_thread_wait` calls still running or updated at or after `since`. */
+  readonly listThreadWaitCalls: (
+    threadId: ThreadId,
+    since: DateTime.Utc,
+  ) => Effect.Effect<ReadonlyArray<ThreadWaitCall>, ProjectionStoreV2Error>;
   /** Notes the thread received and no run has delivered yet, oldest first. */
   readonly listPendingThreadNotes: (
     threadId: ThreadId,
@@ -1575,6 +1601,14 @@ const decodeBoardTopicPayload = Schema.decodeUnknownEffect(
 const decodeThreadNotePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ThreadNote),
 );
+
+// Providers report a tool's input as an object or as the JSON text of one; SQL hands back both as text.
+const decodeThreadWaitInput = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ threadId: ThreadId, runId: Schema.optional(Schema.Unknown) }),
+  ),
+);
+const isRunId = Schema.is(RunId);
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
@@ -10206,6 +10240,132 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listGroupQuestions = Effect.fn("ProjectionStore.listGroupQuestions")(function* (
+      leadThreadId: ThreadId,
+      memberIds: ReadonlyArray<ThreadId>,
+    ) {
+      const questions = new Map<ThreadId, GroupMemberQuestion>();
+      if (memberIds.length === 0) return questions;
+      type QuestionRow = {
+        readonly thread_id: string;
+        readonly text: string | null;
+        readonly asked_at: string;
+      };
+      const userRows = yield* sql<QuestionRow>`
+          SELECT
+            request.thread_id AS thread_id,
+            substr(
+              trim(
+                json_extract(item.payload_json, '$.questions[0].question'),
+                ${JAVASCRIPT_TRIM_WHITESPACE}
+              ),
+              1,
+              2000
+            ) AS text,
+            request.created_at AS asked_at
+          FROM orchestration_v2_projection_runtime_requests AS request
+          CROSS JOIN orchestration_v2_projection_turn_items AS item
+            ON item.node_id = request.node_id
+            AND item.type = 'user_input_request'
+            AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
+          WHERE request.thread_id IN ${sql.in(memberIds)}
+            AND request.status = 'pending'
+            AND request.kind = 'user_input'
+            AND item.thread_id = request.thread_id
+          ORDER BY request.created_at DESC, request.runtime_request_id DESC
+        `;
+      // A worker's message can be 120000 characters: the LIKE skips parsing every other one.
+      const leadRows = yield* sql<QuestionRow>`
+          SELECT latest.thread_id, latest.text, latest.asked_at
+          FROM (
+            SELECT
+              json_extract(message.payload_json, '$.senderThreadId') AS thread_id,
+              substr(
+                trim(json_extract(message.payload_json, '$.text'), ${JAVASCRIPT_TRIM_WHITESPACE}),
+                1,
+                2000
+              ) AS text,
+              message.created_at AS asked_at,
+              row_number() OVER (
+                PARTITION BY json_extract(message.payload_json, '$.senderThreadId')
+                ORDER BY message.created_at DESC, message.message_id DESC
+              ) AS position
+            FROM orchestration_v2_projection_messages AS message
+            WHERE message.thread_id = ${leadThreadId}
+              AND message.role = 'user'
+              AND message.payload_json LIKE '%"senderThreadId"%'
+              AND json_extract(message.payload_json, '$.senderThreadId') IN ${sql.in(memberIds)}
+              AND json_extract(message.payload_json, '$.notification') IS NULL
+              AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
+          ) AS latest
+          WHERE latest.position = 1
+            AND NOT EXISTS (
+              SELECT 1
+              FROM orchestration_v2_projection_messages AS answer
+              WHERE answer.thread_id = latest.thread_id
+                AND answer.role = 'user'
+                AND answer.created_at > latest.asked_at
+                AND (
+                  answer.payload_json NOT LIKE '%"notification"%'
+                  OR json_extract(answer.payload_json, '$.notification') IS NULL
+                )
+            )
+        `;
+      const pick = (rows: ReadonlyArray<QuestionRow>, askedOf: GroupMemberQuestion["askedOf"]) => {
+        const decided = new Set<string>();
+        for (const row of rows) {
+          if (decided.has(row.thread_id)) continue;
+          decided.add(row.thread_id);
+          const threadId = ThreadId.make(row.thread_id);
+          if (questions.has(threadId) || row.text === null || row.text === "") continue;
+          questions.set(threadId, {
+            askedOf,
+            text: row.text,
+            askedAt: DateTime.makeUnsafe(row.asked_at),
+          });
+        }
+      };
+      pick(userRows, "user");
+      pick(leadRows, "lead");
+      return questions;
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listThreadWaitCalls = Effect.fn("ProjectionStore.listThreadWaitCalls")(function* (
+      threadId: ThreadId,
+      since: DateTime.Utc,
+    ) {
+      const rows = yield* sql<{
+        readonly status: string;
+        readonly updated_at: string;
+        readonly tool_name: string | null;
+        readonly input: string | null;
+      }>`
+          SELECT
+            item.status AS status,
+            item.updated_at AS updated_at,
+            json_extract(item.payload_json, '$.toolName') AS tool_name,
+            json_extract(item.payload_json, '$.input') AS input
+          FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.thread_id = ${threadId}
+            AND item.type = 'dynamic_tool'
+            AND (item.status IN ('running', 'waiting') OR item.updated_at >= ${DateTime.formatIso(since)})
+          ORDER BY item.ordinal ASC, item.turn_item_id ASC
+        `;
+      return rows.flatMap((row): ReadonlyArray<ThreadWaitCall> => {
+        if (resolveT3McpToolId(row.tool_name) !== "t3_thread_wait") return [];
+        const input = Option.getOrUndefined(decodeThreadWaitInput(row.input));
+        if (input === undefined) return [];
+        return [
+          {
+            targetThreadId: input.threadId,
+            targetRunId: isRunId(input.runId) ? input.runId : null,
+            active: row.status === "running" || row.status === "waiting",
+            updatedAt: DateTime.makeUnsafe(row.updated_at),
+          },
+        ];
+      });
+    }, Effect.mapError(shellSnapshotReadError));
+
     const listPendingThreadNotes = Effect.fn("ProjectionStore.listPendingThreadNotes")(
       function* (threadId: ThreadId) {
         const rows = yield* sql<{ readonly payload_json: string }>`
@@ -10376,6 +10536,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listGroupMemberThreadIds: readOnReader(listGroupMemberThreadIds),
       listBoardTopics: readOnReader(listBoardTopics),
       listFirstUserMessageTexts: readOnReader(listFirstUserMessageTexts),
+      listGroupQuestions: readOnReader(listGroupQuestions),
+      listThreadWaitCalls: readOnReader(listThreadWaitCalls),
       listPendingThreadNotes: readOnReader(listPendingThreadNotes),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
