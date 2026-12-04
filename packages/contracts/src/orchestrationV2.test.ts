@@ -13,6 +13,7 @@ import {
 } from "./index.ts";
 import {
   BOARD_CARD_BRIEF_MAX,
+  BOARD_CARD_QUESTION_MAX,
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2Command,
@@ -845,6 +846,22 @@ describe("board cards", () => {
     const withBrief = (brief: string) => ({ ...baseOutput, cards: [{ ...card, brief }] });
     expect(decodeBoardOutput(withBrief("x".repeat(600))).cards?.[0]?.brief).toHaveLength(600);
     expect(() => decodeBoardOutput(withBrief("x".repeat(601)))).toThrow();
+  });
+
+  it("board card: decodes with and without a question", () => {
+    expect(
+      decodeBoardOutput({ ...baseOutput, cards: [card] }).cards?.[0]?.question,
+    ).toBeUndefined();
+    expect(BOARD_CARD_QUESTION_MAX).toBe(300);
+    const withQuestion = (text: string) => ({
+      ...baseOutput,
+      cards: [{ ...card, question: { text, askedOf: "lead" } }],
+    });
+    expect(decodeBoardOutput(withQuestion("x".repeat(300))).cards?.[0]?.question).toEqual({
+      text: "x".repeat(300),
+      askedOf: "lead",
+    });
+    expect(() => decodeBoardOutput(withQuestion("x".repeat(301)))).toThrow();
   });
 });
 
