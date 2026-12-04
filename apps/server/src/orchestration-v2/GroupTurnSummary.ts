@@ -10,7 +10,11 @@ export interface GroupSummaryMember {
   readonly state: GroupSummaryState;
   readonly settled: boolean;
   readonly snoozed: boolean;
+  readonly question: { readonly askedOf: "user" | "lead"; readonly text: string } | null;
+  readonly openPullRequests: ReadonlyArray<number>;
 }
+
+const QUESTION_TEXT_LIMIT = 200;
 
 const NEEDS_INPUT_REQUEST_KINDS: ReadonlySet<string> = new Set([
   "command",
@@ -62,15 +66,33 @@ export function groupSummaryMember(
     | "snoozedAt"
     | "latestRunCompletedAt"
     | "pendingGuestMessageCount"
+    | "pullRequests"
   >,
   nowMs: number,
+  asked?: { readonly askedOf: "user" | "lead"; readonly text: string },
 ): GroupSummaryMember {
+  const collapsed = asked?.text.replace(/\s+/g, " ").trim() ?? "";
+  const question =
+    asked === undefined || collapsed === ""
+      ? null
+      : {
+          askedOf: asked.askedOf,
+          text:
+            collapsed.length > QUESTION_TEXT_LIMIT
+              ? `${collapsed.slice(0, QUESTION_TEXT_LIMIT - 1)}…`
+              : collapsed,
+        };
   return {
     threadId: thread.id,
     title: thread.title,
-    state: groupSummaryMemberState(thread),
+    state: question === null ? groupSummaryMemberState(thread) : "needs input",
     settled: thread.settledOverride === "settled",
     snoozed: isSnoozed(thread, nowMs),
+    question,
+    openPullRequests: (thread.pullRequests ?? [])
+      .filter((link) => link.source !== "stack-dismissed" && link.snapshot?.state === "open")
+      .map((link) => link.number)
+      .toSorted((a, b) => a - b),
   };
 }
 
@@ -88,14 +110,27 @@ export function groupTurnSummary(input: {
   readonly boardChanges: ReadonlyArray<GroupBoardChange>;
 }): { readonly text: string; readonly fingerprint: string } {
   const { self, lead, workers, boardChanges } = input;
+  const isLead = lead.threadId === self;
   const line = (member: GroupSummaryMember, marks: ReadonlyArray<string>) => {
     const label = marks.length === 0 ? "" : ` (${marks.join(", ")})`;
+    const ask =
+      member.question === null
+        ? ""
+        : `, asks ${
+            member.question.askedOf === "user" ? "the user" : isLead ? "you" : "the lead"
+          }: "${member.question.text}"`;
+    const pullRequests =
+      member.state !== "done" || member.openPullRequests.length === 0
+        ? ""
+        : `, ${member.openPullRequests.length === 1 ? "PR" : "PRs"} ${member.openPullRequests
+            .map((number) => `#${number}`)
+            .join(", ")} open`;
     const flags = [member.settled ? ", settled" : "", member.snoozed ? ", snoozed" : ""].join("");
-    return `- ${member.title}${label}: ${member.state}${flags}`;
+    return `- ${member.title}${label}: ${member.state}${ask}${pullRequests}${flags}`;
   };
   const you = (member: GroupSummaryMember) => (member.threadId === self ? ["you"] : []);
   const text = [
-    `T3 group "${lead.title}" (you are ${lead.threadId === self ? "the lead" : "a worker"}):`,
+    `T3 group "${lead.title}" (you are ${isLead ? "the lead" : "a worker"}):`,
     line(lead, ["lead", ...you(lead)]),
     ...workers.map((worker) => line(worker, you(worker))),
     ...(boardChanges.length === 0
@@ -106,6 +141,11 @@ export function groupTurnSummary(input: {
             .join("; ")}`,
           "Read the board with t3_thread_board.",
         ]),
+    ...(isLead && workers.some((worker) => worker.question !== null)
+      ? [
+          "Ask the user all open questions above in one message, then answer each worker with t3_thread_send.",
+        ]
+      : []),
     "A worker's message to its lead is a note read at the lead's next turn; mode \"queue\" starts a turn. Read details with t3_thread_read.",
   ].join("\n");
   const fingerprint = JSON.stringify([
@@ -116,6 +156,9 @@ export function groupTurnSummary(input: {
       member.state,
       member.settled,
       member.snoozed,
+      member.question?.askedOf ?? null,
+      member.question?.text ?? null,
+      member.openPullRequests,
     ]),
     ...boardChanges.map((change) => [change.topicId, change.updatedAt]),
   ]);

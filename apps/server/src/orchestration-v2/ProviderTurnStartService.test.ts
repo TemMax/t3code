@@ -756,6 +756,10 @@ function makeLocalCommandHarness(input: {
       groupOrderKey: "a",
     });
   }
+  let groupQuestions = new Map<
+    ThreadId,
+    { askedOf: "user" | "lead"; text: string; askedAt: DateTime.Utc }
+  >();
   let boardTopics: ReadonlyArray<OrchestrationV2BoardTopic> = [];
   const parentThreadId = ThreadId.make("side-chat-parent");
   const parentRunId = RunId.make("side-chat-parent-run");
@@ -1479,6 +1483,7 @@ function makeLocalCommandHarness(input: {
                 .filter((shell) => shell.groupParentThreadId === parentId)
                 .map((shell) => shell.id),
             ),
+          listGroupQuestions: () => Effect.succeed(groupQuestions),
           listBoardTopics: (leadId) =>
             Effect.succeed(boardTopics.filter((topic) => topic.leadThreadId === leadId)),
           listPendingThreadNotes: () =>
@@ -1551,6 +1556,9 @@ function makeLocalCommandHarness(input: {
     },
     updateGroupShell: (id: ThreadId, patch: Partial<OrchestrationV2ThreadShell>) =>
       groupShell(id, groupShells.get(id)!.title, { ...groupShells.get(id), ...patch }),
+    askGroupQuestion: (id: ThreadId, askedOf: "user" | "lead", text: string) => {
+      groupQuestions = new Map(groupQuestions).set(id, { askedOf, text, askedAt: now });
+    },
     writeBoardTopic: (id: string, title: string, editor: ThreadId, updatedAt: string) => {
       const topic: OrchestrationV2BoardTopic = {
         id,
@@ -2787,6 +2795,21 @@ const deliveredNotes = (harness: ReturnType<typeof makeLocalCommandHarness>) =>
   harness.dispatch.mock.calls.flatMap(([command]) =>
     command.type === "thread.notes.deliver" ? [[command.runId, command.noteIds]] : [],
   );
+
+effectIt.effect("the lead's group context carries a worker's open question", () => {
+  const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });
+  harness.askGroupQuestion(otherWorkerId, "lead", "Which base branch?");
+  return Effect.gen(function* () {
+    const start = restartingRun(harness, yield* ProviderTurnStart.ProviderTurnStartServiceV2);
+
+    yield* start();
+    const text = harness.startTurn.mock.calls[0]?.[0].message.text ?? "";
+    expect(text).toContain('- Other: needs input, asks you: "Which base branch?"');
+    expect(text).toContain(
+      "Ask the user all open questions above in one message, then answer each worker with t3_thread_send.",
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
 
 effectIt.effect("agent notes are prepended once and marked delivered", () => {
   const harness = makeLocalCommandHarness({ text: "Next step", group: "lead" });

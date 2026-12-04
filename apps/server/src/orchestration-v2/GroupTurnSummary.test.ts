@@ -15,6 +15,8 @@ const lead: GroupSummaryMember = {
   state: "working",
   settled: false,
   snoozed: false,
+  question: null,
+  openPullRequests: [],
 };
 const worker1: GroupSummaryMember = {
   threadId: ThreadId.make("worker-1"),
@@ -22,6 +24,8 @@ const worker1: GroupSummaryMember = {
   state: "working",
   settled: false,
   snoozed: false,
+  question: null,
+  openPullRequests: [],
 };
 const worker2: GroupSummaryMember = {
   threadId: ThreadId.make("worker-2"),
@@ -29,6 +33,8 @@ const worker2: GroupSummaryMember = {
   state: "needs input",
   settled: true,
   snoozed: false,
+  question: null,
+  openPullRequests: [],
 };
 
 it("renders the lead first and marks the caller", () => {
@@ -147,3 +153,106 @@ it.each([
     ).toBe(state);
   },
 );
+
+const shellFor = (
+  pullRequests: ReadonlyArray<{ number: number; state: string; source?: string }>,
+) => ({
+  id: worker1.threadId,
+  title: "B",
+  status: "completed" as const,
+  pendingRuntimeRequest: null,
+  settledOverride: null,
+  snoozedUntil: null,
+  snoozedAt: null,
+  latestRunCompletedAt: null,
+  pendingGuestMessageCount: 0,
+  pullRequests: pullRequests.map(
+    (pr) =>
+      ({
+        number: pr.number,
+        source: pr.source ?? "agent",
+        snapshot: { state: pr.state },
+      }) as unknown as NonNullable<
+        Parameters<typeof groupSummaryMember>[0]["pullRequests"]
+      >[number],
+  ),
+});
+const NOW = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-11-18T12:00:00Z"));
+const memberB = (
+  pullRequests: Parameters<typeof shellFor>[0] = [],
+  question?: Parameters<typeof groupSummaryMember>[2],
+) => ({ ...groupSummaryMember(shellFor(pullRequests), NOW, question), title: "B" });
+const render = (self: ThreadId, worker: GroupSummaryMember) =>
+  groupTurnSummary({ self, lead, workers: [worker], boardChanges: [] });
+const CLOSING = "A worker's message to its lead is a note";
+const ASK_LINE =
+  "Ask the user all open questions above in one message, then answer each worker with t3_thread_send.";
+
+it("renders a worker's question to its lead for the lead and for a worker", () => {
+  const worker = memberB([], { askedOf: "lead", text: "Which base branch?" });
+  expect(render(lead.threadId, worker).text.split("\n")).toContain(
+    '- B: needs input, asks you: "Which base branch?"',
+  );
+  expect(render(worker1.threadId, worker).text.split("\n")).toContain(
+    '- B (you): needs input, asks the lead: "Which base branch?"',
+  );
+  expect(render(worker2.threadId, worker).text.split("\n")).toContain(
+    '- B: needs input, asks the lead: "Which base branch?"',
+  );
+});
+
+it("renders a question asked of the user", () => {
+  const worker = memberB([], { askedOf: "user", text: "Deploy to prod?" });
+  expect(render(lead.threadId, worker).text.split("\n")).toContain(
+    '- B: needs input, asks the user: "Deploy to prod?"',
+  );
+});
+
+it("renders open pull requests on a finished worker", () => {
+  const lines = (worker: GroupSummaryMember) => render(lead.threadId, worker).text.split("\n");
+  expect(lines(memberB([{ number: 12, state: "open" }]))).toContain("- B: done, PR #12 open");
+  expect(
+    lines(
+      memberB([
+        { number: 15, state: "open" },
+        { number: 12, state: "open" },
+        { number: 9, state: "merged" },
+        { number: 3, state: "open", source: "stack-dismissed" },
+      ]),
+    ),
+  ).toContain("- B: done, PRs #12, #15 open");
+  expect(lines(memberB([{ number: 12, state: "merged" }]))).toContain("- B: done");
+});
+
+it("tells the lead to ask open questions in one message", () => {
+  const asked = memberB([], { askedOf: "lead", text: "Which base branch?" });
+  const forLead = render(lead.threadId, asked).text.split("\n");
+  expect(forLead[forLead.indexOf(ASK_LINE) + 1]?.startsWith(CLOSING)).toBe(true);
+  expect(render(worker1.threadId, asked).text).not.toContain(ASK_LINE);
+  expect(render(lead.threadId, memberB()).text).not.toContain(ASK_LINE);
+});
+
+it("the fingerprint changes with a question and with a pull request closing", () => {
+  const fingerprint = (worker: GroupSummaryMember) => render(lead.threadId, worker).fingerprint;
+  const open = memberB([{ number: 12, state: "open" }]);
+  expect(fingerprint(open)).not.toBe(fingerprint(memberB([{ number: 12, state: "merged" }])));
+  const base = fingerprint(memberB());
+  const toLead = fingerprint(memberB([], { askedOf: "lead", text: "Which?" }));
+  expect(toLead).not.toBe(base);
+  expect(toLead).not.toBe(fingerprint(memberB([], { askedOf: "user", text: "Which?" })));
+  expect(toLead).not.toBe(fingerprint(memberB([], { askedOf: "lead", text: "Where?" })));
+});
+
+it("cuts a long question to 200 characters", () => {
+  const long = memberB([], { askedOf: "user", text: `  ${"a".repeat(300)}\n\n b  ` });
+  expect(long.question?.text).toBe(`${"a".repeat(199)}…`);
+  expect(memberB([], { askedOf: "user", text: " Which \n  base\tbranch? " }).question?.text).toBe(
+    "Which base branch?",
+  );
+  expect(memberB([], { askedOf: "user", text: "a".repeat(200) }).question?.text).toBe(
+    "a".repeat(200),
+  );
+  const blank = memberB([], { askedOf: "user", text: " \n " });
+  expect(blank.question).toBeNull();
+  expect(blank.state).toBe("done");
+});
