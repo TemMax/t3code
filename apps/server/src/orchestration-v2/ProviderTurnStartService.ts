@@ -412,10 +412,15 @@ export const layer: Layer.Layer<
         });
         if (workers.length === 0) return undefined;
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const questions = yield* projectionStore
+          .listGroupQuestions(leadId, workerIds)
+          .pipe(Effect.catchCause(() => Effect.succeed(new Map())));
         const members = {
           self: threadId,
           lead: groupSummaryMember(lead, nowMs),
-          workers: workers.map((worker) => groupSummaryMember(worker, nowMs)),
+          workers: workers.map((worker) =>
+            groupSummaryMember(worker, nowMs, questions.get(worker.id)),
+          ),
         };
         const delivered = (yield* Ref.get(deliveredGroupSummaries)).get(threadId);
         const topics = yield* projectionStore.listBoardTopics(leadId);
