@@ -566,8 +566,10 @@ export interface ThreadWaitCall {
   readonly targetRunId: RunId | null;
   /** The call has not returned yet. */
   readonly active: boolean;
-  /** What a finished call returned, when its provider stored a result this server can read. */
-  readonly returned: { readonly runIds: ReadonlyArray<string>; readonly timedOut: boolean } | null;
+  /** The call ran to its end and stored a result; a call cut off with its turn did not. */
+  readonly completed: boolean;
+  /** What a completed call returned, when this server can read the stored result. */
+  readonly returned: { readonly runId: string | null; readonly timedOut: boolean } | null;
   readonly updatedAt: DateTime.Utc;
 }
 
@@ -1637,10 +1639,8 @@ const threadWaitReturn = (output: string | null): ThreadWaitCall["returned"] => 
     ),
   );
   if (found === undefined) return null;
-  return {
-    runIds: [found.runId, found.resultRun?.runId].filter((id) => id != null),
-    timedOut: found.timedOut,
-  };
+  // The reply a wait carries is the result run's when there is one.
+  return { runId: found.resultRun?.runId ?? found.runId, timedOut: found.timedOut };
 };
 // A worker asks, writes a closing line and stops; later output means it went on without an answer.
 const QUESTION_STOP_WINDOW = "+60 seconds";
@@ -10380,6 +10380,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     ) {
       const rows = yield* sql<{
         readonly status: string;
+        readonly item_status: string;
         readonly updated_at: string;
         readonly tool_name: string | null;
         readonly input: string | null;
@@ -10392,6 +10393,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               THEN 'interrupted'
               ELSE item.status
             END AS status,
+            item.status AS item_status,
             item.updated_at AS updated_at,
             json_extract(item.payload_json, '$.toolName') AS tool_name,
             json_extract(item.payload_json, '$.input') AS input,
@@ -10400,7 +10402,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
           WHERE item.thread_id = ${threadId}
             AND item.type = 'dynamic_tool'
-            AND json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_wait'
+            AND json_extract(item.payload_json, '$.toolName') LIKE '%t3_thread_wait%'
             AND (item.status IN ('pending', 'running', 'waiting') OR item.updated_at >= ${DateTime.formatIso(since)})
           ORDER BY item.ordinal ASC, item.turn_item_id ASC
         `;
@@ -10415,6 +10417,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             targetThreadId: input.threadId,
             targetRunId: isRunId(input.runId) ? input.runId : null,
             active,
+            completed: row.item_status === "completed" && row.output !== null,
             returned: active ? null : threadWaitReturn(row.output),
             updatedAt: DateTime.makeUnsafe(row.updated_at),
           },

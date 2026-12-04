@@ -767,7 +767,13 @@ it.effect("sends no report for a run a finished wait already returned", () =>
     yield* waitCall(leadRun, "w1", "running", { threadId: thread("w1"), runId: w1.id });
     yield* reactor.handle(yield* endTurn(w1, "completed", "First half done."));
     yield* TestClock.adjust("1 second");
-    yield* waitCall(leadRun, "w1", "completed", { threadId: thread("w1"), runId: w1.id });
+    yield* waitCall(
+      leadRun,
+      "w1",
+      "completed",
+      { threadId: thread("w1"), runId: w1.id },
+      { structuredContent: { runId: w1.id, status: "completed", timedOut: false } },
+    );
     yield* TestClock.adjust("1 second");
     // w2 stopping later reads the group again; w1's run is still the one the wait returned.
     yield* reactor.handle(yield* endTurn(w2, "waiting", "Second half done."));
@@ -935,6 +941,59 @@ it.effect("reports a run once its lead's wait returned without it and the lead's
       { structuredContent: { runId: run.id, status: "running", timedOut: true } },
     );
     yield* reactor.handle(yield* endTurn(leadRun, "completed", "Still waiting."));
+
+    assert.deepEqual(
+      (yield* reports(thread("lead"))).map((report) => report.text),
+      [`worker [finished] (threadId ${thread("worker")}):\nBuilt.`],
+    );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("reports a run whose lead was stopped while its wait was in flight", () =>
+  Effect.gen(function* () {
+    const { sink, reactor, thread, create, startTurn, endTurn, reports, waitCall } = yield* harness;
+    yield* create("lead");
+    yield* create("worker", thread("lead"));
+    const leadRun = yield* startTurn(thread("lead"), "Coordinate");
+    const run = yield* startTurn(thread("worker"), "Build it");
+    yield* waitCall(leadRun, "worker", "running", { threadId: thread("worker") });
+    yield* reactor.handle(yield* endTurn(run, "completed", "Built."));
+    yield* TestClock.adjust("1 second");
+    // The provider closes the open call with the turn, without a result.
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:group-report:wait:cut"),
+          type: "turn-item.updated",
+          threadId: leadRun.threadId,
+          runId: leadRun.id,
+          nodeId: leadRun.rootNodeId!,
+          driver,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:group-report:wait:worker"),
+            type: "dynamic_tool",
+            threadId: leadRun.threadId,
+            runId: leadRun.id,
+            nodeId: leadRun.rootNodeId!,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "interrupted",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            toolName: "mcp__t3-code__t3_thread_wait",
+            input: { threadId: thread("worker") },
+          },
+        },
+      ],
+    });
+    yield* reactor.handle(yield* endTurn(leadRun, "interrupted"));
 
     assert.deepEqual(
       (yield* reports(thread("lead"))).map((report) => report.text),

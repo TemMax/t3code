@@ -163,10 +163,11 @@ const make = Effect.gen(function* () {
             // A wait in flight is read again when the lead's run ends, with what it returned.
             if (wait.active) return follows;
             return (
+              wait.completed &&
               DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run)) &&
               (wait.returned === null
                 ? follows
-                : !wait.returned.timedOut && wait.returned.runIds.includes(report.run.id))
+                : !wait.returned.timedOut && wait.returned.runId === report.run.id)
             );
           });
         const question = questions.get(report.thread.id);

@@ -327,6 +327,7 @@ it.effect(
           targetThreadId: other,
           targetRunId: null,
           active: true,
+          completed: false,
           returned: null,
           updatedAt: at(2),
         },
@@ -334,7 +335,8 @@ it.effect(
           targetThreadId: worker,
           targetRunId: RunId.make("run:questions-worker"),
           active: false,
-          returned: { runIds: ["run:questions-worker"], timedOut: false },
+          completed: true,
+          returned: { runId: "run:questions-worker", timedOut: false },
           updatedAt: at(5),
         },
       ]);
@@ -360,13 +362,15 @@ it.effect(
       yield* toolCall("plain", 11, "completed", "t3_thread_wait", { threadId: worker }, timedOut);
       yield* toolCall("none", 12, "completed", "t3_thread_wait", { threadId: worker });
       assert.deepEqual(
-        (yield* store.listThreadWaitCalls(lead, at(9))).map((call) => call.returned),
+        (yield* store.listThreadWaitCalls(lead, at(9))).map(
+          (call) => call.completed && call.returned,
+        ),
         [
-          null,
-          { runIds: ["run:a", "run:b"], timedOut: true },
-          { runIds: ["run:a", "run:b"], timedOut: true },
-          { runIds: ["run:a", "run:b"], timedOut: true },
-          null,
+          false,
+          { runId: "run:b", timedOut: true },
+          { runId: "run:b", timedOut: true },
+          { runId: "run:b", timedOut: true },
+          false,
         ],
       );
 
