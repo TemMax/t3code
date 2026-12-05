@@ -1490,3 +1490,90 @@ it.effect("a note to a running thread stays pending", () => {
     expect(dispatched).toEqual(["thread.note.submit"]);
   }).pipe(Effect.provide(layerTest));
 });
+
+it.effect(
+  "a repeated ask that joined a question turn finds that message after the turn ended",
+  () => {
+    const lead = groupThread("ask-lead");
+    const worker = groupThread("ask-worker");
+    const joinedRunId = RunId.make("run:thread-management:ask-joined");
+    const joined = {
+      id: MessageId.make("message:thread-management:ask-joined"),
+      threadId: lead,
+      runId: joinedRunId,
+      groupQuestions: [{ threadId: worker, text: "Which parser?" }],
+    };
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              id,
+              projectId: groupSendProjectId,
+              deletedAt: null,
+              groupParentThreadId: id === worker ? lead : null,
+            } as never),
+          // The lead's question turn has already completed when the ask is sent again.
+          getThreadRecords: (id, _fields, filter) =>
+            Effect.succeed({
+              thread: {
+                id,
+                projectId: groupSendProjectId,
+                deletedAt: null,
+                archivedAt: null,
+                worktreePath: null,
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              },
+              runs: [{ id: joinedRunId, status: "completed" }].filter(
+                (run) =>
+                  filter?.runStatuses === undefined ||
+                  filter.runStatuses.includes(run.status as never),
+              ),
+              providerTurns: [],
+              messages: [joined].filter(
+                (message) =>
+                  (filter?.messageIds === undefined || filter.messageIds.includes(message.id)) &&
+                  (filter?.messageRunIds === undefined ||
+                    filter.messageRunIds.includes(message.runId)),
+              ),
+              turnItems: [
+                { type: "user_message", messageId: joined.id, inputIntent: "queued_turn" },
+              ].filter(
+                (item) =>
+                  filter?.messageIds === undefined || filter.messageIds.includes(item.messageId),
+              ),
+            } as unknown as OrchestrationV2ThreadProjection),
+          dispatch: () =>
+            Effect.succeed({
+              sequence: 1,
+              replayed: true,
+              storedEvents: [{ event: { type: "message.updated", payload: joined } }],
+            } as never),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(Layer.mock(ThreadWorktreeRestore)({ restore: () => Effect.void })),
+      Layer.provideMerge(layerReceiptsTest),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sent = yield* threads.sendToThread({
+        projectId: groupSendProjectId,
+        threadId: lead,
+        senderThreadId: worker,
+        commandId: CommandId.make("command:thread-management:ask-again"),
+        messageId: MessageId.make("message:thread-management:ask-again"),
+        text: "Which parser?",
+        attachments: [],
+        mode: "queue",
+        groupQuestion: true,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      expect(sent.message.id).toBe(joined.id);
+      expect(sent.run.id).toBe(joinedRunId);
+      expect(sent.delivery).toBe("queued");
+    }).pipe(Effect.provide(layerTest));
+  },
+);

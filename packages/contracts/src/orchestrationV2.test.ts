@@ -889,6 +889,29 @@ describe("group questions", () => {
     ]);
     expect(encodeMessage(decoded)).toEqual(withQuestions);
   });
+
+  it("conversation message: keeps an ask time the server wrote and refuses a malformed one", () => {
+    const asked = (askedAt: string) => ({
+      ...message,
+      groupQuestions: [{ threadId: "thread-worker-a", text: "Which version?", askedAt }],
+    });
+    for (const askedAt of [
+      DateTime.formatIso(DateTime.makeUnsafe("2026-12-05T10:00:00Z")),
+      "2026-12-05T10:00:00.123Z",
+    ]) {
+      expect(encodeMessage(decodeMessage(asked(askedAt)))).toEqual(asked(askedAt));
+    }
+    for (const askedAt of [
+      "yesterday",
+      "",
+      "2026-12-05 10:00:00",
+      "2026-12-05T10:00:00+01:00",
+      "2026-13-45T10:00:00.000Z",
+    ]) {
+      expect(() => decodeMessage(asked(askedAt))).toThrow();
+      expect(() => encodeMessage(asked(askedAt) as never)).toThrow();
+    }
+  });
 });
 
 describe("board cards", () => {

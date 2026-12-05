@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  BOARD_CARD_QUESTION_MAX,
   CommandId,
   EventId,
   MessageId,
@@ -13,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -140,7 +142,15 @@ const harness = Effect.gen(function* () {
       threadId: threadId("lead"),
       runId: run.id,
     });
-  return { send, ask, turns, markRunning, cancel };
+  const edit = (run: OrchestrationV2Run, text: string) =>
+    orchestrator.dispatch({
+      type: "queued-run.edit",
+      commandId: CommandId.make(next("edit")),
+      threadId: threadId("lead"),
+      runId: run.id,
+      text,
+    });
+  return { send, ask, turns, markRunning, cancel, edit, sink };
 });
 
 it.effect("a question to an idle lead starts a turn and carries one group question", () =>
@@ -432,5 +442,118 @@ it.effect("cancelling a queued plain turn touches no other thread", () =>
     const result = yield* cancel(queued.run);
     assert.isNotEmpty(result.storedEvents);
     assert.deepEqual((yield* orchestrator.getThreadProjection(threadId("a"))).thread, before);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a queued question message the user edited takes no more questions", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns, edit } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* edit((yield* turns)[1]!.run, "Which parser should I use? Prefer one without deps.");
+    const second = yield* ask("b", "May I drop the old index?");
+
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run, message }) => [run.status, message.text, plain(message.groupQuestions)]),
+      [
+        ["starting", "Plan the work.", undefined],
+        [
+          "queued",
+          "Which parser should I use? Prefer one without deps.",
+          [{ threadId: threadId("a"), text: "Which parser should I use?" }],
+        ],
+        [
+          "queued",
+          "May I drop the old index?",
+          [{ threadId: threadId("b"), text: "May I drop the old index?" }],
+        ],
+      ],
+    );
+    assert.equal(all[2]!.message.id, second);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a long question keeps its whole text in the message and a board-length entry", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    const long = `May I rewrite the parser? ${"It drops trailing commas. ".repeat(40)}`;
+    const entry = `${long.slice(0, BOARD_CARD_QUESTION_MAX - 1)}…`;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("b", "May I drop the old index?");
+    yield* ask("a", long);
+
+    const queued = (yield* turns)[1]!;
+    assert.equal(
+      queued.message.text,
+      [
+        "Questions from 2 workers.",
+        section("Schema review", "b", "May I drop the old index?"),
+        section("Parser work", "a", long),
+      ].join("\n\n"),
+    );
+    assert.deepEqual(plain(queued.message.groupQuestions), [
+      { threadId: threadId("b"), text: "May I drop the old index?" },
+      { threadId: threadId("a"), text: entry },
+    ]);
+
+    // The cut entry cannot rebuild the long question, so a later question queues on its own.
+    yield* ask("b", "Never mind the index: may I rename it?");
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run }) => run.status),
+      ["starting", "queued", "queued"],
+    );
+    assert.equal(all[1]!.message.text, queued.message.text);
+    assert.deepEqual(plain(all[2]!.message.groupQuestions), [
+      { threadId: threadId("b"), text: "Never mind the index: may I rename it?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a lone long question is stored whole once and cut in its entry", () =>
+  Effect.gen(function* () {
+    const { ask, turns } = yield* harness;
+    const long = "x".repeat(120_000);
+    yield* ask("a", long);
+
+    const [turn] = yield* turns;
+    assert.equal(turn?.message.text, long);
+    assert.deepEqual(plain(turn?.message.groupQuestions), [
+      { threadId: threadId("a"), text: `${"x".repeat(BOARD_CARD_QUESTION_MAX - 1)}…` },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a malformed ask time is refused and the lead's questions stay readable", () =>
+  Effect.gen(function* () {
+    const { ask, turns, sink } = yield* harness;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* ask("a", "Which parser should I use?");
+    const [turn] = yield* turns;
+    const message = turn!.message;
+
+    const written = yield* Effect.exit(
+      sink.write({
+        events: [
+          {
+            id: EventId.make("event:group-questions:malformed-asked-at"),
+            type: "message.updated",
+            threadId: threadId("lead"),
+            runId: turn!.run.id,
+            occurredAt: message.createdAt,
+            payload: {
+              ...message,
+              groupQuestions: [
+                { threadId: threadId("a"), text: "Which parser?", askedAt: "yesterday" },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    assert.isTrue(Exit.isFailure(written));
+    const questions = yield* store.listGroupQuestions(threadId("lead"), [threadId("a")]);
+    assert.equal(questions.get(threadId("a"))?.text, "Which parser should I use?");
   }).pipe(Effect.provide(layerTest)),
 );
