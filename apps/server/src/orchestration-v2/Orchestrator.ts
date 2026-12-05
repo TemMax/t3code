@@ -1537,6 +1537,30 @@ function mergedGroupQuestion(
   };
 }
 
+/**
+ * The thread's running question turn, which a group worker's question that no queued question
+ * turn took is steered into, or undefined when that turn is not a question turn or the queue is held.
+ */
+export function lateGroupQuestionRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+) {
+  const active = projection.runs.findLast(isActiveRun);
+  if (
+    active?.status !== "running" ||
+    projection.runs.some((run) => run.status === "queued" && run.queueHeld === true)
+  ) {
+    return undefined;
+  }
+  return projection.messages.some(
+    (message) =>
+      message.role === "user" &&
+      message.groupQuestions !== undefined &&
+      (message.id === active.userMessageId || message.runId === active.id),
+  )
+    ? active
+    : undefined;
+}
+
 function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
@@ -8820,6 +8844,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return;
     }
+    // A late question steers like an agent's automatic send; otherwise it queues a turn of its own.
+    const lateQuestionRun =
+      groupQuestion === undefined || dispatchMode.type !== "queue_after_active"
+        ? undefined
+        : lateGroupQuestionRun(projection);
+    if (lateQuestionRun !== undefined) {
+      const steer = resolveMessageDispatch(projection, { ...command, deliveryIntent: "auto" });
+      if (
+        steer.type === "steer_active" &&
+        steer.targetRunId === lateQuestionRun.id &&
+        !(yield* stopReachedRun(command, command.threadId, lateQuestionRun.id))
+      ) {
+        dispatchMode = steer;
+      }
+    }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;
     if (command.delegatedCompletion !== undefined) {
       const requestedCompletion = command.delegatedCompletion;
@@ -9089,6 +9128,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+        ...(groupQuestions === undefined ? {} : { groupQuestions }),
         forceRestart: dispatchMode.type === "restart_active",
       });
       return;
