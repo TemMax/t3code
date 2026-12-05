@@ -2644,7 +2644,7 @@ const workerGroupSummary = (other: string) =>
     "- Lead (lead): idle",
     `- Other: ${other}`,
     "- Me (you): working",
-    "A worker's message to its lead is a note read at the lead's next turn; mode \"queue\" starts a turn. Read details with t3_thread_read.",
+    "A worker's message to its lead is a note read at the lead's next turn; mode \"ask\" is a question that starts a turn. Read details with t3_thread_read.",
   ].join("\n");
 
 /** Starts the harness run again on one service, so the service keeps what it delivered. */
