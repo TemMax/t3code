@@ -920,6 +920,11 @@ export interface ProjectionStoreV2Shape {
       readonly exclude?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  /** Leads whose cancelled, unstarted turn carried an ask its asker has not closed. */
+  readonly getDiscardedQuestionLeadIds: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
   readonly getUnreadableThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
@@ -5798,6 +5803,42 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ${projects?.exclude === undefined ? sql`` : sql`AND project_id NOT IN (SELECT value FROM json_each(${encodeIdList(projects.exclude)}))`}
             ${kind === "queued-runs" ? sql`AND archived_at IS NULL` : sql``}
           ORDER BY updated_at ASC, thread_id ASC
+        `;
+        return rows.map((row) => ThreadId.make(row.thread_id));
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    // Only grouped threads with an open question reach the lead's messages.
+    const getDiscardedQuestionLeadIds = Effect.fn("ProjectionStore.getDiscardedQuestionLeadIds")(
+      function* () {
+        const rows = yield* sql<{ readonly thread_id: string }>`
+          SELECT DISTINCT lead.thread_id
+          FROM orchestration_v2_projection_threads AS asker
+          JOIN orchestration_v2_projection_threads AS lead
+            ON lead.thread_id = json_extract(asker.payload_json, '$.groupParentThreadId')
+          WHERE asker.deleted_at IS NULL
+            AND lead.deleted_at IS NULL
+            AND CASE WHEN json_valid(asker.payload_json) THEN
+              json_extract(asker.payload_json, '$.groupParentThreadId') IS NOT NULL
+              AND json_extract(asker.payload_json, '$.leadQuestionAskedAt')
+                > coalesce(json_extract(asker.payload_json, '$.leadQuestionDiscardedAt'), '')
+              ELSE 0 END
+            AND EXISTS (
+              SELECT 1
+              FROM orchestration_v2_projection_messages AS message
+              JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
+              CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
+              WHERE message.thread_id = lead.thread_id
+                AND message.role = 'user'
+                AND message.payload_json LIKE '%"groupQuestions"%'
+                AND run.status = 'cancelled'
+                AND json_extract(run.payload_json, '$.startedAt') IS NULL
+                AND json_extract(question.value, '$.threadId') = asker.thread_id
+                AND coalesce(json_extract(question.value, '$.askedAt'), message.created_at)
+                  > coalesce(json_extract(asker.payload_json, '$.leadQuestionDiscardedAt'), '')
+            )
+          ORDER BY lead.thread_id
         `;
         return rows.map((row) => ThreadId.make(row.thread_id));
       },
@@ -10754,6 +10795,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
+      getDiscardedQuestionLeadIds: readOnReader(getDiscardedQuestionLeadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
       getThreadSnapshot: readOnReader(getThreadSnapshot),
       getThreadSnapshotWindow: readOnReader(getThreadSnapshotWindow),

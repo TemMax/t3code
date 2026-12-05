@@ -16,7 +16,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -26,6 +28,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -392,6 +395,65 @@ it.effect("cancelling a queued question turn marks every asker's thread", () =>
     }
     assert.equal((yield* store.listGroupQuestions(threadId("lead"), [...workers])).size, 0);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "startup recovery closes the askers a crash left open after the lead's cancellation",
+  () =>
+    Effect.gen(function* () {
+      const { send, ask, turns, sink } = yield* harness;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      yield* send({ text: "Plan the work.", start: true });
+      yield* ask("a", "Which parser should I use?");
+      yield* ask("b", "May I drop the old index?");
+      const queued = (yield* turns)[1]!;
+      const askedAt = new Map(
+        (queued.message.groupQuestions ?? []).map((entry) => [entry.threadId, entry.askedAt!]),
+      );
+
+      // The crash: the lead's cancellation is committed and the askers' follow-up never runs.
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:group-questions:crash-cancel"),
+            type: "run.updated",
+            threadId: threadId("lead"),
+            runId: queued.run.id,
+            occurredAt: now,
+            payload: { ...queued.run, status: "cancelled", queuePosition: null, completedAt: now },
+          },
+        ],
+      });
+      // A question asked after the discarded one must stay open.
+      yield* ask("a", "May I vendor the parser instead?");
+      assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+      assert.isTrue((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      yield* recovery.recover;
+      yield* recovery.recover;
+
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const worker of [threadId("a"), threadId("b")]) {
+        const projection = yield* orchestrator.getThreadProjection(worker);
+        assert.equal(projection.thread.leadQuestionDiscardedAt, askedAt.get(worker));
+        const receipt = yield* receipts.getByCommandId(
+          Orchestrator.leadQuestionDiscardCommandId(worker, askedAt.get(worker)!),
+        );
+        assert.equal(Option.getOrThrow(receipt).threadId, worker);
+      }
+      assert.isUndefined((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+      assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+    }).pipe(
+      Effect.provide(
+        ProviderRuntimeRecovery.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provideMerge(layerTest),
+        ),
+      ),
+    ),
 );
 
 it.effect("an asker with nothing to close does not keep the others open", () =>
