@@ -256,24 +256,24 @@ it("names open pull requests whatever the worker's state", () => {
 });
 
 it("a worker held by background work is working, as on the board", () => {
-  const held = (pendingBackgroundTasks: ReadonlyArray<{ awaited?: boolean }>) =>
-    ({
-      ...shellFor([]),
-      pendingBackgroundTasks: pendingBackgroundTasks.map((task, index) => ({
-        taskId: `task-${index}`,
-        kind: "command" as const,
-        ...task,
-      })),
-    }) satisfies Parameters<typeof groupSummaryMember>[0];
+  const held = (awaited: boolean) => ({
+    ...shellFor([]),
+    pendingBackgroundTasks: [
+      awaited
+        ? { taskId: "task-1", kind: "command" as const, awaited: true as const }
+        : { taskId: "task-1", kind: "command" as const },
+    ],
+  });
   const asked = { askedOf: "lead", text: "Which base branch?" } as const;
-  const line = (shell: ReturnType<typeof held>) =>
-    render(lead.threadId, { ...groupSummaryMember(shell, NOW, asked), title: "B" }).text.split(
-      "\n",
-    );
-  expect(groupSummaryMember(held([{ awaited: true }]), NOW).state).toBe("working");
-  expect(line(held([{ awaited: true }]))).toContain('- B: working, asks you: "Which base branch?"');
-  expect(groupSummaryMember(held([{}]), NOW).state).toBe("done");
-  expect(line(held([{}]))).toContain('- B: needs input, asks you: "Which base branch?"');
+  const line = (awaited: boolean) =>
+    render(lead.threadId, {
+      ...groupSummaryMember(held(awaited), NOW, asked),
+      title: "B",
+    }).text.split("\n");
+  expect(groupSummaryMember(held(true), NOW).state).toBe("working");
+  expect(line(true)).toContain('- B: working, asks you: "Which base branch?"');
+  expect(groupSummaryMember(held(false), NOW).state).toBe("done");
+  expect(line(false)).toContain('- B: needs input, asks you: "Which base branch?"');
 });
 
 it("tells the lead to ask open questions in one message", () => {
