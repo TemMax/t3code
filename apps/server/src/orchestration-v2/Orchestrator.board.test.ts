@@ -484,7 +484,7 @@ it.effect("a worker's blocking message to its lead shows on its card", () =>
     yield* send("lead", "w", "ask", "  Which base branch?  ");
     const asked = yield* workerCard;
     assert.deepEqual(asked?.question, { askedOf: "lead", text: "Which base branch?" });
-    assert.deepEqual([asked?.state, asked?.stage], ["needs_input", "needs_you"]);
+    assert.deepEqual([asked?.state, asked?.stage], ["needs_input", "in_progress"]);
 
     yield* TestClock.adjust("1 minute");
     yield* send("w", null, "answer", "Use main.");

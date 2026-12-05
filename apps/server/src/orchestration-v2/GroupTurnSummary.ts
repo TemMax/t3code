@@ -1,4 +1,5 @@
 import type { OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { isSnoozed } from "./ThreadSettlementService.ts";
 
@@ -54,6 +55,19 @@ export function groupSummaryMemberState(
   }
 }
 
+export function groupMemberWorkState(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "status" | "pendingRuntimeRequest" | "pendingBackgroundTasks"
+  >,
+): GroupSummaryState {
+  const state = groupSummaryMemberState(thread);
+  // A finished turn that left a command or subagent running is still at work, as in the sidebar.
+  return state === "done" && backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+    ? "working"
+    : state;
+}
+
 export function groupSummaryMember(
   thread: Pick<
     OrchestrationV2ThreadShell,
@@ -61,6 +75,7 @@ export function groupSummaryMember(
     | "title"
     | "status"
     | "pendingRuntimeRequest"
+    | "pendingBackgroundTasks"
     | "settledOverride"
     | "snoozedUntil"
     | "snoozedAt"
@@ -72,7 +87,7 @@ export function groupSummaryMember(
   asked?: { readonly askedOf: "user" | "lead"; readonly text: string },
 ): GroupSummaryMember {
   const collapsed = asked?.text.replace(/\s+/g, " ").trim() ?? "";
-  const ownState = groupSummaryMemberState(thread);
+  const ownState = groupMemberWorkState(thread);
   const settled = thread.settledOverride === "settled";
   // A settled worker's question is closed; a failed one did not stop to ask its lead.
   const question =
@@ -127,7 +142,7 @@ export function groupTurnSummary(input: {
             member.question.askedOf === "user" ? "the user" : isLead ? "you" : "the lead"
           }: "${member.question.text}"`;
     const pullRequests =
-      member.state !== "done" || member.openPullRequests.length === 0
+      member.openPullRequests.length === 0
         ? ""
         : `, ${member.openPullRequests.length === 1 ? "PR" : "PRs"} ${member.openPullRequests
             .map((number) => `#${number}`)

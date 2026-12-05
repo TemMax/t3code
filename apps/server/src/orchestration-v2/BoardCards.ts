@@ -7,9 +7,8 @@ import {
   type OrchestrationV2BoardCardState,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
-import { groupSummaryMemberState } from "./GroupTurnSummary.ts";
+import { groupMemberWorkState } from "./GroupTurnSummary.ts";
 import type { GroupMemberQuestion } from "./ProjectionStore.ts";
 
 export function boardCardStage(input: {
@@ -17,10 +16,12 @@ export function boardCardStage(input: {
   readonly settled: boolean;
   readonly archived: boolean;
   readonly hasOpenPullRequest: boolean;
+  readonly waitsOnLeadOnly: boolean;
 }): OrchestrationV2BoardCardStage {
   if (input.settled || input.archived) return "done";
   switch (input.state) {
     case "needs_input":
+      return input.waitsOnLeadOnly ? "in_progress" : "needs_you";
     case "failed":
     case "stopped":
       return "needs_you";
@@ -59,12 +60,7 @@ export function boardCardOf(input: {
   readonly question?: Pick<GroupMemberQuestion, "askedOf" | "text"> | null;
 }): OrchestrationV2BoardCard {
   const { shell } = input;
-  const turnState = groupSummaryMemberState(shell);
-  // A finished turn that left a command or subagent running is still at work, as in the sidebar.
-  const summaryState =
-    turnState === "done" && backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
-      ? "working"
-      : turnState;
+  const summaryState = groupMemberWorkState(shell);
   const settled = shell.settledOverride === "settled";
   // A settled worker's question is closed; one still working or failed did not stop to ask its lead.
   const question =
@@ -96,6 +92,8 @@ export function boardCardOf(input: {
       settled,
       archived,
       hasOpenPullRequest: pullRequests.some((pullRequest) => pullRequest.state === "open"),
+      // The lead answers it; a request to the user in the worker's own thread still needs them.
+      waitsOnLeadOnly: question?.askedOf === "lead" && summaryState !== "needs input",
     }),
     state,
     activity:
