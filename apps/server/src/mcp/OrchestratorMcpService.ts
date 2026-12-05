@@ -287,6 +287,21 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
   }
 }
 
+// A blocked worker that follows a bare "queue" hint sends a plain turn, never recorded as a question.
+function noteRefusal(reason: "too_long" | "too_many_unread", workerToLead: boolean): string {
+  const askHint = (send: string) =>
+    `If you cannot continue without your lead's answer, ${send} with mode "ask"; for anything else that must start a turn, mode "queue".`;
+  return reason === "too_long"
+    ? `A note holds at most ${THREAD_NOTE_TEXT_MAX} characters. ${
+        workerToLead
+          ? `Shorten it. ${askHint("send it")}`
+          : 'Shorten it, or send with mode "queue" to start a turn.'
+      }`
+    : `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. ${
+        workerToLead ? askHint("send") : 'Send with mode "queue" to start a turn.'
+      }`;
+}
+
 // Without a reason, a Stop reads as the user's (see RunExecutionService.USER_STOP_REASON).
 function agentStopReason(reason: string | undefined): string {
   return reason === undefined ? "Stopped by an agent" : `Stopped by an agent: ${reason}`;
@@ -3875,10 +3890,7 @@ const make = Effect.gen(function* () {
           input.outputSchema === undefined);
       if (isNote) {
         if (input.message.trim().length > THREAD_NOTE_TEXT_MAX) {
-          return yield* failure(
-            "invalid_request",
-            `A note holds at most ${THREAD_NOTE_TEXT_MAX} characters. Shorten it, or send with mode "queue" to start a turn.`,
-          );
+          return yield* failure("invalid_request", noteRefusal("too_long", workerToLead));
         }
         const { noteId } = yield* threadManagement
           .noteToThread({
@@ -3903,10 +3915,7 @@ const make = Effect.gen(function* () {
             // orchestrator's own refusal reaches the agent without its hint.
             Effect.mapError((error) =>
               (target.thread.pendingNoteCount ?? 0) >= THREAD_PENDING_NOTE_LIMIT
-                ? failure(
-                    "invalid_request",
-                    `This thread has ${THREAD_PENDING_NOTE_LIMIT} unread notes. Send with mode "queue" to start a turn.`,
-                  )
+                ? failure("invalid_request", noteRefusal("too_many_unread", workerToLead))
                 : threadManagementFailure(error),
             ),
           );
