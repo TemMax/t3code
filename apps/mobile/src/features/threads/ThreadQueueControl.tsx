@@ -10,7 +10,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  groupQuestionAskerCount,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import type { ChatAttachment, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { Image } from "expo-image";
@@ -101,7 +104,12 @@ function QueuedRunSender(props: {
       : attribution === "agent"
         ? {
             icon: "bubble.left.and.bubble.right" as const,
-            label: senderShell?.title.trim() || linkedSender?.title.trim() || gt("Agent"),
+            label:
+              groupQuestionAskerCount(props.message) > 1
+                ? gt("Workers", {
+                    $context: "sender of one message merging several group workers' questions",
+                  })
+                : senderShell?.title.trim() || linkedSender?.title.trim() || gt("Agent"),
           }
         : attribution === "t3code"
           ? { icon: null, label: gt("Sent by T3 Code") }

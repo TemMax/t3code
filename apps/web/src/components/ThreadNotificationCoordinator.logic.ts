@@ -1,9 +1,36 @@
+import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 
+import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
+
 export type ThreadNotificationKind = "input" | "completion";
+
+export function resolveThreadNotificationStatus(
+  thread: Parameters<typeof resolveSidebarThreadStatus>[0] & {
+    readonly latestRun: Pick<ThreadRunSummary, "status"> | null;
+  },
+): {
+  readonly status: SidebarThreadStatus;
+  readonly needsAttention: boolean;
+  readonly completed: boolean;
+} {
+  // A worker waiting on its lead has still finished its turn, so it notifies as done.
+  let status = resolveSidebarThreadStatus({ ...thread, hasOpenLeadQuestion: false });
+  if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+  return {
+    status,
+    needsAttention:
+      status === "input" ||
+      status === "request" ||
+      status === "approval" ||
+      status === "failed" ||
+      status === "limited",
+    completed: status === "ready" && thread.latestRun?.status === "completed",
+  };
+}
 
 export interface ThreadNotificationObservation {
   /** Status and request key, or status and run without a request, while the thread needs attention. */

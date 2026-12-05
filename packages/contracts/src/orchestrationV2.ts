@@ -1688,11 +1688,20 @@ export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Typ
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
+/** A UTC time as `DateTime.formatIso` writes it; reads compare it as text and parse it unchecked. */
+const GroupQuestionAskedAt = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/),
+  Schema.makeFilter((value) => !Number.isNaN(Date.parse(value)), {
+    description: "a valid ISO date-time",
+  }),
+);
+
 export const OrchestrationV2GroupQuestion = Schema.Struct({
   threadId: ThreadId,
+  /** Cut past a fixed length (the message text is whole); readers cut it further for display. */
   text: Schema.String,
   /** ISO time this worker asked; a merged message is rewritten when another worker joins it. */
-  askedAt: Schema.optional(Schema.String),
+  askedAt: Schema.optional(GroupQuestionAskedAt),
 });
 export type OrchestrationV2GroupQuestion = typeof OrchestrationV2GroupQuestion.Type;
 

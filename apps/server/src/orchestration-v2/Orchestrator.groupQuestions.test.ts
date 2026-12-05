@@ -13,8 +13,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -24,6 +27,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -140,7 +144,15 @@ const harness = Effect.gen(function* () {
       threadId: threadId("lead"),
       runId: run.id,
     });
-  return { send, ask, turns, markRunning, cancel };
+  const edit = (run: OrchestrationV2Run, text: string) =>
+    orchestrator.dispatch({
+      type: "queued-run.edit",
+      commandId: CommandId.make(next("edit")),
+      threadId: threadId("lead"),
+      runId: run.id,
+      text,
+    });
+  return { send, ask, turns, markRunning, cancel, edit, sink };
 });
 
 it.effect("a question to an idle lead starts a turn and carries one group question", () =>
@@ -384,6 +396,65 @@ it.effect("cancelling a queued question turn marks every asker's thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "startup recovery closes the askers a crash left open after the lead's cancellation",
+  () =>
+    Effect.gen(function* () {
+      const { send, ask, turns, sink } = yield* harness;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      yield* send({ text: "Plan the work.", start: true });
+      yield* ask("a", "Which parser should I use?");
+      yield* ask("b", "May I drop the old index?");
+      const queued = (yield* turns)[1]!;
+      const askedAt = new Map(
+        (queued.message.groupQuestions ?? []).map((entry) => [entry.threadId, entry.askedAt!]),
+      );
+
+      // The crash: the lead's cancellation is committed and the askers' follow-up never runs.
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:group-questions:crash-cancel"),
+            type: "run.updated",
+            threadId: threadId("lead"),
+            runId: queued.run.id,
+            occurredAt: now,
+            payload: { ...queued.run, status: "cancelled", queuePosition: null, completedAt: now },
+          },
+        ],
+      });
+      // A question asked after the discarded one must stay open.
+      yield* ask("a", "May I vendor the parser instead?");
+      assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+      assert.isTrue((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      yield* recovery.recover;
+      yield* recovery.recover;
+
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const worker of [threadId("a"), threadId("b")]) {
+        const projection = yield* orchestrator.getThreadProjection(worker);
+        assert.equal(projection.thread.leadQuestionDiscardedAt, askedAt.get(worker));
+        const receipt = yield* receipts.getByCommandId(
+          Orchestrator.leadQuestionDiscardCommandId(worker, askedAt.get(worker)!),
+        );
+        assert.equal(Option.getOrThrow(receipt).threadId, worker);
+      }
+      assert.isUndefined((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+      assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+    }).pipe(
+      Effect.provide(
+        ProviderRuntimeRecovery.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provideMerge(layerTest),
+        ),
+      ),
+    ),
+);
+
 it.effect("an asker with nothing to close does not keep the others open", () =>
   Effect.gen(function* () {
     const { send, ask, turns, cancel } = yield* harness;
@@ -432,5 +503,121 @@ it.effect("cancelling a queued plain turn touches no other thread", () =>
     const result = yield* cancel(queued.run);
     assert.isNotEmpty(result.storedEvents);
     assert.deepEqual((yield* orchestrator.getThreadProjection(threadId("a"))).thread, before);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a queued question message the user edited takes no more questions", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns, edit } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* edit((yield* turns)[1]!.run, "Which parser should I use? Prefer one without deps.");
+    const second = yield* ask("b", "May I drop the old index?");
+
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run, message }) => [run.status, message.text, plain(message.groupQuestions)]),
+      [
+        ["starting", "Plan the work.", undefined],
+        [
+          "queued",
+          "Which parser should I use? Prefer one without deps.",
+          [{ threadId: threadId("a"), text: "Which parser should I use?" }],
+        ],
+        [
+          "queued",
+          "May I drop the old index?",
+          [{ threadId: threadId("b"), text: "May I drop the old index?" }],
+        ],
+      ],
+    );
+    assert.equal(all[2]!.message.id, second);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a long question keeps its whole text in the message and a bounded entry", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    const long = `May I rewrite the parser? ${"It drops trailing commas. ".repeat(120)}`;
+    const entry = `${long.slice(0, Orchestrator.GROUP_QUESTION_ENTRY_MAX - 1)}…`;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("b", "May I drop the old index?");
+    yield* ask("a", long);
+
+    const queued = (yield* turns)[1]!;
+    assert.equal(
+      queued.message.text,
+      [
+        "Questions from 2 workers.",
+        section("Schema review", "b", "May I drop the old index?"),
+        section("Parser work", "a", long),
+      ].join("\n\n"),
+    );
+    assert.deepEqual(plain(queued.message.groupQuestions), [
+      { threadId: threadId("b"), text: "May I drop the old index?" },
+      { threadId: threadId("a"), text: entry },
+    ]);
+
+    // The cut entry cannot rebuild the long question, so a later question queues on its own.
+    yield* ask("b", "Never mind the index: may I rename it?");
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run }) => run.status),
+      ["starting", "queued", "queued"],
+    );
+    assert.equal(all[1]!.message.text, queued.message.text);
+    assert.deepEqual(plain(all[2]!.message.groupQuestions), [
+      { threadId: threadId("b"), text: "Never mind the index: may I rename it?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a lone long question is stored whole once and cut in its entry", () =>
+  Effect.gen(function* () {
+    const { ask, turns } = yield* harness;
+    const long = "x".repeat(120_000);
+    yield* ask("a", long);
+
+    const [turn] = yield* turns;
+    assert.equal(turn?.message.text, long);
+    assert.deepEqual(plain(turn?.message.groupQuestions), [
+      {
+        threadId: threadId("a"),
+        text: `${"x".repeat(Orchestrator.GROUP_QUESTION_ENTRY_MAX - 1)}…`,
+      },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a malformed ask time is refused and the lead's questions stay readable", () =>
+  Effect.gen(function* () {
+    const { ask, turns, sink } = yield* harness;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* ask("a", "Which parser should I use?");
+    const [turn] = yield* turns;
+    const message = turn!.message;
+
+    const written = yield* Effect.exit(
+      sink.write({
+        events: [
+          {
+            id: EventId.make("event:group-questions:malformed-asked-at"),
+            type: "message.updated",
+            threadId: threadId("lead"),
+            runId: turn!.run.id,
+            occurredAt: message.createdAt,
+            payload: {
+              ...message,
+              groupQuestions: [
+                { threadId: threadId("a"), text: "Which parser?", askedAt: "yesterday" },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    assert.isTrue(Exit.isFailure(written));
+    const questions = yield* store.listGroupQuestions(threadId("lead"), [threadId("a")]);
+    assert.equal(questions.get(threadId("a"))?.text, "Which parser should I use?");
   }).pipe(Effect.provide(layerTest)),
 );
