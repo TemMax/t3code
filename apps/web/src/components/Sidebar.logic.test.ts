@@ -277,6 +277,12 @@ describe("resolveSidebarThreadStatus", () => {
     expect(sidebarThreadWaitsOnLead({ ...stopped, hasOpenLeadQuestion: false })).toBe(false);
     // A running worker is not stopped on its question.
     expect(sidebarThreadWaitsOnLead({ ...idle, runtime, hasOpenLeadQuestion: true })).toBe(false);
+    // Waiting on a child thread, or held by background work, is not waiting on the lead.
+    const asking = { ...idle, hasOpenLeadQuestion: true };
+    expect(sidebarThreadWaitsOnLead({ ...asking, runtime, blockedOnThreadWait: true })).toBe(false);
+    expect(
+      sidebarThreadWaitsOnLead({ ...asking, runtime: { ...runtime, status: "idle" as const } }),
+    ).toBe(false);
   });
 
   it("a running worker with an open lead question is working", () => {

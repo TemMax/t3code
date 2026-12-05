@@ -227,6 +227,10 @@ describe("resolveThreadListV2Status", () => {
     expect(threadWaitsOnLead(thread)).toBe(true);
     expect(threadWaitsOnLead({ ...thread, hasOpenLeadQuestion: false })).toBe(false);
     expect(threadWaitsOnLead(askingWorker("running"))).toBe(false);
+    // Waiting on a child thread is not waiting on the lead.
+    expect(threadWaitsOnLead({ ...askingWorker("running"), blockedOnThreadWait: true })).toBe(
+      false,
+    );
   });
 
   it("a running worker with an open lead question is working", () => {
