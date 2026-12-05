@@ -1523,13 +1523,17 @@ function mergedGroupQuestion(
     run: queued,
     message,
     groupQuestions,
+    // The first line is what a folded chat row shows, so it says how many asked.
     text: (titles: ReadonlyMap<ThreadId, string>) =>
-      groupQuestions
-        .map(
-          (entry) =>
-            `Question from "${titles.get(entry.threadId)?.replace(/\s+/g, " ").trim() || "Untitled worker"}" (threadId ${entry.threadId}):\n${entry.text}`,
-        )
-        .join("\n\n"),
+      groupQuestions.length === 1
+        ? question.text
+        : [
+            `Questions from ${groupQuestions.length} workers.`,
+            ...groupQuestions.map(
+              (entry) =>
+                `Question from "${titles.get(entry.threadId)?.replace(/\s+/g, " ").trim() || "Untitled worker"}" (threadId ${entry.threadId}):\n${entry.text}`,
+            ),
+          ].join("\n\n"),
   };
 }
 

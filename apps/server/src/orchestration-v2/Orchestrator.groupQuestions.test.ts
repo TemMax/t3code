@@ -163,6 +163,7 @@ it.effect("a second question joins the queued question turn", () =>
     const queued = all[1]!;
     assert.equal(queued.message.id, first);
     const text = [
+      "Questions from 2 workers.",
       section("Parser work", "a", "Which parser should I use?"),
       section("Schema review", "b", "May I drop the old index?"),
     ].join("\n\n");
@@ -196,10 +197,26 @@ it.effect("a worker's newer question replaces its queued one", () =>
     assert.equal(
       queued.message.text,
       [
+        "Questions from 2 workers.",
         section("Parser work", "a", "Never mind the parser: may I vendor it?"),
         section("Schema review", "b", "May I drop the old index?"),
       ].join("\n\n"),
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a lone worker's newer question stays plain text", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* ask("a", "Never mind the parser: may I vendor it?");
+
+    const queued = (yield* turns)[1]!;
+    assert.equal(queued.message.text, "Never mind the parser: may I vendor it?");
+    assert.deepEqual(queued.message.groupQuestions, [
+      { threadId: threadId("a"), text: "Never mind the parser: may I vendor it?" },
+    ]);
   }).pipe(Effect.provide(layerTest)),
 );
 
