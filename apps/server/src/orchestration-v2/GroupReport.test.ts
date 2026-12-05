@@ -315,6 +315,7 @@ const harness = Effect.gen(function* () {
       threadId: lead,
       messageId: MessageId.make(`message:group-report:ask:${worker}:${text}`),
       senderThreadId: worker,
+      groupQuestion: true,
       text,
       attachments: [],
       dispatchMode: { type: "queue_after_active" },

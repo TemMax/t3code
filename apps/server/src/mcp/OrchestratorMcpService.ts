@@ -3857,6 +3857,16 @@ const make = Effect.gen(function* () {
       const workerToLead =
         parent?.thread.groupParentThreadId != null &&
         target.thread.id === parent.thread.groupParentThreadId;
+      const ask = input.mode === "ask";
+      if (
+        ask &&
+        (!workerToLead || input.freshContext === true || input.outputSchema !== undefined)
+      ) {
+        return yield* failure(
+          "invalid_request",
+          'mode "ask" is a group worker\'s question to its own lead. Use mode "queue".',
+        );
+      }
       const isNote =
         input.mode === "note" ||
         (workerToLead &&
@@ -3908,7 +3918,7 @@ const make = Effect.gen(function* () {
         } satisfies OrchestratorMcpThreadNoteResult;
       }
 
-      const mode = input.mode ?? "auto";
+      const mode = ask ? "queue" : (input.mode ?? "auto");
       const key = yield* requestKey(input.clientRequestId);
       // Each send to a worker says how its next report wakes the lead; the default clears 'now'.
       const reportNow = input.wake === "now";
@@ -3956,6 +3966,7 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          ...(ask ? { groupQuestion: true as const } : {}),
           createdBy: "agent",
           creationSource: "mcp",
         })
@@ -3972,7 +3983,8 @@ const make = Effect.gen(function* () {
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
-        messageId,
+        // A question that joined a queued question turn answers with that turn's message.
+        messageId: ask ? result.message.id : messageId,
         runId: result.run.id,
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,

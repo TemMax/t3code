@@ -172,6 +172,8 @@ export interface ThreadManagementSendInput {
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
+  /** A group worker's question to its lead; it may join a still-queued question turn. */
+  readonly groupQuestion?: true;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -933,6 +935,20 @@ const make = Effect.gen(function* () {
     return target.id === leadId || target.groupParentThreadId === leadId;
   });
 
+  const joinedGroupQuestionMessageId = Effect.fn(
+    "ThreadManagementService.joinedGroupQuestionMessageId",
+  )(function* (input: ThreadManagementSendInput, senderThreadId: ThreadId) {
+    const { runs } = yield* getProjectThreadRecords(input, ["runs"], { runStatuses: ["queued"] });
+    if (runs.length === 0) return undefined;
+    const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+      messageRunIds: runs.map((run) => run.id),
+    });
+    return messages.findLast(
+      (message) =>
+        message.groupQuestions?.some((entry) => entry.threadId === senderThreadId) === true,
+    )?.id;
+  });
+
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
@@ -1024,14 +1040,30 @@ const make = Effect.gen(function* () {
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
+      ...(input.groupQuestion === true ? { groupQuestion: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
-    const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
-      messageIds: [input.messageId],
-      turnItemTypes: ["user_message"],
-    });
-    const message = projection.messages.find((candidate) => candidate.id === input.messageId);
+    const sentProjection = yield* getProjectThreadRecords(
+      input,
+      ["runs", "messages", "turnItems"],
+      { messageIds: [input.messageId], turnItemTypes: ["user_message"] },
+    );
+    const sent = sentProjection.messages.find((candidate) => candidate.id === input.messageId);
+    // A question that joined a queued question turn has no message of its own.
+    const joinedMessageId =
+      sent === undefined && input.groupQuestion === true && input.senderThreadId !== undefined
+        ? yield* joinedGroupQuestionMessageId(input, input.senderThreadId)
+        : undefined;
+    const messageId = joinedMessageId ?? input.messageId;
+    const projection =
+      joinedMessageId === undefined
+        ? sentProjection
+        : yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
+            messageIds: [joinedMessageId],
+            turnItemTypes: ["user_message"],
+          });
+    const message = projection.messages.find((candidate) => candidate.id === messageId);
     const run =
       message?.runId === null || message?.runId === undefined
         ? undefined
@@ -1041,16 +1073,17 @@ const make = Effect.gen(function* () {
         (
           candidate,
         ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
-          candidate.type === "user_message" && candidate.messageId === input.messageId,
+          candidate.type === "user_message" && candidate.messageId === messageId,
       ) ?? null;
     if (
       message === undefined ||
       run === undefined ||
-      (turnItem === null && run.status !== "queued")
+      (turnItem === null && run.status !== "queued") ||
+      (joinedMessageId !== undefined && run.status !== "queued")
     ) {
       return yield* new ThreadManagementDurableRunProjectionError({
         threadId: input.threadId,
-        messageId: input.messageId,
+        messageId,
       });
     }
     // A provider without interrupt-and-restart stops the turn and runs the

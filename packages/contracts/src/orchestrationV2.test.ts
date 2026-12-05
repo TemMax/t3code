@@ -17,6 +17,7 @@ import {
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2Command,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEventJson,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
@@ -803,6 +804,43 @@ describe("thread notes", () => {
         senderThreadId: "thread-sender",
       }),
     ).toThrow();
+  });
+});
+
+describe("group questions", () => {
+  const messageCodec = Schema.toCodecJson(OrchestrationV2ConversationMessage);
+  const decodeMessage = Schema.decodeUnknownSync(messageCodec);
+  const encodeMessage = Schema.encodeSync(messageCodec);
+  const message = {
+    createdBy: "agent",
+    creationSource: "mcp",
+    id: "message-1",
+    threadId: "thread-lead",
+    runId: "run-1",
+    nodeId: null,
+    role: "user",
+    text: "Which schema version should I target?",
+    attachments: [],
+    streaming: false,
+    createdAt: "2026-12-05T10:00:00.000Z",
+    updatedAt: "2026-12-05T10:00:00.000Z",
+  };
+
+  it("conversation message: decodes with and without group questions", () => {
+    expect(decodeMessage(message).groupQuestions).toBeUndefined();
+    const withQuestions = {
+      ...message,
+      groupQuestions: [
+        { threadId: "thread-worker-a", text: "Which schema version should I target?" },
+        { threadId: "thread-worker-b", text: "May I drop the old index?" },
+      ],
+    };
+    const decoded = decodeMessage(withQuestions);
+    expect(decoded.groupQuestions?.map((question) => question.threadId)).toEqual([
+      "thread-worker-a",
+      "thread-worker-b",
+    ]);
+    expect(encodeMessage(decoded)).toEqual(withQuestions);
   });
 });
 
