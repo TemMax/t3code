@@ -4638,7 +4638,7 @@ const lateQuestionHarness = Effect.fn("lateQuestionHarness")(function* (
 
 it.effect("a question during a running question turn is steered into it", () =>
   Effect.gen(function* () {
-    const { started, steered, layer, ask, startQuestionTurn } =
+    const { started, steered, steeredSelections, layer, ask, startQuestionTurn } =
       yield* lateQuestionHarness("late-question-steer");
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4652,11 +4652,20 @@ it.effect("a question during a running question turn is steered into it", () =>
         { threadId: workerA, text: "Which parser should I use?" },
       ]);
 
+      // The user's pick during the turn is theirs; a worker's question neither applies nor reverts it.
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("select-composer"),
+        threadId,
+        modelSelection: composerSelection,
+      });
       const late = yield* ask(threadId, workerB, "May I drop the old index?");
       yield* worker.drain();
 
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const stored = projection.messages.find((message) => message.id === late.message.id);
+      assert.deepEqual(steeredSelections, [undefined]);
+      assert.deepEqual(projection.thread.modelSelection, composerSelection);
       assert.deepEqual(
         {
           runs: projection.runs.map((run) => [run.id, run.status]),
