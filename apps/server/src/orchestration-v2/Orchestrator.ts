@@ -13618,6 +13618,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* emitQueuedRunCancellation({ command, events, projection, run: queuedRun, now });
     const emitEvent = emit(events, command);
+    // A shell is sent again only for an event on its own thread, so each asker gets one.
+    if (queuedMessage?.groupQuestions !== undefined) {
+      const discardedAt = new Map<ThreadId, string>();
+      for (const question of queuedMessage.groupQuestions) {
+        const askedAt = question.askedAt ?? DateTime.formatIso(queuedMessage.createdAt);
+        const previous = discardedAt.get(question.threadId);
+        if (previous === undefined || previous < askedAt)
+          discardedAt.set(question.threadId, askedAt);
+      }
+      for (const [askerId, askedAt] of discardedAt) {
+        const asker = yield* findThread(askerId);
+        // Only the lead's members are locked for this command; see dispatchWithReceipt.
+        if (
+          asker === null ||
+          asker.deletedAt !== null ||
+          asker.groupParentThreadId !== command.threadId ||
+          (asker.leadQuestionDiscardedAt ?? "") >= askedAt
+        )
+          continue;
+        yield* emitEvent({
+          type: "thread.metadata-updated",
+          threadId: asker.id,
+          providerInstanceId: asker.providerInstanceId,
+          occurredAt: now,
+          payload: { ...asker, leadQuestionDiscardedAt: askedAt },
+        });
+      }
+    }
     const guest = queuedMessage?.context?.guest;
     if (guest !== undefined) {
       const thread = guestShareAfterCancelledSend(projection.thread, guest, now);
@@ -18035,6 +18063,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     if (command.type === "thread.create" && command.groupParentThreadId !== undefined)
       return yield* threadDispatch.withDeletionLock(dispatch);
+    // Cancelling a queued question turn, alone or by settling, marks its askers' threads.
+    if (
+      command.type === "queued-run.cancel" ||
+      command.type === "thread.settle" ||
+      command.type === "thread.auto-settle"
+    )
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        withMemberLocks(dispatchWithReceiptEffect(command), command.threadId),
+      );
     // Members of one group hold different thread locks, so board edits serialize on the permit.
     if (
       command.type === "thread.board.write" ||

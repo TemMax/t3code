@@ -15,6 +15,7 @@ import {
   BOARD_CARD_BRIEF_MAX,
   BOARD_CARD_QUESTION_MAX,
   latestProviderTurnForAttempt,
+  OrchestrationV2AppThreadJson,
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
@@ -593,6 +594,41 @@ describe("thread open stats", () => {
     expect(asking.leadQuestionOpen).toBe(true);
     expect(encode(asking)).toMatchObject({ leadQuestionOpen: true });
     expect(() => decode({ ...shell, leadQuestionOpen: false })).toThrow();
+  });
+
+  it("app thread: decodes with and without a discarded lead question", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
+    const encode = Schema.encodeSync(OrchestrationV2AppThreadJson);
+    const thread = {
+      id: shell.id,
+      projectId: shell.projectId,
+      title: shell.title,
+      providerInstanceId: shell.providerInstanceId,
+      modelSelection: shell.modelSelection,
+      runtimeMode: shell.runtimeMode,
+      interactionMode: shell.interactionMode,
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: shell.lineage,
+      forkedFrom: null,
+      createdBy: shell.createdBy,
+      creationSource: shell.creationSource,
+      createdAt: shell.createdAt,
+      updatedAt: shell.updatedAt,
+      archivedAt: null,
+      settledOverride: null,
+      deletedAt: null,
+      leadQuestionAskedAt: "2026-10-01T00:01:00.000Z",
+    };
+    expect(decode(thread)).not.toHaveProperty("leadQuestionDiscardedAt");
+    const discarded = decode({ ...thread, leadQuestionDiscardedAt: "2026-10-01T00:01:00.000Z" });
+    expect(discarded.leadQuestionDiscardedAt).toBe("2026-10-01T00:01:00.000Z");
+    expect(encode(discarded)).toMatchObject({
+      leadQuestionAskedAt: "2026-10-01T00:01:00.000Z",
+      leadQuestionDiscardedAt: "2026-10-01T00:01:00.000Z",
+    });
+    expect(() => decode({ ...thread, leadQuestionDiscardedAt: null })).toThrow();
   });
 });
 

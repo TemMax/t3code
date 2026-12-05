@@ -156,10 +156,53 @@ const harness = Effect.gen(function* () {
     });
   const questions = (memberIds: ReadonlyArray<ThreadId> = [worker, other]) =>
     store.listGroupQuestions(lead, memberIds);
+  let runCount = 0;
+  // The lead's turn that carries a worker's question, left in the given state.
+  const askInTurn = (
+    sender: ThreadId,
+    minutes: number,
+    text: string,
+    status: "cancelled" | "interrupted",
+    started: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const ordinal = ++runCount;
+      const runId = RunId.make(`run:questions-turn-${ordinal}`);
+      const userMessageId = MessageId.make(`message:questions-turn-${ordinal}`);
+      yield* message(lead, minutes, text, {
+        id: userMessageId,
+        runId,
+        senderThreadId: sender,
+        groupQuestions: [{ threadId: sender, text, askedAt: DateTime.formatIso(at(minutes)) }],
+      });
+      yield* store.apply({
+        id: eventId(),
+        type: "run.created",
+        threadId: lead,
+        occurredAt: at(minutes),
+        payload: {
+          id: runId,
+          threadId: lead,
+          ordinal,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId,
+          rootNodeId: null,
+          activeAttemptId: null,
+          status,
+          requestedAt: at(minutes),
+          startedAt: started ? at(minutes) : null,
+          completedAt: at(minutes),
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+    });
   yield* createThread(lead, null);
   yield* createThread(worker, lead);
   yield* createThread(other, lead);
-  return { store, eventId, message, fromWorker, userQuestion, questions };
+  return { store, eventId, message, fromWorker, userQuestion, questions, askInTurn };
 });
 
 it.effect("returns a worker's blocking message to its lead as an open question", () =>
@@ -336,6 +379,44 @@ it.effect("reads each asker's own text from a merged question message", () =>
       text: "May I drop the old index?",
       askedAt: at(2),
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question whose queued turn was cancelled is not listed", () =>
+  Effect.gen(function* () {
+    const { askInTurn, questions } = yield* harness;
+    yield* askInTurn(worker, 1, "Which branch should I target?", "cancelled", false);
+    yield* askInTurn(other, 2, "May I drop the old index?", "interrupted", true);
+
+    const found = yield* questions();
+    assert.isFalse(found.has(worker));
+    assert.equal(found.get(other)?.text, "May I drop the old index?");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question whose turn started and was stopped stays listed", () =>
+  Effect.gen(function* () {
+    const { askInTurn, questions } = yield* harness;
+    yield* askInTurn(worker, 1, "Which branch should I target?", "cancelled", true);
+
+    assert.deepEqual((yield* questions()).get(worker), {
+      askedOf: "lead",
+      text: "Which branch should I target?",
+      askedAt: at(1),
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a discarded latest question does not bring back an older one", () =>
+  Effect.gen(function* () {
+    const { askInTurn, fromWorker, questions } = yield* harness;
+    yield* fromWorker(worker, 1, "Should I keep the old API?");
+    yield* askInTurn(worker, 2, "Which branch should I target?", "cancelled", false);
+    assert.isFalse((yield* questions()).has(worker));
+
+    // A newer ask by the same worker is open again.
+    yield* fromWorker(worker, 3, "May I vendor the parser?");
+    assert.equal((yield* questions()).get(worker)?.text, "May I vendor the parser?");
   }).pipe(Effect.provide(layerTest)),
 );
 

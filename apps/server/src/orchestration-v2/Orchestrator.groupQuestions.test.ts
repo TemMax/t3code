@@ -133,7 +133,14 @@ const harness = Effect.gen(function* () {
         ],
       });
     });
-  return { send, ask, turns, markRunning };
+  const cancel = (run: OrchestrationV2Run) =>
+    orchestrator.dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make(next("cancel")),
+      threadId: threadId("lead"),
+      runId: run.id,
+    });
+  return { send, ask, turns, markRunning, cancel };
 });
 
 it.effect("a question to an idle lead starts a turn and carries one group question", () =>
@@ -335,4 +342,68 @@ it.effect(
         ],
       );
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("cancelling a queued question turn marks every asker's thread", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns, cancel } = yield* harness;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* ask("b", "May I drop the old index?");
+    const queued = (yield* turns)[1]!;
+    const askedAt = new Map(
+      (queued.message.groupQuestions ?? []).map((entry) => [entry.threadId, entry.askedAt]),
+    );
+    assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+    assert.equal((yield* store.listGroupQuestions(threadId("lead"), [threadId("a")])).size, 1);
+
+    const result = yield* cancel(queued.run);
+    const workers = new Set([threadId("a"), threadId("b")]);
+    const onWorkers = result.storedEvents
+      .map(({ event }) => event)
+      .filter((event) => workers.has(event.threadId));
+    assert.deepEqual(
+      onWorkers.map((event) => [
+        event.type,
+        event.threadId,
+        event.type === "thread.metadata-updated" ? event.payload.leadQuestionDiscardedAt : null,
+      ]),
+      [
+        ["thread.metadata-updated", threadId("a"), askedAt.get(threadId("a"))],
+        ["thread.metadata-updated", threadId("b"), askedAt.get(threadId("b"))],
+      ],
+    );
+    assert.deepEqual(
+      (yield* turns).map(({ run }) => run.status),
+      ["starting", "cancelled"],
+    );
+    for (const worker of workers) {
+      const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(worker);
+      assert.deepEqual(projection.messages, []);
+      assert.deepEqual(projection.runs, []);
+      assert.equal(
+        projection.thread.title,
+        worker === threadId("a") ? "Parser \n  work" : "Schema review",
+      );
+      assert.isUndefined((yield* store.getThreadShell(worker))?.leadQuestionOpen);
+    }
+    assert.equal((yield* store.listGroupQuestions(threadId("lead"), [...workers])).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("cancelling a queued plain turn touches no other thread", () =>
+  Effect.gen(function* () {
+    const { send, turns, cancel } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* send({ from: "a", text: "The parser is done." });
+    const queued = (yield* turns)[1]!;
+
+    const result = yield* cancel(queued.run);
+    assert.isNotEmpty(result.storedEvents);
+    assert.deepEqual(
+      [...new Set(result.storedEvents.map(({ event }) => event.threadId))],
+      [threadId("lead")],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );

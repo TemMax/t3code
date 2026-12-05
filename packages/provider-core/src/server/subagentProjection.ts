@@ -67,6 +67,7 @@ export function makeSubagentChildThread(input: {
     delegatedFrom: _delegatedFrom,
     // The parent asked its lead, not its subagents.
     leadQuestionAskedAt: _leadQuestionAskedAt,
+    leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
     ...inherited
   } = input.parentThread;
   return {

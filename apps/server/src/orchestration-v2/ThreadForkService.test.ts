@@ -148,6 +148,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       groupLaunchedByThreadId: ThreadId.make("thread:fork-launcher"),
       autoSettleDisabledAt: snoozedAt,
       leadQuestionAskedAt: DateTime.formatIso(snoozedAt),
+      leadQuestionDiscardedAt: DateTime.formatIso(snoozedAt),
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -189,6 +190,8 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isUndefined(result.targetThread.delegatedFrom);
     assert.isUndefined(result.targetThread.leadQuestionAskedAt);
     assert.isUndefined(sideChat.targetThread.leadQuestionAskedAt);
+    assert.isUndefined(result.targetThread.leadQuestionDiscardedAt);
+    assert.isUndefined(sideChat.targetThread.leadQuestionDiscardedAt);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);
