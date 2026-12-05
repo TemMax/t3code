@@ -2208,7 +2208,8 @@ export function threadShellFromProjection(
     ...boardShellFields(projection.thread),
     ...noteShellFields(projection.thread),
     ...leadQuestionShellFields(
-      projection.thread.leadQuestionAskedAt !== undefined &&
+      projection.thread.groupParentThreadId != null &&
+        projection.thread.leadQuestionAskedAt !== undefined &&
         projection.thread.leadQuestionAskedAt > (projection.thread.leadQuestionDiscardedAt ?? "") &&
         leadQuestionStillOpen(projection.messages, projection.thread.leadQuestionAskedAt),
     ),
@@ -9102,6 +9103,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               -- Only a thread that ever asked its lead reads its messages here.
               CASE
                 WHEN json_extract(t.payload_json, '$.leadQuestionAskedAt') IS NULL THEN 0
+                -- A detached worker has no lead to answer it.
+                WHEN json_extract(t.payload_json, '$.groupParentThreadId') IS NULL THEN 0
                 -- The lead's queued turn that carried the latest ask was cancelled unread.
                 WHEN json_extract(t.payload_json, '$.leadQuestionAskedAt')
                   <= coalesce(json_extract(t.payload_json, '$.leadQuestionDiscardedAt'), '')
