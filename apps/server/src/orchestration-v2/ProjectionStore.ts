@@ -5809,36 +5809,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
-    // Only grouped threads with an open question reach the lead's messages.
+    // Starts from cancelled runs, which are few, so startup does not read every lead's messages.
     const getDiscardedQuestionLeadIds = Effect.fn("ProjectionStore.getDiscardedQuestionLeadIds")(
       function* () {
         const rows = yield* sql<{ readonly thread_id: string }>`
-          SELECT DISTINCT lead.thread_id
-          FROM orchestration_v2_projection_threads AS asker
-          JOIN orchestration_v2_projection_threads AS lead
-            ON lead.thread_id = json_extract(asker.payload_json, '$.groupParentThreadId')
-          WHERE asker.deleted_at IS NULL
+          SELECT DISTINCT message.thread_id
+          FROM orchestration_v2_projection_runs AS run
+          CROSS JOIN orchestration_v2_projection_messages AS message ON message.run_id = run.run_id
+          CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
+          CROSS JOIN orchestration_v2_projection_threads AS asker
+            ON asker.thread_id = json_extract(question.value, '$.threadId')
+          CROSS JOIN orchestration_v2_projection_threads AS lead ON lead.thread_id = message.thread_id
+          WHERE run.status = 'cancelled'
+            AND json_extract(run.payload_json, '$.startedAt') IS NULL
+            AND message.role = 'user'
+            AND message.payload_json LIKE '%"groupQuestions"%'
+            AND asker.deleted_at IS NULL
             AND lead.deleted_at IS NULL
             AND CASE WHEN json_valid(asker.payload_json) THEN
-              json_extract(asker.payload_json, '$.groupParentThreadId') IS NOT NULL
+              json_extract(asker.payload_json, '$.groupParentThreadId') = message.thread_id
               AND json_extract(asker.payload_json, '$.leadQuestionAskedAt')
                 > coalesce(json_extract(asker.payload_json, '$.leadQuestionDiscardedAt'), '')
+              AND coalesce(json_extract(question.value, '$.askedAt'), message.created_at)
+                > coalesce(json_extract(asker.payload_json, '$.leadQuestionDiscardedAt'), '')
               ELSE 0 END
-            AND EXISTS (
-              SELECT 1
-              FROM orchestration_v2_projection_messages AS message
-              JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
-              CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
-              WHERE message.thread_id = lead.thread_id
-                AND message.role = 'user'
-                AND message.payload_json LIKE '%"groupQuestions"%'
-                AND run.status = 'cancelled'
-                AND json_extract(run.payload_json, '$.startedAt') IS NULL
-                AND json_extract(question.value, '$.threadId') = asker.thread_id
-                AND coalesce(json_extract(question.value, '$.askedAt'), message.created_at)
-                  > coalesce(json_extract(asker.payload_json, '$.leadQuestionDiscardedAt'), '')
-            )
-          ORDER BY lead.thread_id
+          ORDER BY message.thread_id
         `;
         return rows.map((row) => ThreadId.make(row.thread_id));
       },
@@ -10375,6 +10370,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           SELECT thread_id
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL
+            AND json_valid(payload_json)
             AND json_extract(payload_json, '$.groupParentThreadId') = ${parentThreadId}
         `;
         return rows.map((row) => ThreadId.make(row.thread_id));

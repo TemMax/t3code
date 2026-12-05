@@ -26,7 +26,6 @@ import {
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
 import {
-  BOARD_CARD_QUESTION_MAX,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
@@ -1545,9 +1544,17 @@ function mergedGroupWorkerReport(
   return { run: queued, message: { ...message, text, notification } };
 }
 
-/** A worker's question entry keeps only what the board shows; its message keeps the whole text. */
-const groupQuestionEntryText = (text: string) =>
-  text.length <= BOARD_CARD_QUESTION_MAX ? text : `${text.slice(0, BOARD_CARD_QUESTION_MAX - 1)}…`;
+/** Past this length an entry is cut, and its message then takes no more joins. */
+export const GROUP_QUESTION_ENTRY_MAX = 2_000;
+
+/** A question entry is bounded; its message keeps the whole text. */
+const groupQuestionEntryText = (text: string) => {
+  if (text.length <= GROUP_QUESTION_ENTRY_MAX) return text;
+  const end = GROUP_QUESTION_ENTRY_MAX - 1;
+  // Never end on half of a surrogate pair.
+  const high = text.charCodeAt(end - 1);
+  return `${text.slice(0, high >= 0xd800 && high <= 0xdbff ? end - 1 : end)}…`;
+};
 
 /**
  * Whether a question message still reads as joins composed it from its entries. A user's edit of
@@ -18209,7 +18216,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // A queued turn cancelled before it started never shows the lead its questions. Each asker is
   // told in a command of its own, after the lead's locks are released, so no thread lock nests.
-  // Startup recovery closes any asker a failure or crash here leaves open, with the same command id.
+  // Startup recovery closes any asker a crash here leaves open, with the same command id.
   const closeDiscardedQuestions = Effect.fn("Orchestrator.closeDiscardedQuestions")(function* (
     result: OrchestratorV2DispatchResult,
   ) {

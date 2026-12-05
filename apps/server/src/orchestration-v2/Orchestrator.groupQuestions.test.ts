@@ -1,6 +1,5 @@
 import { assert, it } from "@effect/vitest";
 import {
-  BOARD_CARD_QUESTION_MAX,
   CommandId,
   EventId,
   MessageId,
@@ -536,11 +535,11 @@ it.effect("a queued question message the user edited takes no more questions", (
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a long question keeps its whole text in the message and a board-length entry", () =>
+it.effect("a long question keeps its whole text in the message and a bounded entry", () =>
   Effect.gen(function* () {
     const { send, ask, turns } = yield* harness;
-    const long = `May I rewrite the parser? ${"It drops trailing commas. ".repeat(40)}`;
-    const entry = `${long.slice(0, BOARD_CARD_QUESTION_MAX - 1)}…`;
+    const long = `May I rewrite the parser? ${"It drops trailing commas. ".repeat(120)}`;
+    const entry = `${long.slice(0, Orchestrator.GROUP_QUESTION_ENTRY_MAX - 1)}…`;
     yield* send({ text: "Plan the work.", start: true });
     yield* ask("b", "May I drop the old index?");
     yield* ask("a", long);
@@ -582,7 +581,10 @@ it.effect("a lone long question is stored whole once and cut in its entry", () =
     const [turn] = yield* turns;
     assert.equal(turn?.message.text, long);
     assert.deepEqual(plain(turn?.message.groupQuestions), [
-      { threadId: threadId("a"), text: `${"x".repeat(BOARD_CARD_QUESTION_MAX - 1)}…` },
+      {
+        threadId: threadId("a"),
+        text: `${"x".repeat(Orchestrator.GROUP_QUESTION_ENTRY_MAX - 1)}…`,
+      },
     ]);
   }).pipe(Effect.provide(layerTest)),
 );

@@ -17,6 +17,7 @@ layer("122_GroupParentIndex", (it) => {
           SELECT thread_id
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL
+            AND json_valid(payload_json)
             AND json_extract(payload_json, '$.groupParentThreadId') = ${parentThreadId}
         `;
       const plan = (parentThreadId: string) =>
@@ -26,12 +27,23 @@ layer("122_GroupParentIndex", (it) => {
             SELECT thread_id
             FROM orchestration_v2_projection_threads
             WHERE deleted_at IS NULL
+              AND json_valid(payload_json)
               AND json_extract(payload_json, '$.groupParentThreadId') = ${parentThreadId}
           `,
           (rows) => rows.map((row) => row.detail),
         );
 
       yield* runMigrations({ toMigrationInclusive: 121 });
+      // A malformed live row must not fail the migration or later writes.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, deleted_at, payload_json
+        ) VALUES (
+          'malformed', 'project-1', 'malformed', 'codex', 'full-access', 'default',
+          ${at}, ${at}, NULL, '{not json'
+        )
+      `;
       assert.deepStrictEqual(yield* plan("lead"), ["SCAN orchestration_v2_projection_threads"]);
 
       yield* runMigrations({ toMigrationInclusive: 122 });
