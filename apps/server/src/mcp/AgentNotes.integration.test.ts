@@ -581,7 +581,10 @@ describe("agent notes", () => {
           messageId: message?.id,
           runId: leadRuns[0]?.id,
         });
-        assert.deepEqual(message?.groupQuestions, [{ threadId: workerThread, text: question }]);
+        assert.deepEqual(
+          message?.groupQuestions?.map(({ threadId, text }) => ({ threadId, text })),
+          [{ threadId: workerThread, text: question }],
+        );
         const open = (yield* h.groupQuestions(lead, [workerThread])).get(workerThread);
         assert.equal(open?.askedOf, "lead");
         assert.equal(open?.text, question);
