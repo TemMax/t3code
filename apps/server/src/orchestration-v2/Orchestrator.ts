@@ -3607,9 +3607,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.idleCompaction === undefined
             ? {}
             : { idleCompaction: queuedMessage.idleCompaction }),
-          ...(queuedMessage.groupQuestions === undefined
-            ? {}
-            : { groupQuestions: queuedMessage.groupQuestions }),
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
@@ -8775,6 +8772,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             askedAt: DateTime.formatIso(yield* DateTime.now),
           }
         : undefined;
+    // A steer that is sent again reuses its message id and must stay the question it was.
+    const groupQuestions =
+      groupQuestion === undefined
+        ? projection.messages.find((message) => message.id === command.messageId)?.groupQuestions
+        : [groupQuestion];
     const mergedQuestion =
       groupQuestion === undefined || dispatchMode.type !== "queue_after_active"
         ? undefined
@@ -9397,7 +9399,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
-        ...(groupQuestion === undefined ? {} : { groupQuestions: [groupQuestion] }),
+        ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -9825,7 +9827,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
-        ...(groupQuestion === undefined ? {} : { groupQuestions: [groupQuestion] }),
+        ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -10648,7 +10650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { scheduledTaskId: command.scheduledTaskId }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
-      ...(groupQuestion === undefined ? {} : { groupQuestions: [groupQuestion] }),
+      ...(groupQuestions === undefined ? {} : { groupQuestions }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: command.messageId,
       threadId: command.threadId,

@@ -87,9 +87,10 @@ const harness = Effect.gen(function* () {
     readonly from?: string;
     readonly question?: true;
     readonly start?: true;
+    readonly messageId?: MessageId;
   }) =>
     Effect.gen(function* () {
-      const messageId = MessageId.make(`message:${next("send")}`);
+      const messageId = input.messageId ?? MessageId.make(`message:${next("send")}`);
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(next("dispatch")),
@@ -208,6 +209,19 @@ it.effect("a worker's newer question replaces its queued one", () =>
         section("Schema review", "b", "May I drop the old index?"),
       ].join("\n\n"),
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question message that is dispatched again stays a question", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    const asked = yield* ask("a", "Which parser should I use?");
+    yield* send({ from: "a", text: "Which parser should I use?", messageId: asked });
+
+    const again = (yield* turns).find(({ message }) => message.id === asked);
+    assert.deepEqual(plain(again?.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Which parser should I use?" },
+    ]);
   }).pipe(Effect.provide(layerTest)),
 );
 
