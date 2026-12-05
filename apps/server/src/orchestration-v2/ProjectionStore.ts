@@ -1361,6 +1361,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly lead_question_open: number;
 };
 
 type ShellRunRow = {
@@ -1643,7 +1644,28 @@ const threadWaitReturn = (output: string | null): ThreadWaitCall["returned"] => 
   return { runId: found.resultRun?.runId ?? found.runId, timedOut: found.timedOut };
 };
 // A worker asks, writes a closing line and stops; later output means it went on without an answer.
-const QUESTION_STOP_WINDOW = "+60 seconds";
+const QUESTION_STOP_WINDOW_SECONDS = 60;
+const QUESTION_STOP_WINDOW = `+${QUESTION_STOP_WINDOW_SECONDS} seconds`;
+
+// Mirrors groupQuestionStillOpen: an answer in the worker's thread or later work closes the ask.
+const leadQuestionStillOpen = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  askedAt: string,
+) => {
+  const askedAtMillis = Date.parse(askedAt);
+  if (Number.isNaN(askedAtMillis)) return false;
+  const stopAfterMillis = askedAtMillis + QUESTION_STOP_WINDOW_SECONDS * 1000;
+  return !messages.some((message) => {
+    const createdAtMillis = DateTime.toEpochMillis(message.createdAt);
+    return message.role === "user"
+      ? message.notification === undefined && createdAtMillis > askedAtMillis
+      : message.role === "assistant" && createdAtMillis > stopAfterMillis;
+  });
+};
+
+// Only a worker whose question to its lead is still open carries this.
+const leadQuestionShellFields = (open: boolean) =>
+  open ? { leadQuestionOpen: true as const } : {};
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
@@ -2185,6 +2207,10 @@ export function threadShellFromProjection(
     groupLaunchedByThreadId: projection.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(projection.thread),
     ...noteShellFields(projection.thread),
+    ...leadQuestionShellFields(
+      projection.thread.leadQuestionAskedAt !== undefined &&
+        leadQuestionStillOpen(projection.messages, projection.thread.leadQuestionAskedAt),
+    ),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
@@ -2297,6 +2323,7 @@ type ShellThreadState = {
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
+  readonly leadQuestionOpen: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
@@ -2502,6 +2529,7 @@ function shellFromState(input: {
     groupLaunchedByThreadId: input.state.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(input.state.thread),
     ...noteShellFields(input.state.thread),
+    ...leadQuestionShellFields(input.state.leadQuestionOpen),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
@@ -2649,6 +2677,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(orchestration_v2_projection_threads.payload_json, '$.pendingNotesUpdatedAt')
         )
       END
+    `;
+
+    // The lead's message folds this in, so a worker's own thread event must not drop it.
+    const keepLeadQuestion = (payload: Statement.Fragment) => sql`
+      CASE
+        WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.leadQuestionAskedAt') IS NULL
+        THEN ${payload}
+        ELSE json_set(
+          ${payload},
+          '$.leadQuestionAskedAt',
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.leadQuestionAskedAt')
+        )
+      END
+    `;
+
+    // Forward only: a merge rewrites the lead's message with every earlier asker's entry again.
+    const updateLeadQuestionAskedAt = (threadId: ThreadId, askedAt: string) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.leadQuestionAskedAt', ${askedAt})
+      WHERE thread_id = ${threadId}
+        AND coalesce(json_extract(payload_json, '$.leadQuestionAskedAt'), '') < ${askedAt}
     `;
 
     const updatePendingNotes = (threadId: ThreadId, updatedAt: string) => sql`
@@ -2936,7 +2985,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = ${keepPendingNotes(keepBoardSummary)}
+                payload_json = ${keepLeadQuestion(keepPendingNotes(keepBoardSummary))}
             `;
               // A lead's board and a receiver's notes go with it.
               if (event.type === "thread.deleted") {
@@ -3504,6 +3553,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 payload_json = excluded.payload_json,
                 search_text = excluded.search_text
             `;
+              if (event.payload.role === "user") {
+                for (const question of event.payload.groupQuestions ?? []) {
+                  yield* updateLeadQuestionAskedAt(
+                    question.threadId,
+                    question.askedAt ?? createdAt,
+                  );
+                }
+              }
               break;
             }
             case "plan.updated": {
@@ -8768,6 +8825,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
       )`;
     };
+    const groupQuestionStillOpen = (
+      workerThreadId: Statement.Fragment,
+      askedAt: Statement.Fragment,
+    ) => sql`(
+      NOT EXISTS (
+        SELECT 1
+        FROM orchestration_v2_projection_messages AS answer
+        WHERE answer.thread_id = ${workerThreadId}
+          AND answer.role = 'user'
+          AND answer.created_at > ${askedAt}
+          AND (
+            answer.payload_json NOT LIKE '%"notification"%'
+            OR json_extract(answer.payload_json, '$.notification') IS NULL
+          )
+      )
+      -- A worker that kept working after its message did not stop for an answer.
+      AND NOT EXISTS (
+        SELECT 1
+        FROM orchestration_v2_projection_messages AS later
+        WHERE later.thread_id = ${workerThreadId}
+          AND later.role = 'assistant'
+          AND later.created_at >
+            strftime('%Y-%m-%dT%H:%M:%fZ', ${askedAt}, ${QUESTION_STOP_WINDOW})
+      )
+    )`;
+
     // Mirrors isSilentRunForShell.
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
@@ -9002,7 +9085,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              -- Only a thread that ever asked its lead reads its messages here.
+              CASE
+                WHEN json_extract(t.payload_json, '$.leadQuestionAskedAt') IS NULL THEN 0
+                ELSE ${groupQuestionStillOpen(
+                  sql.literal("t.thread_id"),
+                  sql.literal("json_extract(t.payload_json, '$.leadQuestionAskedAt')"),
+                )}
+              END AS lead_question_open
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -9707,6 +9798,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+          leadQuestionOpen: row.lead_question_open === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
@@ -10339,26 +10431,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
           ) AS latest
           WHERE latest.position = 1
-            AND NOT EXISTS (
-              SELECT 1
-              FROM orchestration_v2_projection_messages AS answer
-              WHERE answer.thread_id = latest.thread_id
-                AND answer.role = 'user'
-                AND answer.created_at > latest.asked_at
-                AND (
-                  answer.payload_json NOT LIKE '%"notification"%'
-                  OR json_extract(answer.payload_json, '$.notification') IS NULL
-                )
-            )
-            -- A worker that kept working after its message did not stop for an answer.
-            AND NOT EXISTS (
-              SELECT 1
-              FROM orchestration_v2_projection_messages AS later
-              WHERE later.thread_id = latest.thread_id
-                AND later.role = 'assistant'
-                AND later.created_at >
-                  strftime('%Y-%m-%dT%H:%M:%fZ', latest.asked_at, ${QUESTION_STOP_WINDOW})
-            )
+            AND ${groupQuestionStillOpen(sql.literal("latest.thread_id"), sql.literal("latest.asked_at"))}
         `;
       const pick = (rows: ReadonlyArray<QuestionRow>, askedOf: GroupMemberQuestion["askedOf"]) => {
         const decided = new Set<string>();

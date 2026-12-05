@@ -596,6 +596,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   boardTopicCount: Schema.optional(NonNegativeInt),
   pendingNoteCount: Schema.optional(NonNegativeInt),
   pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** When this group worker last asked its lead; written by the projection, never cleared. */
+  leadQuestionAskedAt: Schema.optional(IsoDateTime),
   boardUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardViewedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -2687,6 +2689,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   boardTopicCount: Schema.optional(NonNegativeInt),
   pendingNoteCount: Schema.optional(NonNegativeInt),
   pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** A group worker asked its lead and has no answer yet. Absent from older servers. */
+  leadQuestionOpen: Schema.optional(Schema.Literal(true)),
   boardUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardViewedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
