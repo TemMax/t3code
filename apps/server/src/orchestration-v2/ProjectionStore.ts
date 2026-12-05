@@ -2209,6 +2209,7 @@ export function threadShellFromProjection(
     ...noteShellFields(projection.thread),
     ...leadQuestionShellFields(
       projection.thread.leadQuestionAskedAt !== undefined &&
+        projection.thread.leadQuestionAskedAt > (projection.thread.leadQuestionDiscardedAt ?? "") &&
         leadQuestionStillOpen(projection.messages, projection.thread.leadQuestionAskedAt),
     ),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
@@ -2680,14 +2681,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     `;
 
     // The lead's message folds this in, so a worker's own thread event must not drop it.
+    // A discard time only moves forward, so an event read before a discard keeps it too.
     const keepLeadQuestion = (payload: Statement.Fragment) => sql`
       CASE
         WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.leadQuestionAskedAt') IS NULL
         THEN ${payload}
-        ELSE json_set(
+        WHEN coalesce(
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.leadQuestionDiscardedAt'),
+          ''
+        ) <= coalesce(json_extract(excluded.payload_json, '$.leadQuestionDiscardedAt'), '')
+        THEN json_set(
           ${payload},
           '$.leadQuestionAskedAt',
           json_extract(orchestration_v2_projection_threads.payload_json, '$.leadQuestionAskedAt')
+        )
+        ELSE json_set(
+          ${payload},
+          '$.leadQuestionAskedAt',
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.leadQuestionAskedAt'),
+          '$.leadQuestionDiscardedAt',
+          json_extract(orchestration_v2_projection_threads.payload_json, '$.leadQuestionDiscardedAt')
         )
       END
     `;
@@ -9089,6 +9102,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               -- Only a thread that ever asked its lead reads its messages here.
               CASE
                 WHEN json_extract(t.payload_json, '$.leadQuestionAskedAt') IS NULL THEN 0
+                -- The lead's queued turn that carried the latest ask was cancelled unread.
+                WHEN json_extract(t.payload_json, '$.leadQuestionAskedAt')
+                  <= coalesce(json_extract(t.payload_json, '$.leadQuestionDiscardedAt'), '')
+                THEN 0
                 ELSE ${groupQuestionStillOpen(
                   sql.literal("t.thread_id"),
                   sql.literal("json_extract(t.payload_json, '$.leadQuestionAskedAt')"),
@@ -10420,7 +10437,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   coalesce(json_extract(question.value, '$.askedAt'), message.created_at) DESC,
                   message.created_at DESC,
                   message.message_id DESC
-              ) AS position
+              ) AS position,
+              -- The lead's turn carrying it was cancelled before it started.
+              EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_runs AS run
+                WHERE run.run_id = message.run_id
+                  AND run.status = 'cancelled'
+                  AND json_extract(run.payload_json, '$.startedAt') IS NULL
+              ) AS discarded
             FROM orchestration_v2_projection_messages AS message
             CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
             WHERE message.thread_id = ${leadThreadId}
@@ -10431,6 +10456,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
           ) AS latest
           WHERE latest.position = 1
+            AND NOT latest.discarded
             AND ${groupQuestionStillOpen(sql.literal("latest.thread_id"), sql.literal("latest.asked_at"))}
         `;
       const pick = (rows: ReadonlyArray<QuestionRow>, askedOf: GroupMemberQuestion["askedOf"]) => {

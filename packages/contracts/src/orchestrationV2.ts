@@ -598,6 +598,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** When this group worker last asked its lead; written by the projection, never cleared. */
   leadQuestionAskedAt: Schema.optional(IsoDateTime),
+  /** When the lead's queued turn carrying this worker's question was cancelled unread. */
+  leadQuestionDiscardedAt: Schema.optional(IsoDateTime),
   boardUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   boardViewedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),

@@ -123,10 +123,24 @@ const harness = Effect.gen(function* () {
       }
       return values[0] === true;
     });
+  // What cancelling the lead's queued question turn writes on the asker's thread.
+  const discard = (threadId: ThreadId, minutes: number, askedMinutes: number) =>
+    Effect.gen(function* () {
+      yield* store.apply({
+        id: eventId(),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: at(minutes),
+        payload: {
+          ...(yield* store.getThread(threadId)),
+          leadQuestionDiscardedAt: DateTime.formatIso(at(askedMinutes)),
+        },
+      });
+    });
   yield* createThread(lead, null);
   yield* createThread(worker, lead);
   yield* createThread(other, lead);
-  return { store, eventId, threadPayload, message, ask, leadQuestionOpen };
+  return { store, eventId, threadPayload, message, ask, discard, leadQuestionOpen };
 });
 
 it.effect("a worker that asked its lead has an open lead question on its shell", () =>
@@ -247,5 +261,65 @@ it.effect("a thread upsert keeps the stored ask time", () =>
     assert.equal(thread.title, "Renamed worker");
     assert.equal(thread.leadQuestionAskedAt, DateTime.formatIso(at(3)));
     assert.isTrue(yield* leadQuestionOpen(worker));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a discarded question is not open on the shell", () =>
+  Effect.gen(function* () {
+    const { ask, discard, leadQuestionOpen } = yield* harness;
+    yield* ask(worker, 1, "Which branch should I target?");
+    yield* ask(other, 1, "May I drop the old index?");
+    assert.isTrue(yield* leadQuestionOpen(worker));
+
+    yield* discard(worker, 2, 1);
+    assert.isFalse(yield* leadQuestionOpen(worker));
+    assert.isTrue(yield* leadQuestionOpen(other));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("asking again after a discard is open again", () =>
+  Effect.gen(function* () {
+    const { ask, discard, leadQuestionOpen } = yield* harness;
+    yield* ask(worker, 1, "Which branch should I target?");
+    yield* discard(worker, 2, 1);
+    assert.isFalse(yield* leadQuestionOpen(worker));
+
+    yield* ask(worker, 3, "Which branch should I target now?");
+    assert.isTrue(yield* leadQuestionOpen(worker));
+    // A late discard of the older ask does not close the newer one.
+    yield* discard(worker, 3.5, 1);
+    assert.isTrue(yield* leadQuestionOpen(worker));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a thread upsert keeps the discard time", () =>
+  Effect.gen(function* () {
+    const { store, eventId, threadPayload, ask, discard, leadQuestionOpen } = yield* harness;
+    yield* ask(worker, 1, "Which branch should I target?");
+    yield* discard(worker, 2, 1);
+    const discardedAt = DateTime.formatIso(at(1));
+    assert.equal((yield* store.getThread(worker)).leadQuestionDiscardedAt, discardedAt);
+
+    // An upsert built from the stored thread carries it along.
+    yield* store.apply({
+      id: eventId(),
+      type: "thread.metadata-updated",
+      threadId: worker,
+      occurredAt: at(3),
+      payload: { ...(yield* store.getThread(worker)), title: "Renamed worker", updatedAt: at(3) },
+    });
+    // One built from a read taken before the discard keeps it too.
+    yield* store.apply({
+      id: eventId(),
+      type: "thread.metadata-updated",
+      threadId: worker,
+      occurredAt: at(4),
+      payload: { ...threadPayload(worker, lead), title: "Renamed again", updatedAt: at(4) },
+    });
+    const thread = yield* store.getThread(worker);
+    assert.equal(thread.title, "Renamed again");
+    assert.equal(thread.leadQuestionAskedAt, discardedAt);
+    assert.equal(thread.leadQuestionDiscardedAt, discardedAt);
+    assert.isFalse(yield* leadQuestionOpen(worker));
   }).pipe(Effect.provide(layerTest)),
 );
