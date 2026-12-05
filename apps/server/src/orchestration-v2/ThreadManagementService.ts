@@ -938,7 +938,10 @@ const make = Effect.gen(function* () {
   const joinedGroupQuestionMessageId = Effect.fn(
     "ThreadManagementService.joinedGroupQuestionMessageId",
   )(function* (input: ThreadManagementSendInput, senderThreadId: ThreadId) {
-    const { runs } = yield* getProjectThreadRecords(input, ["runs"], { runStatuses: ["queued"] });
+    // The queued turn may have started between the dispatch and this read.
+    const { runs } = yield* getProjectThreadRecords(input, ["runs"], {
+      runStatuses: ["queued", "preparing", "starting", "running"],
+    });
     if (runs.length === 0) return undefined;
     const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
       messageRunIds: runs.map((run) => run.id),
@@ -1078,8 +1081,7 @@ const make = Effect.gen(function* () {
     if (
       message === undefined ||
       run === undefined ||
-      (turnItem === null && run.status !== "queued") ||
-      (joinedMessageId !== undefined && run.status !== "queued")
+      (turnItem === null && run.status !== "queued")
     ) {
       return yield* new ThreadManagementDurableRunProjectionError({
         threadId: input.threadId,
