@@ -60,10 +60,14 @@ import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
+  groupQuestionAskerCount,
   IDLE_COMPACTING_LABELS,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -351,6 +355,8 @@ const linkedThreadEnvironmentIds = (markdown: string, environmentId: Environment
   hasThreadLinks(markdown)
     ? threadLinkRefs(markdown, environmentId).map((ref) => ref.environmentId)
     : [];
+
+const NO_THREAD_STRUCTURE = Atom.make<EnvironmentThreadStructure | null>(null);
 
 const WIDE_MARKDOWN_BLOCK_OPTIONS = {
   // iOS blockquotes and selectable text measure separately; definite bubble width matches UIKit's drawing width.
@@ -1625,6 +1631,9 @@ function AgentMessageFoldHeader(props: {
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
   readonly senderTitle?: string;
+  /** The thread holding the message, read for the workers whose questions it merges. */
+  readonly messageThread: ScopedThreadRef | null;
+  readonly messageId: MessageId;
   readonly summary: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -1633,8 +1642,22 @@ function AgentMessageFoldHeader(props: {
   const senderShell = useQuietThreadShell(
     props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
   );
+  const askerCount = useAtomValue(
+    props.messageThread === null
+      ? NO_THREAD_STRUCTURE
+      : environmentThreadDetails.quietThreadAtom(props.messageThread),
+    (thread) =>
+      groupQuestionAskerCount(
+        thread?.projection.messages.find((message) => message.id === props.messageId),
+      ),
+  );
   const gt = useGT();
-  const label = senderShell?.title.trim() || props.senderTitle?.trim() || gt("Agent");
+  const label =
+    askerCount > 1
+      ? gt("Workers", {
+          $context: "sender of one message merging several group workers' questions",
+        })
+      : senderShell?.title.trim() || props.senderTitle?.trim() || gt("Agent");
   return (
     <Pressable
       accessibilityRole="button"
@@ -2490,6 +2513,12 @@ function renderFeedEntry(
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
+                  messageThread={
+                    message.senderThreadId && !message.linkedSender
+                      ? scopeThreadRef(props.environmentId, props.threadId)
+                      : null
+                  }
+                  messageId={message.id}
                   summary={
                     replaceComposerContextReferences(presentation.text, (ref) => ref.label)
                       .split(/\r?\n/)

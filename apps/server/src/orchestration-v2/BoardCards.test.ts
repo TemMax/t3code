@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { boardCardBrief, boardCardOf, boardCardQuestion, boardCardStage } from "./BoardCards.ts";
+import { groupSummaryMember } from "./GroupTurnSummary.ts";
 import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
 
 const shellWith = (
@@ -51,28 +52,32 @@ const link = (
   stack: null,
 });
 
-const pendingRequest = (kind: "user_input" | "dynamic_tool_call") => ({
+const pendingRequest = (kind: "user_input" | "permission" | "dynamic_tool_call") => ({
   id: RuntimeRequestId.make("request-1"),
   kind,
   createdAt: DateTime.makeUnsafe("2026-12-01T10:00:00.000Z"),
 });
 
 it.each([
-  ["needs_input", false, false, false, "needs_you"],
-  ["failed", false, false, false, "needs_you"],
-  ["stopped", false, false, false, "needs_you"],
-  ["working", false, false, false, "in_progress"],
-  ["idle", false, false, false, "in_progress"],
-  ["done", false, false, true, "in_progress"],
-  ["done", false, false, false, "done"],
-  ["needs_input", true, false, false, "done"],
-  ["failed", false, true, false, "done"],
-  ["working", true, false, false, "done"],
-  ["done", true, false, true, "done"],
+  ["needs_input", false, false, false, false, "needs_you"],
+  ["needs_input", false, false, false, true, "in_progress"],
+  ["failed", false, false, false, false, "needs_you"],
+  ["stopped", false, false, false, false, "needs_you"],
+  ["working", false, false, false, false, "in_progress"],
+  ["idle", false, false, false, false, "in_progress"],
+  ["done", false, false, true, false, "in_progress"],
+  ["done", false, false, false, false, "done"],
+  ["needs_input", true, false, false, false, "done"],
+  ["needs_input", true, false, false, true, "done"],
+  ["failed", false, true, false, false, "done"],
+  ["working", true, false, false, false, "done"],
+  ["done", true, false, true, false, "done"],
 ] as const)(
-  "%s, settled %s, archived %s, open pull request %s lands in %s",
-  (state, settled, archived, hasOpenPullRequest, stage) => {
-    expect(boardCardStage({ state, settled, archived, hasOpenPullRequest })).toBe(stage);
+  "%s, settled %s, archived %s, open pull request %s, waiting on its lead only %s lands in %s",
+  (state, settled, archived, hasOpenPullRequest, waitsOnLeadOnly, stage) => {
+    expect(boardCardStage({ state, settled, archived, hasOpenPullRequest, waitsOnLeadOnly })).toBe(
+      stage,
+    );
   },
 );
 
@@ -123,9 +128,33 @@ it("a question makes the card need input and carries its text", () => {
     question: { askedOf: "lead", text: "Which base branch?" },
   });
   expect(card.state).toBe("needs_input");
-  expect(card.stage).toBe("needs_you");
   expect(card.question).toEqual({ askedOf: "lead", text: "Which base branch?" });
   expect(card.pendingRequestKind).toBeNull();
+});
+
+it("a question to the lead is in progress; one to the user or a request waits for the user", () => {
+  const cardOf = (shell: Parameters<typeof shellWith>[0], askedOf: "lead" | "user" = "lead") =>
+    boardCardOf({
+      shell: shellWith(shell),
+      firstUserMessageText: null,
+      question: { askedOf, text: "Which base branch?" },
+    });
+  const toLead = cardOf({ status: "completed" });
+  expect([toLead.state, toLead.stage]).toEqual(["needs_input", "in_progress"]);
+  const toUser = cardOf(
+    { status: "waiting", pendingRuntimeRequest: pendingRequest("user_input") },
+    "user",
+  );
+  expect([toUser.state, toUser.stage]).toEqual(["needs_input", "needs_you"]);
+  const toLeadWithRequest = cardOf({
+    status: "waiting",
+    pendingRuntimeRequest: pendingRequest("permission"),
+  });
+  expect([
+    toLeadWithRequest.state,
+    toLeadWithRequest.stage,
+    toLeadWithRequest.pendingRequestKind,
+  ]).toEqual(["needs_input", "needs_you", "permission"]);
 });
 
 it("a question to the lead does not hide a working, failed or settled worker", () => {
@@ -258,4 +287,16 @@ it("a finished turn with awaited background work is still in progress", () => {
     firstUserMessageText: null,
   });
   expect([unheld.state, unheld.stage]).toEqual(["done", "done"]);
+});
+
+it("the lead's context and the card agree on a worker held by background work", () => {
+  const shell = shellWith({
+    status: "completed",
+    pendingBackgroundTasks: [{ taskId: "task-1", kind: "command", awaited: true }],
+  });
+  const question = { askedOf: "lead", text: "Which base branch?" } as const;
+  const card = boardCardOf({ shell, firstUserMessageText: null, question });
+  const member = groupSummaryMember(shell, Date.parse("2026-12-01T10:00:00.000Z"), question);
+  expect([card.state, card.stage]).toEqual(["working", "in_progress"]);
+  expect(member.state).toBe("working");
 });

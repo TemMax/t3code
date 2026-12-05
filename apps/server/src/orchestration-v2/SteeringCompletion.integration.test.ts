@@ -41,6 +41,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -4779,5 +4780,68 @@ it.effect("a question during a running plain turn is not steered into it", () =>
         { threadId: workerB, text: "May I drop the old index?" },
       ]);
     }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a queued question promoted to a steer keeps its question entries", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, ask, startFirstTurn } =
+      yield* lateQuestionHarness("promoted-question-steer");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const runningRunId = started[0]!.runId;
+      const queued = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+      assert.equal(queued.delivery, "queued");
+      const queuedQuestions = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
+        (message) => message.id === queued.message.id,
+      )?.groupQuestions;
+      assert.deepEqual(asked(queuedQuestions), [
+        { threadId: workerB, text: "May I drop the old index?" },
+      ]);
+
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote-question"),
+        threadId,
+        queuedRunId: queued.run.id,
+        targetRunId: runningRunId,
+      });
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const message = projection.messages.find((candidate) => candidate.id === queued.message.id);
+      assert.deepEqual(
+        steered.map((text) => text.split("\n").at(-1)),
+        ["May I drop the old index?"],
+      );
+      assert.lengthOf(started, 1);
+      assert.deepEqual(
+        projection.runs.map((run) => [run.id, run.status]),
+        [
+          [runningRunId, "running"],
+          [queued.run.id, "cancelled"],
+        ],
+      );
+      assert.equal(message?.runId, runningRunId);
+      assert.deepEqual(message?.groupQuestions, queuedQuestions);
+      const open = yield* (yield* ProjectionStore.ProjectionStoreV2).listGroupQuestions(threadId, [
+        workerB,
+      ]);
+      assert.deepEqual(
+        [...open].map(([asker, question]) => [asker, question.askedOf, question.text]),
+        [[workerB, "lead", "May I drop the old index?"]],
+      );
+    }).pipe(
+      // The harness's memoized in-memory database backs this store too.
+      Effect.provide(
+        Layer.merge(
+          layer,
+          ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ),
+      ),
+    );
   }),
 );

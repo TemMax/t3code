@@ -19,7 +19,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  groupQuestionAskerCount,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -495,6 +498,13 @@ function QueuedMessage(props: {
     props.message?.linkedSender?.environmentId ?? null,
   );
   const senderTitle = senderShell?.title.trim() || props.message?.linkedSender?.title.trim();
+  // Several workers' questions merge into one message, which then names them as a group.
+  const groupTitle =
+    groupQuestionAskerCount(props.message) > 1
+      ? gt("Workers", {
+          $context: "sender of one message merging several group workers' questions",
+        })
+      : undefined;
   const fold =
     attribution === "automation"
       ? {
@@ -507,9 +517,10 @@ function QueuedMessage(props: {
         ? {
             icon: MessagesSquareIcon,
             label:
+              groupTitle ||
               senderTitle ||
               gt("Agent", { $context: "fallback name of the agent that sent a message" }),
-            fitLabel: !senderTitle,
+            fitLabel: !groupTitle && !senderTitle,
             summary: props.previewText.split(/\r?\n/).find((line) => line.trim()) ?? "",
           }
         : null;

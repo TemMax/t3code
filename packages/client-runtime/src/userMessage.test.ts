@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ComposerContextId, GuestMessageId, ScheduledTaskId } from "@t3tools/contracts";
+import { ComposerContextId, GuestMessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 
 import {
+  groupQuestionAskerCount,
   resolveUserMessageFileCards,
   resolveUserMessageGrouping,
   resolveUserMessagePresentation,
@@ -232,5 +233,20 @@ describe("resolveUserMessagePresentation", () => {
         scheduledTaskId: "task:daily-audit",
       });
     }
+  });
+});
+
+describe("groupQuestionAskerCount", () => {
+  const question = (threadId: string) => ({ threadId: ThreadId.make(threadId), text: "?" });
+
+  it("counts the distinct workers that asked in a message", () => {
+    expect(groupQuestionAskerCount({ groupQuestions: [question("worker-a")] })).toBe(1);
+    expect(
+      groupQuestionAskerCount({
+        groupQuestions: [question("worker-a"), question("worker-b"), question("worker-a")],
+      }),
+    ).toBe(2);
+    expect(groupQuestionAskerCount({})).toBe(0);
+    expect(groupQuestionAskerCount(undefined)).toBe(0);
   });
 });

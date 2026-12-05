@@ -4,6 +4,7 @@ import {
   createThreadNotificationGate,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
+  resolveThreadNotificationStatus,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -215,6 +216,36 @@ describe("createThreadNotificationGate", () => {
       vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
       expect(notify).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("resolveThreadNotificationStatus", () => {
+  const stoppedAsker = {
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    runtime: null,
+    hasOpenLeadQuestion: true,
+    latestRun: { status: "completed" as const },
+  };
+
+  it("lets a stopped worker with an open lead question notify as done, not as needing input", () => {
+    expect(resolveThreadNotificationStatus(stoppedAsker)).toEqual({
+      status: "ready",
+      needsAttention: false,
+      completed: true,
+    });
+
+    const { notify, observe } = harness();
+    observe(working);
+    const { needsAttention, completed } = resolveThreadNotificationStatus(stoppedAsker);
+    observe({
+      attention: needsAttention ? "run-1:input" : null,
+      requestId: null,
+      settled: completed,
+      completedAt: completed ? 1 : null,
+      backgroundWake: false,
+    });
+    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
   });
 });
 

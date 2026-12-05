@@ -939,23 +939,6 @@ const make = Effect.gen(function* () {
     return target.id === leadId || target.groupParentThreadId === leadId;
   });
 
-  const joinedGroupQuestionMessageId = Effect.fn(
-    "ThreadManagementService.joinedGroupQuestionMessageId",
-  )(function* (input: ThreadManagementSendInput, senderThreadId: ThreadId) {
-    // The queued turn may have started between the dispatch and this read.
-    const { runs } = yield* getProjectThreadRecords(input, ["runs"], {
-      runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-    });
-    if (runs.length === 0) return undefined;
-    const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
-      messageRunIds: runs.map((run) => run.id),
-    });
-    return messages.findLast(
-      (message) =>
-        message.groupQuestions?.some((entry) => entry.threadId === senderThreadId) === true,
-    )?.id;
-  });
-
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
@@ -1057,10 +1040,17 @@ const make = Effect.gen(function* () {
       { messageIds: [input.messageId], turnItemTypes: ["user_message"] },
     );
     const sent = sentProjection.messages.find((candidate) => candidate.id === input.messageId);
-    // A question that joined a queued question turn has no message of its own.
+    // A question that joined a queued question turn has no message of its own. The join is read
+    // from this command's own events, so a replay finds it after that turn ended.
     const joinedMessageId =
       sent === undefined && input.groupQuestion === true && input.senderThreadId !== undefined
-        ? yield* joinedGroupQuestionMessageId(input, input.senderThreadId)
+        ? dispatched.storedEvents
+            .flatMap(({ event }) => (event.type === "message.updated" ? [event.payload] : []))
+            .findLast(
+              (message) =>
+                message.groupQuestions?.some((entry) => entry.threadId === input.senderThreadId) ===
+                true,
+            )?.id
         : undefined;
     const messageId = joinedMessageId ?? input.messageId;
     const projection =

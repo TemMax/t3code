@@ -12,9 +12,16 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  groupQuestionAskerCount,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
+import { environmentThreadDetails } from "../../state/threads";
 import { useEnvironment } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -95,6 +102,8 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const NO_THREAD_STRUCTURE = Atom.make<EnvironmentThreadStructure | null>(null);
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -499,7 +508,22 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
-  const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  // Several workers' questions merge into one message, which then names them as a group.
+  const askerCount = useAtomValue(
+    folded && row.message.senderThreadId !== undefined && ctx.threadRef !== null
+      ? environmentThreadDetails.quietThreadAtom(ctx.threadRef)
+      : NO_THREAD_STRUCTURE,
+    (thread) =>
+      groupQuestionAskerCount(
+        thread?.projection.messages.find((message) => message.id === row.message.id),
+      ),
+  );
+  const senderTitle =
+    askerCount > 1
+      ? gt("Workers", {
+          $context: "sender of one message merging several group workers' questions",
+        })
+      : senderShell?.title.trim() || row.message.linkedSender?.title.trim();
   const senderLabel =
     senderTitle || gt("Agent", { $context: "sender of a message from another agent" });
   // Only an environment this client is connected to can open the sender's thread there.

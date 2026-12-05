@@ -1308,8 +1308,36 @@ export const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause })),
   );
 
+  // The lead's cancelled, unstarted run and its question messages commit together, and the
+  // askers are closed afterwards. This pass closes whatever a crash in between left open.
+  const closeQuestionsLeftOpen = Effect.gen(function* () {
+    const leadThreadIds = yield* projections.getDiscardedQuestionLeadIds();
+    for (const leadThreadId of leadThreadIds) {
+      yield* Effect.gen(function* () {
+        const { runs } = yield* projections.getThreadRecords(leadThreadId, ["runs"], {
+          runStatuses: ["cancelled"],
+        });
+        const runIds = runs.flatMap((run) => (run.startedAt === null ? [run.id] : []));
+        if (runIds.length > 0) yield* closeDiscardedQuestions(leadThreadId, runIds);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to close a discarded group question", {
+            threadId: leadThreadId,
+            cause,
+          }),
+        ),
+      );
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to inspect discarded group questions during recovery", { cause }),
+    ),
+  );
+
   const recover = Effect.gen(function* () {
-    return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
+    const summary = yield* reconcile("startup");
+    yield* closeQuestionsLeftOpen;
+    return summary satisfies ProviderRuntimeRecoverySummary;
   });
 
   return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
