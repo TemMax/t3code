@@ -4200,6 +4200,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     phase: OrchestrationV2ThreadActivityPhase,
     label: TrimmedNonEmptyString,
   }),
+  /** The lead's queued turn that carried this worker's question was cancelled unread. */
+  Schema.Struct({
+    type: Schema.Literal("thread.lead-question.discard"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    leadThreadId: ThreadId,
+    askedAt: IsoDateTime,
+  }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),

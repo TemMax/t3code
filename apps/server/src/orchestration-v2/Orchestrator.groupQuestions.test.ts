@@ -360,19 +360,10 @@ it.effect("cancelling a queued question turn marks every asker's thread", () =>
 
     const result = yield* cancel(queued.run);
     const workers = new Set([threadId("a"), threadId("b")]);
-    const onWorkers = result.storedEvents
-      .map(({ event }) => event)
-      .filter((event) => workers.has(event.threadId));
+    // Each asker is told in a command of its own, outside the lead's locks.
     assert.deepEqual(
-      onWorkers.map((event) => [
-        event.type,
-        event.threadId,
-        event.type === "thread.metadata-updated" ? event.payload.leadQuestionDiscardedAt : null,
-      ]),
-      [
-        ["thread.metadata-updated", threadId("a"), askedAt.get(threadId("a"))],
-        ["thread.metadata-updated", threadId("b"), askedAt.get(threadId("b"))],
-      ],
+      [...new Set(result.storedEvents.map(({ event }) => event.threadId))],
+      [threadId("lead")],
     );
     assert.deepEqual(
       (yield* turns).map(({ run }) => run.status),
@@ -386,9 +377,27 @@ it.effect("cancelling a queued question turn marks every asker's thread", () =>
         projection.thread.title,
         worker === threadId("a") ? "Parser \n  work" : "Schema review",
       );
+      assert.equal(projection.thread.leadQuestionDiscardedAt, askedAt.get(worker));
       assert.isUndefined((yield* store.getThreadShell(worker))?.leadQuestionOpen);
     }
     assert.equal((yield* store.listGroupQuestions(threadId("lead"), [...workers])).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("archiving a lead with a queued question turn closes the asker's question", () =>
+  Effect.gen(function* () {
+    const { send, ask } = yield* harness;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
+
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("group-questions-archive-lead"),
+      threadId: threadId("lead"),
+    });
+    assert.isUndefined((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
   }).pipe(Effect.provide(layerTest)),
 );
 
