@@ -1558,7 +1558,7 @@ const groupQuestionEntryText = (text: string) => {
 
 /**
  * Whether a question message still reads as joins composed it from its entries. A user's edit of
- * the queued message, or an entry cut to the board's length, leaves text a join cannot rebuild.
+ * the queued message, or an entry cut at its bound, leaves text a join cannot rebuild.
  */
 function groupQuestionTextIsComposed(
   message: Pick<OrchestrationV2ConversationMessage, "text" | "groupQuestions">,

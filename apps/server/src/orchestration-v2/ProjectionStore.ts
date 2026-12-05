@@ -5809,19 +5809,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
-    // Starts from cancelled runs, which are few, so startup does not read every lead's messages.
+    // Reads the messages of cancelled runs only, not every lead's messages.
     const getDiscardedQuestionLeadIds = Effect.fn("ProjectionStore.getDiscardedQuestionLeadIds")(
       function* () {
         const rows = yield* sql<{ readonly thread_id: string }>`
           SELECT DISTINCT message.thread_id
           FROM orchestration_v2_projection_runs AS run
           CROSS JOIN orchestration_v2_projection_messages AS message ON message.run_id = run.run_id
-          CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
+          CROSS JOIN json_each(
+            CASE WHEN json_valid(message.payload_json) THEN message.payload_json ELSE '{}' END,
+            '$.groupQuestions'
+          ) AS question
           CROSS JOIN orchestration_v2_projection_threads AS asker
             ON asker.thread_id = json_extract(question.value, '$.threadId')
           CROSS JOIN orchestration_v2_projection_threads AS lead ON lead.thread_id = message.thread_id
           WHERE run.status = 'cancelled'
-            AND json_extract(run.payload_json, '$.startedAt') IS NULL
+            AND CASE WHEN json_valid(run.payload_json)
+              THEN json_extract(run.payload_json, '$.startedAt') IS NULL ELSE 0 END
             AND message.role = 'user'
             AND message.payload_json LIKE '%"groupQuestions"%'
             AND asker.deleted_at IS NULL

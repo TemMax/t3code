@@ -1698,7 +1698,7 @@ const GroupQuestionAskedAt = Schema.String.check(
 
 export const OrchestrationV2GroupQuestion = Schema.Struct({
   threadId: ThreadId,
-  /** Cut to what the board shows (older messages hold it whole); the message text is whole. */
+  /** Cut past a fixed length (the message text is whole); readers cut it further for display. */
   text: Schema.String,
   /** ISO time this worker asked; a merged message is rewritten when another worker joins it. */
   askedAt: Schema.optional(GroupQuestionAskedAt),
