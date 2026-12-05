@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
 import { forkParked } from "../serverActivation.ts";
 import { groupWorkerReply } from "./GroupWorkerReply.ts";
@@ -42,9 +43,17 @@ const isHeldQueuedRun = (run: {
   readonly status: string;
   readonly queueHeld?: boolean | undefined;
 }) => run.status === "queued" && run.queueHeld === true;
+// The lead's run is still going when its wait returns, so a queued report can be dropped before
+// the run's end starts it; the run's end races the orchestrator for the queue.
+const isReturnedWait = (event: OrchestrationV2DomainEvent) =>
+  event.type === "turn-item.updated" &&
+  event.payload.type === "dynamic_tool" &&
+  event.payload.status === "completed" &&
+  resolveT3McpToolId(event.payload.toolName) === "t3_thread_wait";
 const triggersReport = (event: OrchestrationV2DomainEvent) =>
-  event.type === "run.updated" &&
-  (QUIET_RUN_STATUSES.has(event.payload.status) || isHeldQueuedRun(event.payload));
+  (event.type === "run.updated" &&
+    (QUIET_RUN_STATUSES.has(event.payload.status) || isHeldQueuedRun(event.payload))) ||
+  isReturnedWait(event);
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -106,9 +115,10 @@ const make = Effect.gen(function* () {
   });
 
   const reportGroup = Effect.fnUntraced(function* (leadId: ThreadId) {
-    const lead = yield* projections.getThreadRecords(leadId, ["messages"], {
+    const lead = yield* projections.getThreadRecords(leadId, ["messages", "runs"], {
       messageRoles: ["user"],
       groupWorkerNotificationsOnly: true,
+      runStatuses: ["queued"],
     });
     if (lead.thread.archivedAt !== null || lead.thread.deletedAt !== null) return;
     const reported = new Set<string>();
@@ -138,38 +148,76 @@ const make = Effect.gen(function* () {
         ? []
         : [{ thread: worker.thread, ...worker.report }],
     );
+    const queuedReports = lead.runs.flatMap((run) => {
+      const source = lead.messages.find((message) => message.id === run.userMessageId)?.notification
+        ?.source;
+      if (run.status !== "queued" || source?.kind !== "group_worker") return [];
+      const reports = (source.reportKeys ?? []).flatMap((key) =>
+        workers.flatMap((worker) =>
+          worker.report?.key === key ? [{ thread: worker.thread, ...worker.report }] : [],
+        ),
+      );
+      // A report for a run the worker has since moved past is not checked, so it is kept.
+      return reports.length > 0 && reports.length === source.workerThreadIds.length
+        ? [{ run, reports }]
+        : [];
+    });
     let pending = unreported;
     // The lead already has a run its own wait returned, or one whose worker asked it and so
     // started a lead turn; a report would repeat it.
-    if (unreported.length > 0) {
+    if (unreported.length > 0 || queuedReports.length > 0) {
       const stoppedAt = (run: (typeof unreported)[number]["run"]) =>
         run.completedAt ?? run.startedAt ?? run.requestedAt;
       const waits = yield* projections.listThreadWaitCalls(
         leadId,
-        unreported.map((report) => stoppedAt(report.run)).reduce((a, b) => DateTime.min(a, b)),
+        [...unreported, ...queuedReports.flatMap((queued) => queued.reports)]
+          .map((report) => stoppedAt(report.run))
+          .reduce((a, b) => DateTime.min(a, b)),
+      );
+      const follows = (wait: (typeof waits)[number], report: (typeof unreported)[number]) =>
+        wait.targetThreadId === report.thread.id &&
+        (wait.targetRunId === null ? report.newest : wait.targetRunId === report.run.id);
+      const returned = (wait: (typeof waits)[number], report: (typeof unreported)[number]) =>
+        wait.completed &&
+        DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run)) &&
+        (wait.returned === null
+          ? follows(wait, report)
+          : wait.targetThreadId === report.thread.id &&
+            !wait.returned.timedOut &&
+            wait.returned.runId === report.run.id);
+      // A wait returns only an ended run; one still waiting on a request times out without it.
+      const received = (report: (typeof unreported)[number]) =>
+        report.run.status !== "waiting" && waits.some((wait) => returned(wait, report));
+      yield* Effect.forEach(
+        queuedReports.filter((queued) => queued.reports.every(received)),
+        ({ run }) =>
+          engine
+            .dispatch({
+              type: "queued-run.cancel",
+              commandId: CommandId.make(`server:group-report-received:${run.id}`),
+              threadId: leadId,
+              runId: run.id,
+            })
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("dropping a group report its lead already received failed", {
+                  threadId: leadId,
+                  runId: run.id,
+                  cause,
+                }),
+              ),
+            ),
+        { discard: true },
       );
       const questions = yield* projections.listGroupQuestions(
         leadId,
         unreported.map((report) => report.thread.id),
       );
       pending = unreported.filter((report) => {
-        // A wait returns only an ended run; one still waiting on a request times out without it.
         const waited =
           report.run.status !== "waiting" &&
-          waits.some((wait) => {
-            if (wait.targetThreadId !== report.thread.id) return false;
-            const follows =
-              wait.targetRunId === null ? report.newest : wait.targetRunId === report.run.id;
-            // A wait in flight is read again when the lead's run ends, with what it returned.
-            if (wait.active) return follows;
-            return (
-              wait.completed &&
-              DateTime.isGreaterThanOrEqualTo(wait.updatedAt, stoppedAt(report.run)) &&
-              (wait.returned === null
-                ? follows
-                : !wait.returned.timedOut && wait.returned.runId === report.run.id)
-            );
-          });
+          // A wait in flight is read again when the lead's run ends, with what it returned.
+          waits.some((wait) => (wait.active ? follows(wait, report) : returned(wait, report)));
         const question = questions.get(report.thread.id);
         const asked =
           !report.failed &&
@@ -255,7 +303,7 @@ const make = Effect.gen(function* () {
       const { thread } = yield* projections.getThreadRecords(event.threadId, []);
       // A lead's own run ending settles what its waits returned, so its group is read again.
       const leadId =
-        thread.groupParentThreadId ??
+        (event.type === "run.updated" ? thread.groupParentThreadId : null) ??
         ((yield* projections.listGroupMemberThreadIds(thread.id)).length > 0 ? thread.id : null);
       if (leadId == null) return;
       yield* leadLocks.withLock(
