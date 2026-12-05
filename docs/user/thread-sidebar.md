@@ -61,7 +61,7 @@ a member only affects that member.
 A worker's message to its lead does not start a turn. It waits as one **Agents · N messages**
 row above the composer, and the lead reads it at its next turn. A worker that cannot continue
 without its lead's answer sends a question, which starts a turn or joins the lead's turn that is
-already handling questions. A worker that asked its lead a question and stopped shows **Input**
+already handling questions. A worker that asked its lead a question and stopped shows **Waiting**
 until it gets a reply or goes back to work. Messages between workers wait until the receiver's
 turn ends.
 

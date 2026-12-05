@@ -1004,7 +1004,7 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
   }
   if (thread.hasOpenLeadQuestion) {
-    return "input";
+    return "waiting";
   }
   return "ready";
 }
