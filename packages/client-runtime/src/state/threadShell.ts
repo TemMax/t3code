@@ -598,6 +598,7 @@ export function createEnvironmentThreadShellAtoms(input: {
             thread.title === next[index]?.title &&
             thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
             thread.hasPendingUserInput === next[index]?.hasPendingUserInput &&
+            thread.hasOpenLeadQuestion === next[index]?.hasOpenLeadQuestion &&
             thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest,
         )
       ) {

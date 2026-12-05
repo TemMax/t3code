@@ -206,6 +206,33 @@ describe("resolveThreadListV2Status", () => {
     expect(resolveThreadListV2Status({ ...guest, hasPendingApprovals: true })).toBe("approval");
   });
 
+  const askingWorker = (status: "completed" | "running" | "failed") =>
+    presentThreadShell(
+      environmentId,
+      makeRawThreadShell({
+        status,
+        latestRunId: RunId.make("run-worker"),
+        ...(status === "running" ? { activeRunId: RunId.make("run-worker") } : {}),
+        groupParentThreadId: ThreadId.make("thread-lead"),
+        leadQuestionOpen: true,
+      }),
+    );
+
+  it("a stopped worker with an open lead question needs input", () => {
+    const thread = askingWorker("completed");
+    expect(thread.hasOpenLeadQuestion).toBe(true);
+    expect(resolveThreadListV2Status(thread)).toBe("input");
+    expect(resolveThreadListV2Status({ ...thread, hasOpenLeadQuestion: false })).toBe("ready");
+  });
+
+  it("a running worker with an open lead question is working", () => {
+    expect(resolveThreadListV2Status(askingWorker("running"))).toBe("working");
+  });
+
+  it("a failed worker with an open lead question is failed", () => {
+    expect(resolveThreadListV2Status(askingWorker("failed"))).toBe("failed");
+  });
+
   it.each([
     { roster: "dev server", task: { kind: "command" }, status: "ready" },
     { roster: "dev server watchdog", task: { kind: "monitor" }, status: "ready" },
