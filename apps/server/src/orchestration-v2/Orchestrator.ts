@@ -695,6 +695,12 @@ export function threadHasUnfinishedWork(records: {
 const threadCanJoinGroup = (thread: OrchestrationV2AppThread): boolean =>
   thread.deletedAt === null && thread.archivedAt === null && isListedThreadLineage(thread.lineage);
 
+// A question belongs to the lead it was asked; leaving that lead closes it for good.
+const withLeadQuestionClosed = (thread: OrchestrationV2AppThread) =>
+  thread.leadQuestionAskedAt === undefined
+    ? {}
+    : { leadQuestionDiscardedAt: thread.leadQuestionAskedAt };
+
 const threadInGroup = (
   thread: OrchestrationV2AppThread,
   group: {
@@ -707,6 +713,7 @@ const threadInGroup = (
   groupParentThreadId: group.parentThreadId,
   groupOrderKey: group.orderKey,
   groupLaunchedByThreadId: group.launchedByThreadId,
+  ...(thread.groupParentThreadId === group.parentThreadId ? {} : withLeadQuestionClosed(thread)),
 });
 
 const threadOutsideGroup = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread => ({
@@ -715,10 +722,7 @@ const threadOutsideGroup = (thread: OrchestrationV2AppThread): OrchestrationV2Ap
   groupOrderKey: null,
   groupLaunchedByThreadId: null,
   ...(thread.groupReportNow === true ? { groupReportNow: false } : {}),
-  // Its question stays closed if it joins the same lead again.
-  ...(thread.leadQuestionAskedAt === undefined
-    ? {}
-    : { leadQuestionDiscardedAt: thread.leadQuestionAskedAt }),
+  ...withLeadQuestionClosed(thread),
 });
 
 /** Runs these events cancelled before they started: their question turns never reached the lead. */

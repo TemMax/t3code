@@ -307,7 +307,7 @@ const make = Effect.gen(function* () {
       if (event.type !== "run.updated" && thread.groupParentThreadId != null) return;
       // A lead's own run ending settles what its waits returned, so its group is read again.
       const leadId =
-        (event.type === "run.updated" ? thread.groupParentThreadId : null) ??
+        thread.groupParentThreadId ??
         ((yield* projections.listGroupMemberThreadIds(thread.id)).length > 0 ? thread.id : null);
       if (leadId == null) return;
       yield* leadLocks.withLock(
