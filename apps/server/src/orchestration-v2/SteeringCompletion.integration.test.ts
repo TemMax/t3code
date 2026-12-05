@@ -527,6 +527,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
+  steeringInterruptsTools = false,
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -542,6 +543,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
       supportsActiveSteering: canSteer,
       supportsSteeringByInterruptRestart: canRestart,
       activeSteeringAcceptsAttachments: steeringAcceptsAttachments,
+      activeSteeringInterruptsTools: steeringInterruptsTools,
       ...(nativeGoals === undefined ? {} : { supportsNativeGoals: nativeGoals }),
     },
   };
@@ -4551,5 +4553,231 @@ it.effect("an agent's auto send steers past its own explicitly queued message", 
         ),
       ),
     );
+  }),
+);
+
+const workerA = ThreadId.make("thread:worker-a");
+const workerB = ThreadId.make("thread:worker-b");
+const asked = (questions: ReadonlyArray<{ threadId: ThreadId; text: string }> | undefined) =>
+  questions?.map(({ threadId, text }) => ({ threadId, text }));
+
+const lateQuestionHarness = Effect.fn("lateQuestionHarness")(function* (
+  name: string,
+  onSteer?: (
+    turn: ProviderAdapter.ProviderAdapterV2SteerInput,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>,
+  steeringInterruptsTools = false,
+) {
+  const harness = yield* nextTurnSelectionHarness(
+    name,
+    false,
+    true,
+    Effect.void,
+    true,
+    undefined,
+    onSteer,
+    [],
+    steeringInterruptsTools,
+  );
+  const layer = ThreadManagementService.layer.pipe(
+    Layer.provideMerge(harness.layer),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+  );
+  const ask = (threadId: ThreadId, sender: ThreadId, text: string) =>
+    Effect.gen(function* () {
+      const manager = yield* ThreadManagementService.ThreadManagementService;
+      return yield* manager.sendToThread({
+        projectId: ProjectId.make(`project:${name}`),
+        threadId,
+        commandId: CommandId.make(`ask:${sender}`),
+        messageId: MessageId.make(`message:ask:${sender}`),
+        text,
+        attachments: [],
+        mode: "queue",
+        groupQuestion: true,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sender,
+      });
+    });
+  const startQuestionTurn = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const threadId = ThreadId.make(`thread:${name}`);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create"),
+      threadId,
+      projectId: ProjectId.make(`project:${name}`),
+      title: "Lead",
+      modelSelection: runSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: harness.cwd,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const running = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+    const first = yield* ask(threadId, workerA, "Which parser should I use?");
+    yield* worker.drain();
+    yield* Fiber.join(running);
+    yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+    return { threadId, first };
+  });
+  return { ...harness, layer, ask, startQuestionTurn };
+});
+
+it.effect("a question during a running question turn is steered into it", () =>
+  Effect.gen(function* () {
+    const { started, steered, steeredSelections, layer, ask, startQuestionTurn } =
+      yield* lateQuestionHarness("late-question-steer");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { threadId, first } = yield* startQuestionTurn;
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const firstQuestions = before.messages.find(
+        (message) => message.id === first.message.id,
+      )?.groupQuestions;
+      assert.deepEqual(asked(firstQuestions), [
+        { threadId: workerA, text: "Which parser should I use?" },
+      ]);
+
+      // The user's pick during the turn is theirs; a worker's question neither applies nor reverts it.
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("select-composer"),
+        threadId,
+        modelSelection: composerSelection,
+      });
+      const late = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const stored = projection.messages.find((message) => message.id === late.message.id);
+      assert.deepEqual(steeredSelections, [undefined]);
+      assert.deepEqual(projection.thread.modelSelection, composerSelection);
+      assert.deepEqual(
+        {
+          runs: projection.runs.map((run) => [run.id, run.status]),
+          reply: [late.message.id, late.run.id, late.delivery],
+          storedRunId: stored?.runId,
+          storedQuestions: asked(stored?.groupQuestions),
+          firstQuestions: projection.messages.find((message) => message.id === first.message.id)
+            ?.groupQuestions,
+          adapterReceived: steered.map((text) => text.split("\n").at(-1)),
+        },
+        {
+          runs: [[first.run.id, "running"]],
+          reply: [MessageId.make(`message:ask:${workerB}`), first.run.id, "steered"],
+          storedRunId: first.run.id,
+          storedQuestions: [{ threadId: workerB, text: "May I drop the old index?" }],
+          firstQuestions,
+          adapterReceived: ["May I drop the old index?"],
+        },
+      );
+      assert.lengthOf(started, 1);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a declined question steer becomes a queued question turn", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, ask, startQuestionTurn } = yield* lateQuestionHarness(
+      "late-question-declined",
+      (turn) =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+            driver,
+            providerThreadId: turn.providerThread.id,
+            providerTurnId: turn.providerTurnId,
+          }),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { threadId, first } = yield* startQuestionTurn;
+      const late = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const queued = projection.runs.filter((run) => run.status === "queued");
+      const message = projection.messages.find(
+        (candidate) => candidate.id === queued[0]?.userMessageId,
+      );
+      assert.equal(late.delivery, "steered");
+      assert.lengthOf(steered, 1);
+      assert.lengthOf(started, 1);
+      assert.equal(projection.runs.find((run) => run.id === first.run.id)?.status, "running");
+      assert.lengthOf(queued, 1);
+      assert.equal(message?.id, late.message.id);
+      assert.equal(message?.runId, queued[0]?.id);
+      assert.deepEqual(asked(message?.groupQuestions), [
+        { threadId: workerB, text: "May I drop the old index?" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a question is not steered into a turn whose tools the steer would interrupt", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, ask, startQuestionTurn } = yield* lateQuestionHarness(
+      "late-question-interrupting",
+      undefined,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { threadId, first } = yield* startQuestionTurn;
+      const late = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const message = projection.messages.find((candidate) => candidate.id === late.message.id);
+      assert.deepEqual(steered, []);
+      assert.lengthOf(started, 1);
+      assert.equal(late.delivery, "queued");
+      assert.notEqual(late.run.id, first.run.id);
+      assert.deepEqual(asked(message?.groupQuestions), [
+        { threadId: workerB, text: "May I drop the old index?" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a question during a running plain turn is not steered into it", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, ask, startFirstTurn } = yield* lateQuestionHarness(
+      "late-question-plain-turn",
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const late = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const message = projection.messages.find((candidate) => candidate.id === late.message.id);
+      assert.deepEqual(steered, []);
+      assert.lengthOf(started, 1);
+      assert.equal(late.delivery, "queued");
+      assert.equal(late.run.status, "queued");
+      assert.notEqual(late.run.id, started[0]?.runId);
+      assert.deepEqual(asked(message?.groupQuestions), [
+        { threadId: workerB, text: "May I drop the old index?" },
+      ]);
+    }).pipe(Effect.provide(layer));
   }),
 );

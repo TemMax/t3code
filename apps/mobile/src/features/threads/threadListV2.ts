@@ -295,6 +295,7 @@ export function resolveThreadListV2Status(
     EnvironmentThreadShell,
     | "hasPendingApprovals"
     | "hasPendingUserInput"
+    | "hasOpenLeadQuestion"
     | "pendingSubagentRequest"
     | "pendingGuestMessageCount"
     | "runtime"
@@ -325,6 +326,9 @@ export function resolveThreadListV2Status(
   }
   if (thread.runtime?.status === "failed") {
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
+  }
+  if (thread.hasOpenLeadQuestion) {
+    return "input";
   }
   return "ready";
 }

@@ -267,6 +267,29 @@ describe("resolveSidebarThreadStatus", () => {
     ).toBe("input");
   });
 
+  it("a stopped worker with an open lead question needs input", () => {
+    const stopped = { ...idle, runtime: { ...runtime, status: "completed" as const } };
+    expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: true })).toBe("input");
+    expect(resolveSidebarThreadStatus({ ...idle, hasOpenLeadQuestion: true })).toBe("input");
+    expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: false })).toBe("ready");
+  });
+
+  it("a running worker with an open lead question is working", () => {
+    expect(resolveSidebarThreadStatus({ ...idle, runtime, hasOpenLeadQuestion: true })).toBe(
+      "working",
+    );
+  });
+
+  it("a failed worker with an open lead question is failed", () => {
+    expect(
+      resolveSidebarThreadStatus({
+        ...idle,
+        runtime: { ...runtime, status: "failed" as const, lastError: "boom" },
+        hasOpenLeadQuestion: true,
+      }),
+    ).toBe("failed");
+  });
+
   it("keeps usage-limit stops Limited and visible until the thread recovers", () => {
     const limited = {
       ...runtime,
