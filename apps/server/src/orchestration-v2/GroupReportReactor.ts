@@ -186,8 +186,10 @@ const make = Effect.gen(function* () {
             !wait.returned.timedOut &&
             wait.returned.runId === report.run.id);
       // A wait returns only an ended run; one still waiting on a request times out without it.
+      // Dropping a queued report needs a wait that names the run it returned.
       const received = (report: (typeof unreported)[number]) =>
-        report.run.status !== "waiting" && waits.some((wait) => returned(wait, report));
+        report.run.status !== "waiting" &&
+        waits.some((wait) => wait.returned !== null && returned(wait, report));
       yield* Effect.forEach(
         queuedReports.filter((queued) => queued.reports.every(received)),
         ({ run }) =>
@@ -301,6 +303,8 @@ const make = Effect.gen(function* () {
     function* (event) {
       if (!triggersReport(event)) return;
       const { thread } = yield* projections.getThreadRecords(event.threadId, []);
+      // A worker leads no group, so its own waits settle nothing.
+      if (event.type !== "run.updated" && thread.groupParentThreadId != null) return;
       // A lead's own run ending settles what its waits returned, so its group is read again.
       const leadId =
         (event.type === "run.updated" ? thread.groupParentThreadId : null) ??

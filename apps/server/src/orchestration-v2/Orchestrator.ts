@@ -715,6 +715,10 @@ const threadOutsideGroup = (thread: OrchestrationV2AppThread): OrchestrationV2Ap
   groupOrderKey: null,
   groupLaunchedByThreadId: null,
   ...(thread.groupReportNow === true ? { groupReportNow: false } : {}),
+  // Its question stays closed if it joins the same lead again.
+  ...(thread.leadQuestionAskedAt === undefined
+    ? {}
+    : { leadQuestionDiscardedAt: thread.leadQuestionAskedAt }),
 });
 
 /** Runs these events cancelled before they started: their question turns never reached the lead. */
