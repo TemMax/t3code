@@ -5725,7 +5725,26 @@ describe("OrchestratorMcpService thread lookup", () => {
       groupOrderKey: "a1",
       groupLaunchedByThreadId: fullLead.id,
     };
-    const shells = [lead, worker, sibling, outsider, other, full, fullLead, fullLeadWorker];
+    // Stored before subagent children stopped inheriting their parent's group fields.
+    const workerChild: OrchestrationV2ThreadShell = {
+      ...member("thread:note-worker-child", "a1"),
+      lineage: {
+        rootThreadId: worker.id,
+        parentThreadId: worker.id,
+        relationshipToParent: "subagent",
+      },
+    };
+    const shells = [
+      lead,
+      worker,
+      sibling,
+      outsider,
+      other,
+      full,
+      fullLead,
+      fullLeadWorker,
+      workerChild,
+    ];
     // JSON.stringify of the expected text matches only the whole quoted message in the failure.
     const assertRefusal = (outcome: Exit.Exit<unknown, unknown>, message: string) => {
       assert.isTrue(Exit.isFailure(outcome));
@@ -5818,6 +5837,26 @@ describe("OrchestratorMcpService thread lookup", () => {
         assert.isTrue(Exit.isSuccess(outcome), JSON.stringify(outcome));
         assert.lengthOf(notes, 0);
         assert.equal(sends[0]?.mode, "queue");
+      }),
+    );
+
+    it.effect("a worker's subagent child cannot ask the lead", () =>
+      Effect.gen(function* () {
+        const asked = yield* send(as(workerChild), {
+          threadId: lead.id,
+          message: "which branch?",
+          mode: "ask",
+        });
+        assertRefusal(
+          asked.outcome,
+          'mode "ask" is a group worker\'s question to its own lead. Use mode "queue".',
+        );
+        assert.lengthOf(asked.sends, 0);
+
+        const plain = yield* send(as(workerChild), { threadId: lead.id, message: "found it" });
+        assert.isTrue(Exit.isSuccess(plain.outcome), JSON.stringify(plain.outcome));
+        assert.lengthOf(plain.notes, 0);
+        assert.equal(plain.sends[0]?.mode, "auto");
       }),
     );
 

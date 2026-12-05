@@ -102,6 +102,10 @@ export function makeSubagentChildThread(input: {
     snoozedAt: null,
     pinnedAt: null,
     pinOrderKey: null,
+    // A worker's subagent is not a member of the worker's group.
+    groupParentThreadId: null,
+    groupOrderKey: null,
+    groupLaunchedByThreadId: null,
     autoSettleDisabledAt: null,
     // A guest link belongs to the thread it was made for.
     guestShare: null,

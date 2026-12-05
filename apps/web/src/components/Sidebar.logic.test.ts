@@ -20,6 +20,7 @@ import {
   resolveSidebarRowAccessibility,
   resolveSidebarRowStatus,
   resolveSidebarThreadStatus,
+  sidebarThreadWaitsOnLead,
   resolveThreadStatusPill,
   resolveWindowTitleThreadStatus,
   resolveWorkingStartedAt,
@@ -267,11 +268,21 @@ describe("resolveSidebarThreadStatus", () => {
     ).toBe("input");
   });
 
-  it("a stopped worker with an open lead question needs input", () => {
+  it("a stopped worker with an open lead question is waiting", () => {
     const stopped = { ...idle, runtime: { ...runtime, status: "completed" as const } };
-    expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: true })).toBe("input");
-    expect(resolveSidebarThreadStatus({ ...idle, hasOpenLeadQuestion: true })).toBe("input");
+    expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: true })).toBe("waiting");
+    expect(resolveSidebarThreadStatus({ ...idle, hasOpenLeadQuestion: true })).toBe("waiting");
     expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: false })).toBe("ready");
+    expect(sidebarThreadWaitsOnLead({ ...stopped, hasOpenLeadQuestion: true })).toBe(true);
+    expect(sidebarThreadWaitsOnLead({ ...stopped, hasOpenLeadQuestion: false })).toBe(false);
+    // A running worker is not stopped on its question.
+    expect(sidebarThreadWaitsOnLead({ ...idle, runtime, hasOpenLeadQuestion: true })).toBe(false);
+    // Waiting on a child thread, or held by background work, is not waiting on the lead.
+    const asking = { ...idle, hasOpenLeadQuestion: true };
+    expect(sidebarThreadWaitsOnLead({ ...asking, runtime, blockedOnThreadWait: true })).toBe(false);
+    expect(
+      sidebarThreadWaitsOnLead({ ...asking, runtime: { ...runtime, status: "idle" as const } }),
+    ).toBe(false);
   });
 
   it("a running worker with an open lead question is working", () => {
@@ -1794,6 +1805,30 @@ describe("resolveSidebarFolderDot", () => {
       ]),
     ).toBe("working");
     expect(resolveSidebarFolderDot([{ ...working, blockedOnThreadWait: true }])).toBe("working");
+  });
+
+  it("an open lead question keeps the window title and the folder dot quiet", () => {
+    const asker = {
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      interactionMode: "default" as const,
+      latestRun: makeLatestRun(),
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+      runtime: {
+        status: "completed" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-03-09T10:00:00.000Z",
+      },
+      hasOpenLeadQuestion: true,
+    };
+
+    expect(resolveWindowTitleThreadStatus(asker)).toBeNull();
+    expect(resolveSidebarFolderDot([asker])).toBeNull();
+    expect(resolveSidebarFolderDot([{ ...asker, hasOpenLeadQuestion: false }])).toBe("unread");
   });
 });
 

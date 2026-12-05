@@ -1700,3 +1700,134 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("a question turn cancelled by restart recovery closes the asker's question", () => {
+  const leadId = ThreadId.make("thread_recovery_question_lead");
+  const workerId = ThreadId.make("thread_recovery_question_worker");
+  const closedId = ThreadId.make("thread_recovery_question_closed");
+  const runId = RunId.make("run_recovery_question_turn");
+  const messageId = MessageId.make("message_recovery_question_turn");
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const askedAt = "2026-12-01T09:01:00.000Z";
+  const createdAt = DateTime.makeUnsafe(askedAt);
+  const question = {
+    id: messageId,
+    threadId: leadId,
+    runId,
+    nodeId: null,
+    role: "user",
+    text: "Questions from the group.",
+    attachments: [],
+    streaming: false,
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: workerId,
+    groupQuestions: [
+      { threadId: workerId, text: "Which branch?", askedAt },
+      { threadId: closedId, text: "May I merge?", askedAt },
+    ],
+    createdAt,
+    updatedAt: createdAt,
+  };
+  const asker = (id: ThreadId, discarded: boolean) =>
+    ({
+      id,
+      providerInstanceId,
+      deletedAt: null,
+      groupParentThreadId: leadId,
+      leadQuestionAskedAt: askedAt,
+      ...(discarded ? { leadQuestionDiscardedAt: askedAt } : {}),
+    }) as never;
+  const projection = {
+    thread: { id: leadId },
+    runtimeRequests: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runs: [
+      {
+        id: runId,
+        threadId: leadId,
+        status: "starting",
+        startedAt: null,
+        activeAttemptId: null,
+        providerInstanceId,
+        userMessageId: messageId,
+      },
+    ],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    messages: [],
+    turnItems: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const commits: Array<Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]> = [];
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false })),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([leadId]),
+          getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          getMessagesById: () => Effect.succeed(new Map([[messageId, question]]) as never),
+          getThreadRecords: (threadId, fields, filter) =>
+            Effect.succeed(
+              (threadId === leadId &&
+              (fields as ReadonlyArray<string>).includes("messages") &&
+              filter?.messageRunIds?.includes(runId) === true
+                ? { messages: [question] }
+                : { messages: [], turnItems: [], providerTurns: [] }) as never,
+            ),
+          findThread: (threadId) =>
+            Effect.succeed(
+              threadId === workerId
+                ? asker(workerId, false)
+                : threadId === closedId
+                  ? asker(closedId, true)
+                  : null,
+            ),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: (input) => {
+            commits.push(input);
+            return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+          },
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          listByCommandId: () => Effect.succeed([]),
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+        }),
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+    assert.deepEqual(
+      commits.map((commit) => commit.threadId),
+      [leadId, workerId],
+    );
+    assert.isTrue(
+      commits[0]?.events.some(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === runId &&
+          event.payload.status === "cancelled" &&
+          event.payload.startedAt === null,
+      ),
+    );
+    const closed = commits[1];
+    assert.equal(closed?.commandType, "thread.lead-question.discard");
+    assert.equal(closed?.commandId, `lead-question-discard:${workerId}:${askedAt}`);
+    const event = closed?.events[0];
+    assert.equal(event?.type, "thread.metadata-updated");
+    if (event?.type === "thread.metadata-updated") {
+      assert.equal(event.threadId, workerId);
+      assert.equal(event.payload.leadQuestionDiscardedAt, askedAt);
+    }
+  }).pipe(Effect.provide(layer));
+});

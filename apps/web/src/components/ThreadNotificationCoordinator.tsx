@@ -266,7 +266,7 @@ export function startThreadNotifications(
         continue;
       }
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
-      // A worker's question to its lead is the lead's to raise; its own request notifies.
+      // A worker waiting on its lead has still finished its turn, so it notifies as done.
       let status = resolveSidebarThreadStatus({ ...thread, hasOpenLeadQuestion: false });
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =

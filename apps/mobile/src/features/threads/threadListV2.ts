@@ -328,9 +328,21 @@ export function resolveThreadListV2Status(
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
   }
   if (thread.hasOpenLeadQuestion) {
-    return "input";
+    return "waiting";
   }
   return "ready";
+}
+
+/** A stopped worker whose question its lead has not answered: the row names who is awaited. */
+export function threadWaitsOnLead(
+  thread: Parameters<typeof resolveThreadListV2Status>[0],
+): boolean {
+  return (
+    thread.hasOpenLeadQuestion === true &&
+    thread.runtime?.status !== "running" &&
+    thread.runtime?.status !== "idle" &&
+    resolveThreadListV2Status(thread) === "waiting"
+  );
 }
 
 const LIVE_RUNTIME_STATUSES = ["preparing", "queued", "starting", "running", "waiting"];

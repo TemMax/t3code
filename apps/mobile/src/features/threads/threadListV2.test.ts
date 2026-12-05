@@ -43,6 +43,7 @@ import {
   resolveThreadListV2SnoozePresets,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
+  threadWaitsOnLead,
   resolveThreadListV2WokeAt,
   threadListV2ListItemsAreEqual,
   threadListV2RowAccessibilityLabel,
@@ -218,11 +219,18 @@ describe("resolveThreadListV2Status", () => {
       }),
     );
 
-  it("a stopped worker with an open lead question needs input", () => {
+  it("a stopped worker with an open lead question is waiting", () => {
     const thread = askingWorker("completed");
     expect(thread.hasOpenLeadQuestion).toBe(true);
-    expect(resolveThreadListV2Status(thread)).toBe("input");
+    expect(resolveThreadListV2Status(thread)).toBe("waiting");
     expect(resolveThreadListV2Status({ ...thread, hasOpenLeadQuestion: false })).toBe("ready");
+    expect(threadWaitsOnLead(thread)).toBe(true);
+    expect(threadWaitsOnLead({ ...thread, hasOpenLeadQuestion: false })).toBe(false);
+    expect(threadWaitsOnLead(askingWorker("running"))).toBe(false);
+    // Waiting on a child thread is not waiting on the lead.
+    expect(threadWaitsOnLead({ ...askingWorker("running"), blockedOnThreadWait: true })).toBe(
+      false,
+    );
   });
 
   it("a running worker with an open lead question is working", () => {

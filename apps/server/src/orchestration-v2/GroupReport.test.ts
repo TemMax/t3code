@@ -271,39 +271,37 @@ const harness = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
-      yield* sink.write({
-        events: [
-          {
-            id: EventId.make(`event:group-report:wait:${name}:${status}`),
-            type: "turn-item.updated",
-            threadId: leadRun.threadId,
-            runId: leadRun.id,
-            nodeId: leadRun.rootNodeId!,
-            driver,
-            occurredAt: now,
-            payload: {
-              id: TurnItemId.make(`item:group-report:wait:${name}`),
-              type: "dynamic_tool",
-              threadId: leadRun.threadId,
-              runId: leadRun.id,
-              nodeId: leadRun.rootNodeId!,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 1,
-              status,
-              title: null,
-              startedAt: now,
-              completedAt: status === "completed" ? now : null,
-              updatedAt: now,
-              toolName: "mcp__t3-code__t3_thread_wait",
-              input,
-              ...(output === undefined ? {} : { output }),
-            },
-          },
-        ],
-      });
+      const event = {
+        id: EventId.make(`event:group-report:wait:${name}:${status}`),
+        type: "turn-item.updated",
+        threadId: leadRun.threadId,
+        runId: leadRun.id,
+        nodeId: leadRun.rootNodeId!,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`item:group-report:wait:${name}`),
+          type: "dynamic_tool",
+          threadId: leadRun.threadId,
+          runId: leadRun.id,
+          nodeId: leadRun.rootNodeId!,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status,
+          title: null,
+          startedAt: now,
+          completedAt: status === "completed" ? now : null,
+          updatedAt: now,
+          toolName: "mcp__t3-code__t3_thread_wait",
+          input,
+          ...(output === undefined ? {} : { output }),
+        },
+      } satisfies OrchestrationV2DomainEvent;
+      yield* sink.write({ events: [event] });
+      return event;
     });
   /** A worker's blocking `t3_thread_send` to its lead, which starts or queues a lead turn. */
   const askLead = (worker: ThreadId, lead: ThreadId, text: string) =>
@@ -1026,4 +1024,136 @@ it.effect("still sends the others' report when one worker was already received",
     });
     assert.equal(report?.text, `w2 [finished] (threadId ${thread("w2")}):\nSecond half done.`);
   }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect("a queued report is not repeated after the lead's later wait returned it", () =>
+  Effect.gen(function* () {
+    const { sink, reactor, thread, create, startTurn, endTurn, reports, waitCall } = yield* harness;
+    yield* create("lead");
+    yield* create("a", thread("lead"));
+    yield* create("b", thread("lead"));
+    const leadRun = yield* startTurn(thread("lead"), "Coordinate");
+    const a = yield* startTurn(thread("a"), "First half");
+    const b = yield* startTurn(thread("b"), "Second half");
+    yield* reactor.handle(
+      yield* waitCall(leadRun, "a", "running", { threadId: thread("a"), runId: a.id }),
+    );
+    // b's report is held while a works, then queues behind the lead's turn once a stops.
+    yield* reactor.handle(yield* endTurn(b, "completed", "Second half done."));
+    assert.lengthOf(yield* reports(thread("lead")), 0);
+    yield* reactor.handle(yield* endTurn(a, "completed", "First half done."));
+    const [queued, ...others] = yield* reports(thread("lead"));
+    assert.lengthOf(others, 0);
+    assert.deepEqual(queued?.notification?.source, {
+      kind: "group_worker",
+      workerThreadIds: [thread("b")],
+      reportKeys: [`${thread("b")}:${b.id}:finished`],
+    });
+    const afterSequence = yield* sink.latestSequence();
+
+    // The lead's wait on a returns, then the same turn waits on b and gets b's reply.
+    yield* TestClock.adjust("1 second");
+    yield* reactor.handle(
+      yield* waitCall(
+        leadRun,
+        "a",
+        "completed",
+        { threadId: thread("a"), runId: a.id },
+        { structuredContent: { runId: a.id, status: "completed", timedOut: false } },
+      ),
+    );
+    yield* reactor.handle(yield* waitCall(leadRun, "b", "running", { threadId: thread("b") }));
+    yield* reactor.handle(
+      yield* waitCall(
+        leadRun,
+        "b",
+        "completed",
+        { threadId: thread("b") },
+        { structuredContent: { runId: b.id, status: "completed", timedOut: false } },
+      ),
+    );
+    yield* TestClock.adjust("1 second");
+    yield* reactor.handle(yield* endTurn(leadRun, "completed", "Both halves are in."));
+
+    // The queued report's run either starts a lead turn that repeats b's reply, or is cancelled.
+    const settled = yield* sink.stream({ afterSequence, eventType: "run.updated" }).pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "run.updated" &&
+          stored.event.payload.userMessageId === queued!.id &&
+          stored.event.payload.status !== "queued",
+      ),
+      Stream.runHead,
+    );
+    assert.equal(
+      settled._tag === "Some" && settled.value.event.type === "run.updated"
+        ? settled.value.event.payload.status
+        : undefined,
+      "cancelled",
+    );
+  }).pipe(Effect.provide(layerReactorTest)),
+);
+
+it.effect(
+  "a queued report stays when the lead's later wait does not say which run it returned",
+  () =>
+    Effect.gen(function* () {
+      const { sink, reactor, thread, create, startTurn, endTurn, reports, waitCall } =
+        yield* harness;
+      yield* create("lead");
+      yield* create("a", thread("lead"));
+      yield* create("b", thread("lead"));
+      const leadRun = yield* startTurn(thread("lead"), "Coordinate");
+      const a = yield* startTurn(thread("a"), "First half");
+      const b = yield* startTurn(thread("b"), "Second half");
+      yield* reactor.handle(
+        yield* waitCall(leadRun, "a", "running", { threadId: thread("a"), runId: a.id }),
+      );
+      // b's report is held while a works, then queues behind the lead's turn once a stops.
+      yield* reactor.handle(yield* endTurn(b, "completed", "Second half done."));
+      assert.lengthOf(yield* reports(thread("lead")), 0);
+      yield* reactor.handle(yield* endTurn(a, "completed", "First half done."));
+      const [queued, ...others] = yield* reports(thread("lead"));
+      assert.lengthOf(others, 0);
+      assert.deepEqual(queued?.notification?.source, {
+        kind: "group_worker",
+        workerThreadIds: [thread("b")],
+        reportKeys: [`${thread("b")}:${b.id}:finished`],
+      });
+      const afterSequence = yield* sink.latestSequence();
+
+      // The lead's wait on a returns, then the same turn waits on b and gets b's reply.
+      yield* TestClock.adjust("1 second");
+      yield* reactor.handle(
+        yield* waitCall(
+          leadRun,
+          "a",
+          "completed",
+          { threadId: thread("a"), runId: a.id },
+          { structuredContent: { runId: a.id, status: "completed", timedOut: false } },
+        ),
+      );
+      yield* reactor.handle(yield* waitCall(leadRun, "b", "running", { threadId: thread("b") }));
+      yield* reactor.handle(
+        yield* waitCall(leadRun, "b", "completed", { threadId: thread("b") }, {}),
+      );
+      yield* TestClock.adjust("1 second");
+      yield* reactor.handle(yield* endTurn(leadRun, "completed", "Both halves are in."));
+
+      const settled = yield* sink.stream({ afterSequence, eventType: "run.updated" }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.userMessageId === queued!.id &&
+            stored.event.payload.status !== "queued",
+        ),
+        Stream.runHead,
+      );
+      assert.equal(
+        settled._tag === "Some" && settled.value.event.type === "run.updated"
+          ? settled.value.event.payload.status
+          : undefined,
+        "starting",
+      );
+    }).pipe(Effect.provide(layerReactorTest)),
 );

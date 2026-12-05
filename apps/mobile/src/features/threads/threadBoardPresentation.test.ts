@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  boardCardWaitsOnLead,
   presentBoardCardPending,
   presentBoardCardPullRequest,
   presentBoardCardQuestion,
@@ -114,6 +115,17 @@ describe("board card words", () => {
     const card = { question: { text: "Which branch?", askedOf: "lead" as const } };
     expect(presentBoardCardQuestion(card)).toBe("Which branch?");
     expect(presentBoardCardPending(null, undefined, true)).toBe("waiting for an answer");
+  });
+
+  it("a worker's question to its lead names the lead, not the user", () => {
+    const question = { text: "Which branch?", askedOf: "lead" as const };
+    const card = { state: "needs_input" as const, pendingRequestKind: null, question };
+    expect(boardCardWaitsOnLead(card)).toBe(true);
+    expect(presentBoardCardState(card.state, undefined, true)).toBe("Waiting on lead");
+    expect(boardCardWaitsOnLead({ ...card, question: { ...question, askedOf: "user" } })).toBe(
+      false,
+    );
+    expect(boardCardWaitsOnLead({ ...card, pendingRequestKind: "user_input" })).toBe(false);
   });
 
   it("a card without a question shows no question line", () => {

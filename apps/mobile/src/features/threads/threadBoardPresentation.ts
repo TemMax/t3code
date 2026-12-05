@@ -44,10 +44,29 @@ export function resolveBoardLeadShell<
   return resolveThreadGroupFor(shells, environmentId, threadId)?.parent ?? null;
 }
 
+/** A worker's question is the lead's to answer, so the card names the lead, not the user. */
+export function boardCardWaitsOnLead(
+  card: Pick<OrchestrationV2BoardCard, "state" | "pendingRequestKind" | "question">,
+): boolean {
+  return (
+    card.state === "needs_input" &&
+    card.question?.askedOf === "lead" &&
+    card.pendingRequestKind === null
+  );
+}
+
 export function presentBoardCardState(
   state: OrchestrationV2BoardCard["state"],
   resolve: MessageResolver = m,
+  waitsOnLead = false,
 ): string {
+  if (waitsOnLead) {
+    return resolve(
+      msg("Waiting on lead", {
+        $context: "board card state: a worker agent waits for its group lead's answer",
+      }),
+    );
+  }
   switch (state) {
     case "working":
       return resolve(msg("Working", { $context: "board card state" }));

@@ -116,6 +116,7 @@ import {
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  sidebarThreadWaitsOnLead,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -922,6 +923,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isActive: props.isActive,
     isSelected,
   });
+  // The longer label takes the duration's room, so the title keeps its width.
+  const waitsOnLead = status === "waiting" && sidebarThreadWaitsOnLead(thread);
   const topStatus =
     status === "preparing" || status === "working"
       ? {
@@ -936,7 +939,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         }
       : status === "waiting"
         ? {
-            label: gt("Waiting", { $context: "thread status" }),
+            label: waitsOnLead
+              ? gt("Waiting on lead", {
+                  $context: "thread status: a worker agent waits for its group lead's answer",
+                })
+              : gt("Waiting", { $context: "thread status" }),
             icon: "waiting" as const,
             className: "text-muted-foreground",
           }
@@ -1937,7 +1944,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                               }
                             />
                           </span>
-                        ) : status === "waiting" ? (
+                        ) : status === "waiting" && !waitsOnLead ? (
                           <span aria-hidden>
                             <WorkingDuration
                               environmentId={thread.environmentId}
