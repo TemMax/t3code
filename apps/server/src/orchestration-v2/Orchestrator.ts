@@ -41,6 +41,7 @@ import {
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2GroupQuestion,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
@@ -1491,6 +1492,49 @@ function mergedGroupWorkerReport(
           detail: text,
         };
   return { run: queued, message: { ...message, text, notification } };
+}
+
+/**
+ * The still-queued question turn a group worker's new question joins, with that worker's entry
+ * replacing an earlier one, or undefined when no queued, unheld question turn can take it.
+ */
+function mergedGroupQuestion(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  question: OrchestrationV2GroupQuestion,
+) {
+  const queued = projection.runs.findLast(
+    (run) =>
+      run.status === "queued" &&
+      run.queueHeld !== true &&
+      projection.messages.some(
+        (message) => message.id === run.userMessageId && message.groupQuestions !== undefined,
+      ),
+  );
+  const message = projection.messages.find((candidate) => candidate.id === queued?.userMessageId);
+  if (queued === undefined || message?.groupQuestions === undefined) return undefined;
+  const groupQuestions = message.groupQuestions.some(
+    (entry) => entry.threadId === question.threadId,
+  )
+    ? message.groupQuestions.map((entry) =>
+        entry.threadId === question.threadId ? question : entry,
+      )
+    : [...message.groupQuestions, question];
+  return {
+    run: queued,
+    message,
+    groupQuestions,
+    // The first line is what a folded chat row shows, so it says how many asked.
+    text: (titles: ReadonlyMap<ThreadId, string>) =>
+      groupQuestions.length === 1
+        ? question.text
+        : [
+            `Questions from ${groupQuestions.length} workers.`,
+            ...groupQuestions.map(
+              (entry) =>
+                `Question from "${titles.get(entry.threadId)?.replace(/\s+/g, " ").trim() || "Untitled worker"}" (threadId ${entry.threadId}):\n${entry.text}`,
+            ),
+          ].join("\n\n"),
+  };
 }
 
 function queuedRunCancellationEvents(
@@ -7375,6 +7419,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
+    readonly groupQuestions?: OrchestrationV2ConversationMessage["groupQuestions"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
@@ -7530,6 +7575,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
+          ...(input.groupQuestions === undefined ? {} : { groupQuestions: input.groupQuestions }),
           id: input.messageId,
           threadId: input.command.threadId,
           runId: messageInput.runId,
@@ -8718,6 +8764,62 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return;
     }
+    const groupQuestion =
+      command.groupQuestion === true && command.senderThreadId !== undefined
+        ? {
+            threadId: command.senderThreadId,
+            text: command.text,
+            askedAt: DateTime.formatIso(yield* DateTime.now),
+          }
+        : undefined;
+    // A steer that is sent again reuses its message id and must stay the question it was.
+    const groupQuestions =
+      groupQuestion === undefined
+        ? projection.messages.find((message) => message.id === command.messageId)?.groupQuestions
+        : [groupQuestion];
+    const mergedQuestion =
+      groupQuestion === undefined || dispatchMode.type !== "queue_after_active"
+        ? undefined
+        : mergedGroupQuestion(projection, groupQuestion);
+    if (mergedQuestion !== undefined) {
+      const { run, groupQuestions } = mergedQuestion;
+      const titles = new Map<ThreadId, string>();
+      for (const entry of groupQuestions) {
+        const shell = yield* projectionStore
+          .getThreadShell(entry.threadId)
+          .pipe(mapDispatchError(command));
+        if (shell !== null) titles.set(entry.threadId, shell.title);
+      }
+      const now = yield* DateTime.now;
+      const message = {
+        ...mergedQuestion.message,
+        groupQuestions,
+        text: mergedQuestion.text(titles),
+        updatedAt: now,
+      };
+      const scope = {
+        threadId: command.threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+      };
+      yield* emit(events, command)({ type: "message.updated", ...scope, payload: message });
+      const turnItem = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === message.id,
+      );
+      if (turnItem !== undefined && turnItem.type === "user_message") {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "turn-item.updated",
+          ...scope,
+          payload: { ...turnItem, text: message.text, updatedAt: now },
+        });
+      }
+      return;
+    }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;
     if (command.delegatedCompletion !== undefined) {
       const requestedCompletion = command.delegatedCompletion;
@@ -9297,6 +9399,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -9724,6 +9827,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -10546,6 +10650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { scheduledTaskId: command.scheduledTaskId }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+      ...(groupQuestions === undefined ? {} : { groupQuestions }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: command.messageId,
       threadId: command.threadId,
@@ -13321,6 +13426,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
+      ...(queuedMessage.groupQuestions === undefined
+        ? {}
+        : { groupQuestions: queuedMessage.groupQuestions }),
       forceRestart: false,
     });
   });

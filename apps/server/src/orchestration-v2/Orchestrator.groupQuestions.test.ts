@@ -1,0 +1,290 @@
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  type OrchestrationV2GroupQuestion,
+  type OrchestrationV2Run,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for group questions"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const layerDatabase = SqlitePersistence.layerMemory;
+const layerTest = Layer.mergeAll(
+  layerDatabase,
+  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "group-questions" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    { databaseLayer: layerDatabase, runEffectWorker: false },
+  ),
+).pipe(
+  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+);
+
+const projectId = ProjectId.make("project:group-questions");
+const threadId = (name: string) => ThreadId.make(`thread:group-questions-${name}`);
+const plain = (questions: ReadonlyArray<OrchestrationV2GroupQuestion> | undefined) =>
+  questions?.map(({ threadId, text }) => ({ threadId, text }));
+const section = (title: string, name: string, text: string) =>
+  `Question from "${title}" (threadId ${threadId(name)}):\n${text}`;
+
+const harness = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  let commandCount = 0;
+  const next = (label: string) => `group-questions-${label}-${++commandCount}`;
+  const create = (name: string, title: string, lead?: string) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(next(`create-${name}`)),
+      threadId: threadId(name),
+      projectId,
+      title,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      ...(lead === undefined ? {} : { groupParentThreadId: threadId(lead) }),
+      createdBy: "user",
+      creationSource: "web",
+    });
+  yield* create("lead", "Lead");
+  yield* create("a", "Parser \n  work", "lead");
+  yield* create("b", "Schema review", "lead");
+
+  const send = (input: {
+    readonly text: string;
+    readonly from?: string;
+    readonly question?: true;
+    readonly start?: true;
+    readonly messageId?: MessageId;
+  }) =>
+    Effect.gen(function* () {
+      const messageId = input.messageId ?? MessageId.make(`message:${next("send")}`);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(next("dispatch")),
+        threadId: threadId("lead"),
+        messageId,
+        text: input.text,
+        attachments: [],
+        ...(input.from === undefined ? {} : { senderThreadId: threadId(input.from) }),
+        ...(input.question === undefined ? {} : { groupQuestion: true as const }),
+        dispatchMode: { type: input.start ? "start_immediately" : "queue_after_active" },
+        ...(input.start ? {} : { explicitQueue: true as const }),
+        createdBy: input.from === undefined ? "user" : "agent",
+        creationSource: input.from === undefined ? "web" : "mcp",
+      });
+      yield* TestClock.adjust("1 second");
+      return messageId;
+    });
+  const ask = (from: string, text: string) => send({ from, text, question: true });
+  const turns = Effect.gen(function* () {
+    const projection = yield* orchestrator.getThreadProjection(threadId("lead"));
+    return projection.runs.map((run) => ({
+      run,
+      message: projection.messages.find((candidate) => candidate.id === run.userMessageId)!,
+    }));
+  });
+  const markRunning = (run: OrchestrationV2Run) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`event:group-questions:${run.id}:running`),
+            type: "run.updated",
+            threadId: run.threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "running", startedAt: now },
+          },
+        ],
+      });
+    });
+  return { send, ask, turns, markRunning };
+});
+
+it.effect("a question to an idle lead starts a turn and carries one group question", () =>
+  Effect.gen(function* () {
+    const { ask, turns } = yield* harness;
+    const messageId = yield* ask("a", "Which parser should I use?");
+
+    const [turn, ...rest] = yield* turns;
+    assert.deepEqual(rest, []);
+    assert.equal(turn?.run.status, "starting");
+    assert.equal(turn?.message.id, messageId);
+    assert.equal(turn?.message.text, "Which parser should I use?");
+    assert.equal(turn?.message.senderThreadId, threadId("a"));
+    assert.deepEqual(plain(turn?.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Which parser should I use?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a second question joins the queued question turn", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    const first = yield* ask("a", "Which parser should I use?");
+    yield* ask("b", "May I drop the old index?");
+
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run }) => run.status),
+      ["starting", "queued"],
+    );
+    const queued = all[1]!;
+    assert.equal(queued.message.id, first);
+    const text = [
+      "Questions from 2 workers.",
+      section("Parser work", "a", "Which parser should I use?"),
+      section("Schema review", "b", "May I drop the old index?"),
+    ].join("\n\n");
+    assert.equal(queued.message.text, text);
+    assert.deepEqual(plain(queued.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Which parser should I use?" },
+      { threadId: threadId("b"), text: "May I drop the old index?" },
+    ]);
+    assert.isTrue(DateTime.isGreaterThan(queued.message.updatedAt, queued.message.createdAt));
+    const [askedFirst, askedSecond] = queued.message.groupQuestions ?? [];
+    assert.equal(askedFirst?.askedAt, DateTime.formatIso(queued.message.createdAt));
+    assert.equal(askedSecond?.askedAt, DateTime.formatIso(queued.message.updatedAt));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a worker's newer question replaces its queued one", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* ask("b", "May I drop the old index?");
+    yield* ask("a", "Never mind the parser: may I vendor it?");
+
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run }) => run.status),
+      ["starting", "queued"],
+    );
+    const queued = all[1]!;
+    assert.deepEqual(plain(queued.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Never mind the parser: may I vendor it?" },
+      { threadId: threadId("b"), text: "May I drop the old index?" },
+    ]);
+    assert.equal(
+      queued.message.text,
+      [
+        "Questions from 2 workers.",
+        section("Parser work", "a", "Never mind the parser: may I vendor it?"),
+        section("Schema review", "b", "May I drop the old index?"),
+      ].join("\n\n"),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question message that is dispatched again stays a question", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    const asked = yield* ask("a", "Which parser should I use?");
+    yield* send({ from: "a", text: "Which parser should I use?", messageId: asked });
+
+    const again = (yield* turns).find(({ message }) => message.id === asked);
+    assert.deepEqual(plain(again?.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Which parser should I use?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a lone worker's newer question stays plain text", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* ask("a", "Never mind the parser: may I vendor it?");
+
+    const queued = (yield* turns)[1]!;
+    assert.equal(queued.message.text, "Never mind the parser: may I vendor it?");
+    assert.deepEqual(plain(queued.message.groupQuestions), [
+      { threadId: threadId("a"), text: "Never mind the parser: may I vendor it?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question during a running question turn queues a new turn", () =>
+  Effect.gen(function* () {
+    const { ask, turns, markRunning } = yield* harness;
+    yield* ask("a", "Which parser should I use?");
+    const [started] = yield* turns;
+    yield* markRunning(started!.run);
+    const second = yield* ask("b", "May I drop the old index?");
+
+    const all = yield* turns;
+    assert.deepEqual(
+      all.map(({ run }) => run.status),
+      ["running", "queued"],
+    );
+    assert.deepEqual(all[0]!.message, started!.message);
+    assert.equal(all[1]!.message.id, second);
+    assert.equal(all[1]!.message.text, "May I drop the old index?");
+    assert.deepEqual(plain(all[1]!.message.groupQuestions), [
+      { threadId: threadId("b"), text: "May I drop the old index?" },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a plain queued message does not join a question turn, and a question does not join a plain queued message",
+  () =>
+    Effect.gen(function* () {
+      const { send, ask, turns } = yield* harness;
+      yield* send({ text: "Plan the work.", start: true });
+      yield* send({ from: "a", text: "The parser is done." });
+      yield* ask("b", "May I drop the old index?");
+      yield* send({ from: "a", text: "Tests pass too." });
+
+      const all = yield* turns;
+      assert.deepEqual(
+        all.map(({ run, message }) => [run.status, message.text, plain(message.groupQuestions)]),
+        [
+          ["starting", "Plan the work.", undefined],
+          ["queued", "The parser is done.", undefined],
+          [
+            "queued",
+            "May I drop the old index?",
+            [{ threadId: threadId("b"), text: "May I drop the old index?" }],
+          ],
+          ["queued", "Tests pass too.", undefined],
+        ],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);

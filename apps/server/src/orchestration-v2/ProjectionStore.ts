@@ -10314,22 +10314,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           SELECT latest.thread_id, latest.text, latest.asked_at
           FROM (
             SELECT
-              json_extract(message.payload_json, '$.senderThreadId') AS thread_id,
+              json_extract(question.value, '$.threadId') AS thread_id,
               substr(
-                trim(json_extract(message.payload_json, '$.text'), ${JAVASCRIPT_TRIM_WHITESPACE}),
+                trim(json_extract(question.value, '$.text'), ${JAVASCRIPT_TRIM_WHITESPACE}),
                 1,
                 2000
               ) AS text,
-              message.created_at AS asked_at,
+              -- A merge rewrites the message, so each entry carries its own ask time.
+              coalesce(json_extract(question.value, '$.askedAt'), message.created_at) AS asked_at,
               row_number() OVER (
-                PARTITION BY json_extract(message.payload_json, '$.senderThreadId')
-                ORDER BY message.created_at DESC, message.message_id DESC
+                PARTITION BY json_extract(question.value, '$.threadId')
+                ORDER BY
+                  coalesce(json_extract(question.value, '$.askedAt'), message.created_at) DESC,
+                  message.created_at DESC,
+                  message.message_id DESC
               ) AS position
             FROM orchestration_v2_projection_messages AS message
+            CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question
             WHERE message.thread_id = ${leadThreadId}
               AND message.role = 'user'
-              AND message.payload_json LIKE '%"senderThreadId"%'
-              AND json_extract(message.payload_json, '$.senderThreadId') IN ${sql.in(memberIds)}
+              AND message.payload_json LIKE '%"groupQuestions"%'
+              AND json_extract(question.value, '$.threadId') IN ${sql.in(memberIds)}
               AND json_extract(message.payload_json, '$.notification') IS NULL
               AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
           ) AS latest

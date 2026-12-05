@@ -72,7 +72,7 @@ ask for that worker's report as soon as it stops.
 A group has a board that shows where its work stands. It lists each worker as a card under
 **Waiting for you**, **In progress** or **Done**, with its assignment, its pull requests and what it
 wrote on the board. A worker with an unanswered question, a failed worker and a stopped worker are
-under **Waiting for you**. A finished worker stays under **In progress** while its pull request is
+under **Waiting for you**; a question shows its text on the card. A finished worker stays under **In progress** while its pull request is
 open. Settling a thread moves its card to **Done**, which is collapsed until you open it. Other
 notes, such as the lead's, are below the cards. Agents write the board and you read it. Choose **Board** at the right end of the
 group strip above the chat, add it from the right panel's **+** menu, or run **Show group board**

@@ -154,7 +154,7 @@ export function groupTurnSummary(input: {
           "Ask the user all open questions above in one message, then answer each worker with t3_thread_send.",
         ]
       : []),
-    "A worker's message to its lead is a note read at the lead's next turn; mode \"queue\" starts a turn. Read details with t3_thread_read.",
+    "A worker's message to its lead is a note read at the lead's next turn; mode \"ask\" is a question that starts a turn. Read details with t3_thread_read.",
   ].join("\n");
   const fingerprint = JSON.stringify([
     self,

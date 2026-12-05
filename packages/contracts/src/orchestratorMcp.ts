@@ -592,7 +592,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
-  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "note"])),
+  mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart", "note", "ask"])),
   wake: Schema.optional(OrchestratorMcpGroupWake),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({

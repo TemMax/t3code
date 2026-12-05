@@ -49,7 +49,7 @@ it("renders the lead first and marks the caller", () => {
 - Ship groups (lead): working
 - Server side: working
 - Mobile side (you): needs input, settled
-A worker's message to its lead is a note read at the lead's next turn; mode "queue" starts a turn. Read details with t3_thread_read.`);
+A worker's message to its lead is a note read at the lead's next turn; mode "ask" is a question that starts a turn. Read details with t3_thread_read.`);
   expect(
     groupTurnSummary({ self: lead.threadId, lead, workers: [worker1], boardChanges: [] })
       .text.split("\n")
@@ -76,7 +76,7 @@ it("lists board changes after the members and fingerprints them", () => {
 - Server side (you): working
 Board updates: "API shape" by Ship groups; "Risks" by Mobile side
 Read the board with t3_thread_board.
-A worker's message to its lead is a note read at the lead's next turn; mode "queue" starts a turn. Read details with t3_thread_read.`);
+A worker's message to its lead is a note read at the lead's next turn; mode "ask" is a question that starts a turn. Read details with t3_thread_read.`);
   expect(summary([]).text).not.toContain("Board updates");
   expect(summary([]).text).not.toContain("t3_thread_board");
   expect(summary(changes).fingerprint).not.toBe(summary([]).fingerprint);

@@ -100,7 +100,10 @@ const harness = Effect.gen(function* () {
       },
     });
   const fromWorker = (sender: ThreadId, minutes: number, text: string) =>
-    message(lead, minutes, text, { senderThreadId: sender });
+    message(lead, minutes, text, {
+      senderThreadId: sender,
+      groupQuestions: [{ threadId: sender, text }],
+    });
   const userQuestion = (threadId: ThreadId, name: string, minutes: number, question: string) =>
     Effect.gen(function* () {
       const requestId = RuntimeRequestId.make(`request:questions:${name}`);
@@ -212,6 +215,7 @@ it.effect("ignores notifications and completions", () =>
     const { message, questions } = yield* harness;
     yield* message(lead, 1, "Worker report", {
       senderThreadId: worker,
+      groupQuestions: [{ threadId: worker, text: "Worker report" }],
       notification: {
         source: { kind: "group_worker", workerThreadIds: [worker] },
         outcome: "completed",
@@ -220,6 +224,7 @@ it.effect("ignores notifications and completions", () =>
     });
     yield* message(lead, 2, "Delegated result", {
       senderThreadId: other,
+      groupQuestions: [{ threadId: other, text: "Delegated result" }],
       delegatedCompletion: {
         parentRunId: RunId.make("run:questions-lead"),
         generation: 1,
@@ -254,6 +259,83 @@ it.effect("a blank question is no question", () =>
     yield* fromWorker(worker, 1, "Which branch should I target?");
     yield* fromWorker(worker, 2, " \n\t ");
     assert.equal((yield* questions()).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a queued message without the question mark is no question", () =>
+  Effect.gen(function* () {
+    const { message, questions } = yield* harness;
+    yield* message(lead, 1, "The parser is done; tests pass.", { senderThreadId: worker });
+    assert.equal((yield* questions()).size, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a later asker joining does not reopen an answered question", () =>
+  Effect.gen(function* () {
+    const { message, questions } = yield* harness;
+    yield* message(lead, 1, "Questions from 2 workers.", {
+      senderThreadId: worker,
+      groupQuestions: [
+        {
+          threadId: worker,
+          text: "Which branch should I target?",
+          askedAt: DateTime.formatIso(at(1)),
+        },
+        { threadId: other, text: "May I drop the old index?", askedAt: DateTime.formatIso(at(5)) },
+      ],
+      updatedAt: at(5),
+    });
+    yield* message(worker, 2, "Use main.", { createdBy: "user", creationSource: "web" });
+
+    const found = yield* questions();
+    assert.isUndefined(found.get(worker));
+    assert.deepEqual(found.get(other), {
+      askedOf: "lead",
+      text: "May I drop the old index?",
+      askedAt: at(5),
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads each asker's own text from a merged question message", () =>
+  Effect.gen(function* () {
+    const { message, questions } = yield* harness;
+    yield* message(
+      lead,
+      1,
+      [
+        `Question from "worker" (threadId ${worker}):\nWhich branch should I target?`,
+        `Question from "other" (threadId ${other}):\n  May I drop the old index?  `,
+      ].join("\n\n"),
+      {
+        senderThreadId: worker,
+        groupQuestions: [
+          {
+            threadId: worker,
+            text: "Which branch should I target?",
+            askedAt: DateTime.formatIso(at(1)),
+          },
+          {
+            threadId: other,
+            text: "  May I drop the old index?  ",
+            askedAt: DateTime.formatIso(at(2)),
+          },
+        ],
+        updatedAt: at(2),
+      },
+    );
+
+    const found = yield* questions();
+    assert.deepEqual(found.get(worker), {
+      askedOf: "lead",
+      text: "Which branch should I target?",
+      askedAt: at(1),
+    });
+    assert.deepEqual(found.get(other), {
+      askedOf: "lead",
+      text: "May I drop the old index?",
+      askedAt: at(2),
+    });
   }).pipe(Effect.provide(layerTest)),
 );
 

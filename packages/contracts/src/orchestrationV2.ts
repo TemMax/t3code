@@ -1684,6 +1684,14 @@ export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Typ
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
+export const OrchestrationV2GroupQuestion = Schema.Struct({
+  threadId: ThreadId,
+  text: Schema.String,
+  /** ISO time this worker asked; a merged message is rewritten when another worker joins it. */
+  askedAt: Schema.optional(Schema.String),
+});
+export type OrchestrationV2GroupQuestion = typeof OrchestrationV2GroupQuestion.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -1692,6 +1700,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  /** Questions group workers asked their lead in this message, one entry per asking worker. */
+  groupQuestions: Schema.optional(Schema.Array(OrchestrationV2GroupQuestion)),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
@@ -3916,6 +3926,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** A group worker's question to its lead; joins a still-queued question message of the thread. */
+    groupQuestion: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
