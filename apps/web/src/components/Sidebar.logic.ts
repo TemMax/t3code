@@ -1009,6 +1009,16 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   return "ready";
 }
 
+/** A stopped worker whose question its lead has not answered: the row names who is awaited. */
+export function sidebarThreadWaitsOnLead(thread: SidebarThreadStatusInput): boolean {
+  return (
+    thread.hasOpenLeadQuestion === true &&
+    thread.runtime?.status !== "running" &&
+    thread.runtime?.status !== "idle" &&
+    resolveSidebarThreadStatus(thread) === "waiting"
+  );
+}
+
 /** Sidebar row status: a failure the user has already opened settles to ready, like Done. */
 export function resolveSidebarRowStatus(
   thread: ThreadStatusInput & SidebarThreadStatusInput,

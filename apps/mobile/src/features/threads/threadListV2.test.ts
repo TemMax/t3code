@@ -43,6 +43,7 @@ import {
   resolveThreadListV2SnoozePresets,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
+  threadWaitsOnLead,
   resolveThreadListV2WokeAt,
   threadListV2ListItemsAreEqual,
   threadListV2RowAccessibilityLabel,
@@ -223,6 +224,9 @@ describe("resolveThreadListV2Status", () => {
     expect(thread.hasOpenLeadQuestion).toBe(true);
     expect(resolveThreadListV2Status(thread)).toBe("waiting");
     expect(resolveThreadListV2Status({ ...thread, hasOpenLeadQuestion: false })).toBe("ready");
+    expect(threadWaitsOnLead(thread)).toBe(true);
+    expect(threadWaitsOnLead({ ...thread, hasOpenLeadQuestion: false })).toBe(false);
+    expect(threadWaitsOnLead(askingWorker("running"))).toBe(false);
   });
 
   it("a running worker with an open lead question is working", () => {

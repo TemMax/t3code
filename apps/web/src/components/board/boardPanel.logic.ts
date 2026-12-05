@@ -101,13 +101,24 @@ export function presentBoardCard(
     stopped: resolve(msg("Stopped", { $context: "board card state" })),
     idle: resolve(msg("Not started", { $context: "board card state" })),
   }[card.state];
+  // A worker's question is the lead's to answer, so the card names the lead, not the user.
+  const waitsOnLead =
+    card.state === "needs_input" &&
+    card.question?.askedOf === "lead" &&
+    card.pendingRequestKind === null;
   return {
-    stateLabel,
+    stateLabel: waitsOnLead
+      ? resolve(
+          msg("Waiting on lead", {
+            $context: "board card state: a worker agent waits for its group lead's answer",
+          }),
+        )
+      : stateLabel,
     dotClass: CARD_STATE_DOT[card.state],
     pulse: card.state === "working",
     pendingLabel:
       presentPendingRequest(card.pendingRequestKind, resolve) ??
-      (card.question
+      (card.question && !waitsOnLead
         ? resolve(msg("waiting for an answer", { $context: "board card, agent waits on a reply" }))
         : null),
     questionText: card.question?.text ?? null,

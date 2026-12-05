@@ -92,6 +92,17 @@ describe("board card presentation", () => {
       question: { askedOf: "lead", text: "Which base branch?" },
     });
     expect(asked.questionText).toBe("Which base branch?");
+    expect(asked.stateLabel).toBe("Waiting on lead");
+    expect(asked.pendingLabel).toBeNull();
+  });
+
+  it("a question asked of the user still reads as needing input", () => {
+    const asked = presentBoardCard({
+      state: "needs_input",
+      pendingRequestKind: null,
+      question: { askedOf: "user", text: "Which base branch?" },
+    });
+    expect(asked.stateLabel).toBe("Needs input");
     expect(asked.pendingLabel).toBe(presentPendingRequest("user_input"));
   });
 

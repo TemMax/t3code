@@ -116,6 +116,7 @@ import {
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  sidebarThreadWaitsOnLead,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -936,7 +937,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         }
       : status === "waiting"
         ? {
-            label: gt("Waiting", { $context: "thread status" }),
+            label: sidebarThreadWaitsOnLead(thread)
+              ? gt("Waiting on lead", {
+                  $context: "thread status: a worker agent waits for its group lead's answer",
+                })
+              : gt("Waiting", { $context: "thread status" }),
             icon: "waiting" as const,
             className: "text-muted-foreground",
           }

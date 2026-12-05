@@ -14,6 +14,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { statusDotClass } from "./ThreadGroupStrip";
 import {
+  boardCardWaitsOnLead,
   presentBoardCardPending,
   presentBoardCardPullRequest,
   presentBoardCardQuestion,
@@ -103,7 +104,12 @@ export function ThreadBoardCard(props: {
   const gt = useGT();
   const messages = useMessages();
   const [briefExpanded, setBriefExpanded] = useState(false);
-  const pending = presentBoardCardPending(card.pendingRequestKind, messages, card.question != null);
+  const waitsOnLead = boardCardWaitsOnLead(card);
+  const pending = presentBoardCardPending(
+    card.pendingRequestKind,
+    messages,
+    card.question != null && !waitsOnLead,
+  );
   const question = presentBoardCardQuestion(card);
   const brief = card.brief?.trim() ?? "";
   const clampable = brief.length > BRIEF_CLAMP_THRESHOLD || brief.split("\n").length > 2;
@@ -121,7 +127,7 @@ export function ThreadBoardCard(props: {
       </Pressable>
       <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0">
         <Text className="text-sm text-foreground">
-          {presentBoardCardState(card.state, messages)}
+          {presentBoardCardState(card.state, messages, waitsOnLead)}
         </Text>
         {card.activity === null ? null : (
           <Text className="text-sm text-foreground-muted">{card.activity.label}</Text>

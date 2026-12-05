@@ -20,6 +20,7 @@ import {
   resolveSidebarRowAccessibility,
   resolveSidebarRowStatus,
   resolveSidebarThreadStatus,
+  sidebarThreadWaitsOnLead,
   resolveThreadStatusPill,
   resolveWindowTitleThreadStatus,
   resolveWorkingStartedAt,
@@ -272,6 +273,10 @@ describe("resolveSidebarThreadStatus", () => {
     expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: true })).toBe("waiting");
     expect(resolveSidebarThreadStatus({ ...idle, hasOpenLeadQuestion: true })).toBe("waiting");
     expect(resolveSidebarThreadStatus({ ...stopped, hasOpenLeadQuestion: false })).toBe("ready");
+    expect(sidebarThreadWaitsOnLead({ ...stopped, hasOpenLeadQuestion: true })).toBe(true);
+    expect(sidebarThreadWaitsOnLead({ ...stopped, hasOpenLeadQuestion: false })).toBe(false);
+    // A running worker is not stopped on its question.
+    expect(sidebarThreadWaitsOnLead({ ...idle, runtime, hasOpenLeadQuestion: true })).toBe(false);
   });
 
   it("a running worker with an open lead question is working", () => {
