@@ -3,6 +3,7 @@ import {
   CommandId,
   EventId,
   MessageId,
+  type OrchestrationV2GroupQuestion,
   type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
@@ -51,6 +52,8 @@ const layerTest = Layer.mergeAll(
 
 const projectId = ProjectId.make("project:group-questions");
 const threadId = (name: string) => ThreadId.make(`thread:group-questions-${name}`);
+const plain = (questions: ReadonlyArray<OrchestrationV2GroupQuestion> | undefined) =>
+  questions?.map(({ threadId, text }) => ({ threadId, text }));
 const section = (title: string, name: string, text: string) =>
   `Question from "${title}" (threadId ${threadId(name)}):\n${text}`;
 
@@ -142,7 +145,7 @@ it.effect("a question to an idle lead starts a turn and carries one group questi
     assert.equal(turn?.message.id, messageId);
     assert.equal(turn?.message.text, "Which parser should I use?");
     assert.equal(turn?.message.senderThreadId, threadId("a"));
-    assert.deepEqual(turn?.message.groupQuestions, [
+    assert.deepEqual(plain(turn?.message.groupQuestions), [
       { threadId: threadId("a"), text: "Which parser should I use?" },
     ]);
   }).pipe(Effect.provide(layerTest)),
@@ -168,11 +171,14 @@ it.effect("a second question joins the queued question turn", () =>
       section("Schema review", "b", "May I drop the old index?"),
     ].join("\n\n");
     assert.equal(queued.message.text, text);
-    assert.deepEqual(queued.message.groupQuestions, [
+    assert.deepEqual(plain(queued.message.groupQuestions), [
       { threadId: threadId("a"), text: "Which parser should I use?" },
       { threadId: threadId("b"), text: "May I drop the old index?" },
     ]);
     assert.isTrue(DateTime.isGreaterThan(queued.message.updatedAt, queued.message.createdAt));
+    const [askedFirst, askedSecond] = queued.message.groupQuestions ?? [];
+    assert.equal(askedFirst?.askedAt, DateTime.formatIso(queued.message.createdAt));
+    assert.equal(askedSecond?.askedAt, DateTime.formatIso(queued.message.updatedAt));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -190,7 +196,7 @@ it.effect("a worker's newer question replaces its queued one", () =>
       ["starting", "queued"],
     );
     const queued = all[1]!;
-    assert.deepEqual(queued.message.groupQuestions, [
+    assert.deepEqual(plain(queued.message.groupQuestions), [
       { threadId: threadId("a"), text: "Never mind the parser: may I vendor it?" },
       { threadId: threadId("b"), text: "May I drop the old index?" },
     ]);
@@ -214,7 +220,7 @@ it.effect("a lone worker's newer question stays plain text", () =>
 
     const queued = (yield* turns)[1]!;
     assert.equal(queued.message.text, "Never mind the parser: may I vendor it?");
-    assert.deepEqual(queued.message.groupQuestions, [
+    assert.deepEqual(plain(queued.message.groupQuestions), [
       { threadId: threadId("a"), text: "Never mind the parser: may I vendor it?" },
     ]);
   }).pipe(Effect.provide(layerTest)),
@@ -236,7 +242,7 @@ it.effect("a question during a running question turn queues a new turn", () =>
     assert.deepEqual(all[0]!.message, started!.message);
     assert.equal(all[1]!.message.id, second);
     assert.equal(all[1]!.message.text, "May I drop the old index?");
-    assert.deepEqual(all[1]!.message.groupQuestions, [
+    assert.deepEqual(plain(all[1]!.message.groupQuestions), [
       { threadId: threadId("b"), text: "May I drop the old index?" },
     ]);
   }).pipe(Effect.provide(layerTest)),
@@ -254,7 +260,7 @@ it.effect(
 
       const all = yield* turns;
       assert.deepEqual(
-        all.map(({ run, message }) => [run.status, message.text, message.groupQuestions]),
+        all.map(({ run, message }) => [run.status, message.text, plain(message.groupQuestions)]),
         [
           ["starting", "Plan the work.", undefined],
           ["queued", "The parser is done.", undefined],

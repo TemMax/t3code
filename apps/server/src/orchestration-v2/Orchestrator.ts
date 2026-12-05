@@ -3607,6 +3607,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.idleCompaction === undefined
             ? {}
             : { idleCompaction: queuedMessage.idleCompaction }),
+          ...(queuedMessage.groupQuestions === undefined
+            ? {}
+            : { groupQuestions: queuedMessage.groupQuestions }),
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
@@ -7419,6 +7422,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
+    readonly groupQuestions?: OrchestrationV2ConversationMessage["groupQuestions"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
@@ -7574,6 +7578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
+          ...(input.groupQuestions === undefined ? {} : { groupQuestions: input.groupQuestions }),
           id: input.messageId,
           threadId: input.command.threadId,
           runId: messageInput.runId,
@@ -8764,7 +8769,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const groupQuestion =
       command.groupQuestion === true && command.senderThreadId !== undefined
-        ? { threadId: command.senderThreadId, text: command.text }
+        ? {
+            threadId: command.senderThreadId,
+            text: command.text,
+            askedAt: DateTime.formatIso(yield* DateTime.now),
+          }
         : undefined;
     const mergedQuestion =
       groupQuestion === undefined || dispatchMode.type !== "queue_after_active"
@@ -13415,6 +13424,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
+      ...(queuedMessage.groupQuestions === undefined
+        ? {}
+        : { groupQuestions: queuedMessage.groupQuestions }),
       forceRestart: false,
     });
   });

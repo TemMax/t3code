@@ -1687,6 +1687,8 @@ export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction
 export const OrchestrationV2GroupQuestion = Schema.Struct({
   threadId: ThreadId,
   text: Schema.String,
+  /** ISO time this worker asked; a merged message is rewritten when another worker joins it. */
+  askedAt: Schema.optional(Schema.String),
 });
 export type OrchestrationV2GroupQuestion = typeof OrchestrationV2GroupQuestion.Type;
 

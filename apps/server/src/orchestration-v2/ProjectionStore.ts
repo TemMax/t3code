@@ -10320,11 +10320,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 1,
                 2000
               ) AS text,
-              -- A merge rewrites the message, so its update time is when the newest entry joined.
-              message.updated_at AS asked_at,
+              -- A merge rewrites the message, so each entry carries its own ask time.
+              coalesce(json_extract(question.value, '$.askedAt'), message.created_at) AS asked_at,
               row_number() OVER (
                 PARTITION BY json_extract(question.value, '$.threadId')
-                ORDER BY message.updated_at DESC, message.created_at DESC, message.message_id DESC
+                ORDER BY
+                  coalesce(json_extract(question.value, '$.askedAt'), message.created_at) DESC,
+                  message.created_at DESC,
+                  message.message_id DESC
               ) AS position
             FROM orchestration_v2_projection_messages AS message
             CROSS JOIN json_each(message.payload_json, '$.groupQuestions') AS question

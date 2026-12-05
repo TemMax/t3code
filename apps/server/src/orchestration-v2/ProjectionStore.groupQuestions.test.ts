@@ -270,6 +270,33 @@ it.effect("a queued message without the question mark is no question", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a later asker joining does not reopen an answered question", () =>
+  Effect.gen(function* () {
+    const { message, questions } = yield* harness;
+    yield* message(lead, 1, "Questions from 2 workers.", {
+      senderThreadId: worker,
+      groupQuestions: [
+        {
+          threadId: worker,
+          text: "Which branch should I target?",
+          askedAt: DateTime.formatIso(at(1)),
+        },
+        { threadId: other, text: "May I drop the old index?", askedAt: DateTime.formatIso(at(5)) },
+      ],
+      updatedAt: at(5),
+    });
+    yield* message(worker, 2, "Use main.", { createdBy: "user", creationSource: "web" });
+
+    const found = yield* questions();
+    assert.isUndefined(found.get(worker));
+    assert.deepEqual(found.get(other), {
+      askedOf: "lead",
+      text: "May I drop the old index?",
+      askedAt: at(5),
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("reads each asker's own text from a merged question message", () =>
   Effect.gen(function* () {
     const { message, questions } = yield* harness;
@@ -283,8 +310,16 @@ it.effect("reads each asker's own text from a merged question message", () =>
       {
         senderThreadId: worker,
         groupQuestions: [
-          { threadId: worker, text: "Which branch should I target?" },
-          { threadId: other, text: "  May I drop the old index?  " },
+          {
+            threadId: worker,
+            text: "Which branch should I target?",
+            askedAt: DateTime.formatIso(at(1)),
+          },
+          {
+            threadId: other,
+            text: "  May I drop the old index?  ",
+            askedAt: DateTime.formatIso(at(2)),
+          },
         ],
         updatedAt: at(2),
       },
@@ -294,7 +329,7 @@ it.effect("reads each asker's own text from a merged question message", () =>
     assert.deepEqual(found.get(worker), {
       askedOf: "lead",
       text: "Which branch should I target?",
-      askedAt: at(2),
+      askedAt: at(1),
     });
     assert.deepEqual(found.get(other), {
       askedOf: "lead",

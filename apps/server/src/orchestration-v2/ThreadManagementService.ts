@@ -104,7 +104,11 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      // Only a group worker's MCP send marks a question; a client cannot.
+      const { groupQuestion: _groupQuestion, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
@@ -940,7 +944,7 @@ const make = Effect.gen(function* () {
   )(function* (input: ThreadManagementSendInput, senderThreadId: ThreadId) {
     // The queued turn may have started between the dispatch and this read.
     const { runs } = yield* getProjectThreadRecords(input, ["runs"], {
-      runStatuses: ["queued", "preparing", "starting", "running"],
+      runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
     });
     if (runs.length === 0) return undefined;
     const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
