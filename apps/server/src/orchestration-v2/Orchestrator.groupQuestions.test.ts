@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -240,10 +241,48 @@ it.effect("a lone worker's newer question stays plain text", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a question during a running question turn queues a new turn", () =>
+// This harness has no provider turn to steer; SteeringCompletion.integration.test.ts runs the steer.
+it.effect("a question during a running question turn is steered into it", () =>
   Effect.gen(function* () {
     const { ask, turns, markRunning } = yield* harness;
     yield* ask("a", "Which parser should I use?");
+    const [started] = yield* turns;
+    yield* markRunning(started!.run);
+    const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+      threadId("lead"),
+    );
+    const running = projection.runs[0]!;
+    assert.equal(Orchestrator.lateGroupQuestionRun(projection)?.id, running.id);
+
+    const plainTurn = projection.messages.map((message) => ({
+      ...message,
+      groupQuestions: undefined,
+    }));
+    assert.isUndefined(
+      Orchestrator.lateGroupQuestionRun({ runs: projection.runs, messages: plainTurn }),
+    );
+    const steeredQuestion = { ...started!.message, id: MessageId.make("message:steered") };
+    assert.equal(
+      Orchestrator.lateGroupQuestionRun({
+        runs: projection.runs,
+        messages: [...plainTurn, steeredQuestion],
+      })?.id,
+      running.id,
+    );
+    const heldQueue = [
+      ...projection.runs,
+      { ...running, id: RunId.make("run:held"), status: "queued" as const, queueHeld: true },
+    ];
+    assert.isUndefined(
+      Orchestrator.lateGroupQuestionRun({ runs: heldQueue, messages: projection.messages }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a question during a running plain turn queues a new turn", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns, markRunning } = yield* harness;
+    yield* send({ text: "Plan the work.", start: true });
     const [started] = yield* turns;
     yield* markRunning(started!.run);
     const second = yield* ask("b", "May I drop the old index?");
@@ -255,10 +294,19 @@ it.effect("a question during a running question turn queues a new turn", () =>
     );
     assert.deepEqual(all[0]!.message, started!.message);
     assert.equal(all[1]!.message.id, second);
-    assert.equal(all[1]!.message.text, "May I drop the old index?");
+    assert.equal(all[1]!.message.runId, all[1]!.run.id);
     assert.deepEqual(plain(all[1]!.message.groupQuestions), [
       { threadId: threadId("b"), text: "May I drop the old index?" },
     ]);
+    const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+      threadId("lead"),
+    );
+    assert.deepEqual(
+      projection.messages
+        .filter((message) => message.runId === all[0]!.run.id)
+        .map((message) => message.id),
+      [started!.message.id],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
