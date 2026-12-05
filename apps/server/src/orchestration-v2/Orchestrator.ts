@@ -820,6 +820,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "provider.switch":
     case "thread.note.submit":
     case "thread.notes.deliver":
+    case "thread.lead-question.discard":
       return command.threadId;
     case "delegated_task.request":
     case "delegated_task.remote.request":
@@ -5026,6 +5027,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt,
     });
   });
+
+  // A shell is sent again only for an event on its own thread, so the asker's thread records it.
+  const dispatchLeadQuestionDiscard = Effect.fn("orchestrationV2.dispatch.leadQuestionDiscard")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "thread.lead-question.discard" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const asker = yield* findThread(command.threadId);
+      if (
+        asker === null ||
+        asker.deletedAt !== null ||
+        asker.groupParentThreadId !== command.leadThreadId ||
+        (asker.leadQuestionDiscardedAt ?? "") >= command.askedAt
+      )
+        return;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: asker.id,
+        providerInstanceId: asker.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...asker, leadQuestionDiscardedAt: command.askedAt },
+      });
+    },
+  );
 
   // A note waits for the receiver's next turn: it starts no run and never wakes the thread.
   const dispatchThreadNoteSubmit = Effect.fn("orchestrationV2.dispatch.threadNoteSubmit")(
@@ -16925,7 +16956,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             node.id === request.nodeId && node.runId !== null && resultRunIds.has(node.runId),
         )
       ) {
-        yield* dispatchWithReceipt({
+        yield* dispatchLocked({
           type: "thread.user-input.dismiss",
           commandId: CommandId.make(`command:system:delegated-task-question:${request.id}`),
           threadId: childThreadId,
@@ -17374,6 +17405,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.note.submit":
         yield* dispatchThreadNoteSubmit(command, events);
         break;
+      case "thread.lead-question.discard":
+        yield* dispatchLeadQuestionDiscard(command, events);
+        break;
       case "thread.notes.deliver":
         yield* dispatchThreadNotesDeliver(command, events);
         break;
@@ -17754,6 +17788,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.board.visit" ||
           // Notes another run already delivered are skipped.
           command.type === "thread.notes.deliver" ||
+          // An asker that left the group, was deleted or asked again has nothing to close.
+          command.type === "thread.lead-question.discard" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
@@ -17987,7 +18023,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+  const dispatchLocked = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -18081,6 +18117,67 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });
+
+  // A queued turn cancelled before it started never shows the lead its questions. Each asker is
+  // told in a command of its own, after the lead's locks are released, so no thread lock nests.
+  const closeDiscardedQuestions = Effect.fn("Orchestrator.closeDiscardedQuestions")(function* (
+    result: OrchestratorV2DispatchResult,
+  ) {
+    const cancelled = result.storedEvents.flatMap(({ event }) =>
+      event.type === "run.updated" &&
+      event.payload.status === "cancelled" &&
+      event.payload.startedAt === null
+        ? [event.payload]
+        : [],
+    );
+    const leadThreadId = cancelled[0]?.threadId;
+    if (leadThreadId === undefined) return;
+    const { messages } = yield* projectionStore.getThreadRecords(leadThreadId, ["messages"], {
+      messageRoles: ["user"],
+      messageRunIds: cancelled.flatMap((run) => (run.threadId === leadThreadId ? [run.id] : [])),
+    });
+    const discardedAt = new Map<ThreadId, string>();
+    for (const message of messages) {
+      for (const question of message.groupQuestions ?? []) {
+        const askedAt = question.askedAt ?? DateTime.formatIso(message.createdAt);
+        if ((discardedAt.get(question.threadId) ?? "") < askedAt)
+          discardedAt.set(question.threadId, askedAt);
+      }
+    }
+    for (const [threadId, askedAt] of discardedAt) {
+      // One asker's failure must not leave the others open.
+      yield* dispatchLocked({
+        type: "thread.lead-question.discard",
+        commandId: CommandId.make(`lead-question-discard:${threadId}:${askedAt}`),
+        threadId,
+        leadThreadId,
+        askedAt,
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to close a discarded group question", { threadId, cause }),
+        ),
+      );
+    }
+  });
+  const cancelledUnstarted = (result: OrchestratorV2DispatchResult) =>
+    result.storedEvents.some(
+      ({ event }) =>
+        event.type === "run.updated" &&
+        event.payload.status === "cancelled" &&
+        event.payload.startedAt === null,
+    );
+  const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
+    dispatchLocked(command).pipe(
+      Effect.tap((result) =>
+        cancelledUnstarted(result)
+          ? closeDiscardedQuestions(result).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to close a discarded group question", { cause }),
+              ),
+            )
+          : Effect.void,
+      ),
+    );
 
   const parentTaskSyncRetries = yield* FiberSet.make();
   const syncDelegatedParentTask = Effect.fn("Orchestrator.syncDelegatedParentTask")(function* (
@@ -18569,7 +18666,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* input.stopDescendants((command) =>
               commandThreadId(command) === input.command.threadId
                 ? dispatchWithReceiptEffect(command)
-                : dispatchWithReceipt(command),
+                : dispatchLocked(command),
             );
             const child = yield* projectionStore
               .getThreadRecords(

@@ -105,6 +105,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
         leadQuestionAskedAt: _leadQuestionAskedAt,
+        leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
         ...inherited
       } = input.sourceProjection.thread;
       const targetThread: OrchestrationV2AppThread = {

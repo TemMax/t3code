@@ -5715,7 +5715,23 @@ describe("OrchestratorMcpService thread lookup", () => {
       ...liveThreadShell(ThreadId.make("thread:note-full")),
       pendingNoteCount: 20,
     };
-    const shells = [lead, worker, sibling, outsider, other, full];
+    const fullLead: OrchestrationV2ThreadShell = {
+      ...liveThreadShell(ThreadId.make("thread:note-full-lead")),
+      pendingNoteCount: 20,
+    };
+    const fullLeadWorker: OrchestrationV2ThreadShell = {
+      ...liveThreadShell(ThreadId.make("thread:note-full-lead-worker")),
+      groupParentThreadId: fullLead.id,
+      groupOrderKey: "a1",
+      groupLaunchedByThreadId: fullLead.id,
+    };
+    const shells = [lead, worker, sibling, outsider, other, full, fullLead, fullLeadWorker];
+    // JSON.stringify of the expected text matches only the whole quoted message in the failure.
+    const assertRefusal = (outcome: Exit.Exit<unknown, unknown>, message: string) => {
+      assert.isTrue(Exit.isFailure(outcome));
+      assert.include(JSON.stringify(outcome), "invalid_request");
+      assert.include(JSON.stringify(outcome), JSON.stringify(message));
+    };
     const as = (shell: OrchestrationV2ThreadShell): McpInvocationScope => ({
       ...client,
       thread: {
@@ -5871,6 +5887,59 @@ describe("OrchestratorMcpService thread lookup", () => {
         assert.isTrue(Exit.isFailure(outcome));
         assert.include(JSON.stringify(outcome), "invalid_request");
         assert.include(JSON.stringify(outcome), "This thread has 20 unread notes.");
+      }),
+    );
+
+    it.effect("a worker's too-long note to its lead names ask", () =>
+      Effect.gen(function* () {
+        const { outcome, notes, sends } = yield* send(as(worker), {
+          threadId: lead.id,
+          message: "x".repeat(2001),
+        });
+        assertRefusal(
+          outcome,
+          `A note holds at most 2000 characters. Shorten it. If you cannot continue without your lead's answer, send it with mode "ask"; for anything else that must start a turn, mode "queue".`,
+        );
+        assert.deepEqual(notes, []);
+        assert.deepEqual(sends, []);
+      }),
+    );
+
+    it.effect("a worker's note to a lead with too many unread notes names ask", () =>
+      Effect.gen(function* () {
+        const { outcome, sends } = yield* send(as(fullLeadWorker), {
+          threadId: fullLead.id,
+          message: "Refused.",
+        });
+        assertRefusal(
+          outcome,
+          `This thread has 20 unread notes. If you cannot continue without your lead's answer, send with mode "ask"; for anything else that must start a turn, mode "queue".`,
+        );
+        assert.deepEqual(sends, []);
+      }),
+    );
+
+    it.effect("another sender's refused note names only queue", () =>
+      Effect.gen(function* () {
+        const tooLong = yield* send(as(outsider), {
+          threadId: other.id,
+          message: "x".repeat(2001),
+          mode: "note",
+        });
+        assertRefusal(
+          tooLong.outcome,
+          'A note holds at most 2000 characters. Shorten it, or send with mode "queue" to start a turn.',
+        );
+        const tooMany = yield* send(as(worker), {
+          threadId: full.id,
+          message: "Refused.",
+          mode: "note",
+        });
+        assertRefusal(
+          tooMany.outcome,
+          'This thread has 20 unread notes. Send with mode "queue" to start a turn.',
+        );
+        assert.notInclude(JSON.stringify([tooLong.outcome, tooMany.outcome]), '\\"ask\\"');
       }),
     );
 
