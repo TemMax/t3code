@@ -244,6 +244,38 @@ it("renders open pull requests on a finished worker", () => {
   expect(lines(memberB([{ number: 12, state: "merged" }]))).toContain("- B: done");
 });
 
+it("names open pull requests whatever the worker's state", () => {
+  const line = (status: "running" | "failed" | "interrupted") =>
+    render(lead.threadId, {
+      ...groupSummaryMember({ ...shellFor([{ number: 12, state: "open" }]), status }, NOW),
+      title: "B",
+    }).text.split("\n");
+  expect(line("running")).toContain("- B: working, PR #12 open");
+  expect(line("failed")).toContain("- B: failed, PR #12 open");
+  expect(line("interrupted")).toContain("- B: stopped, PR #12 open");
+});
+
+it("a worker held by background work is working, as on the board", () => {
+  const held = (pendingBackgroundTasks: ReadonlyArray<{ awaited?: boolean }>) =>
+    ({
+      ...shellFor([]),
+      pendingBackgroundTasks: pendingBackgroundTasks.map((task, index) => ({
+        taskId: `task-${index}`,
+        kind: "command" as const,
+        ...task,
+      })),
+    }) satisfies Parameters<typeof groupSummaryMember>[0];
+  const asked = { askedOf: "lead", text: "Which base branch?" } as const;
+  const line = (shell: ReturnType<typeof held>) =>
+    render(lead.threadId, { ...groupSummaryMember(shell, NOW, asked), title: "B" }).text.split(
+      "\n",
+    );
+  expect(groupSummaryMember(held([{ awaited: true }]), NOW).state).toBe("working");
+  expect(line(held([{ awaited: true }]))).toContain('- B: working, asks you: "Which base branch?"');
+  expect(groupSummaryMember(held([{}]), NOW).state).toBe("done");
+  expect(line(held([{}]))).toContain('- B: needs input, asks you: "Which base branch?"');
+});
+
 it("tells the lead to ask open questions in one message", () => {
   const asked = memberB([], { askedOf: "lead", text: "Which base branch?" });
   const forLead = render(lead.threadId, asked).text.split("\n");
