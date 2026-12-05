@@ -115,6 +115,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { groupWorkerReply } from "../orchestration-v2/GroupWorkerReply.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -4024,11 +4025,34 @@ const make = Effect.gen(function* () {
         !childRequests.some(
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
+      // The group report reactor skips a run its lead's wait returned, so the reply comes here.
+      // A wait for delegated work answers with the run that work woke, not the one it followed.
+      const answerRun = result.resultRun ?? result.run;
+      const workerRun =
+        parent !== undefined &&
+        target.thread.groupParentThreadId === parent.thread.id &&
+        !result.timedOut &&
+        answerRun !== null &&
+        (answerRun.status === "completed" || answerRun.status === "failed")
+          ? answerRun
+          : undefined;
+      const reply =
+        workerRun === undefined
+          ? undefined
+          : groupWorkerReply(
+              (yield* threadManagement
+                .getThreadRecords(input.threadId, ["messages"], {
+                  messageRoles: ["assistant"],
+                  messageRunIds: [workerRun.id],
+                })
+                .pipe(Effect.mapError(threadManagementFailure))).messages,
+            );
       return {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
+        ...(reply === undefined ? {} : { reply }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

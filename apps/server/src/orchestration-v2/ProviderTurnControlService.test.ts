@@ -151,6 +151,8 @@ function layerProjectionStore(
       listGroupMemberThreadIds: () => Effect.succeed([]),
       listBoardTopics: () => Effect.die("unused listBoardTopics"),
       listFirstUserMessageTexts: () => Effect.die("unused"),
+      listGroupQuestions: () => Effect.die("unused listGroupQuestions"),
+      listThreadWaitCalls: () => Effect.die("unused listThreadWaitCalls"),
       listPendingThreadNotes: () => Effect.die("unused"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
       getThread: () => Effect.die("unused getThread"),

@@ -152,6 +152,7 @@ describe("threadBoard", () => {
     const baseKey = boardCardsRefreshKey([base]);
 
     expect(keyOf({ title: "Renamed" })).not.toBe(baseKey);
+    expect(keyOf({ settledOverride: "settled" })).not.toBe(baseKey);
     expect(keyOf({ source: { ...base.source, status: "running" } })).not.toBe(baseKey);
     expect(
       keyOf({

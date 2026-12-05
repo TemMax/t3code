@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import {
   BOARD_BRIEF_CLAMP_CHARS,
@@ -83,6 +84,18 @@ export function BoardCard(props: {
           <span>{gt("Archived", { $context: "board card, the worker thread is archived" })}</span>
         ) : null}
       </div>
+      {presentation.questionText !== null ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p className="line-clamp-3 whitespace-pre-wrap text-sm text-muted-foreground" />
+            }
+          >
+            “{presentation.questionText}”
+          </TooltipTrigger>
+          <TooltipPopup>{presentation.questionText}</TooltipPopup>
+        </Tooltip>
+      ) : null}
       {card.brief ? (
         <div className="flex flex-col items-start gap-1">
           <p

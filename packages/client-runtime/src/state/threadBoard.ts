@@ -102,6 +102,7 @@ export function boardCardsRefreshKey(
         }>
       | undefined;
     readonly archivedAt?: unknown;
+    readonly settledOverride?: string | null | undefined;
   }>,
 ): string {
   return JSON.stringify(
@@ -127,6 +128,7 @@ export function boardCardsRefreshKey(
           ])
           .sort((a, b) => (a[0] as number) - (b[0] as number)),
         member.archivedAt ?? null,
+        member.settledOverride ?? null,
       ])
       .sort((a, b) => (a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0)),
   );

@@ -1540,6 +1540,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
 export const BOARD_CARD_BRIEF_MAX = 600;
+export const BOARD_CARD_QUESTION_MAX = 300;
 
 export const OrchestrationV2BoardCardStage = Schema.Literals(["needs_you", "in_progress", "done"]);
 export type OrchestrationV2BoardCardStage = typeof OrchestrationV2BoardCardStage.Type;
@@ -1564,6 +1565,12 @@ export const OrchestrationV2BoardCardPullRequest = Schema.Struct({
 });
 export type OrchestrationV2BoardCardPullRequest = typeof OrchestrationV2BoardCardPullRequest.Type;
 
+export const OrchestrationV2BoardCardQuestion = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(BOARD_CARD_QUESTION_MAX)),
+  askedOf: Schema.Literals(["user", "lead"]),
+});
+export type OrchestrationV2BoardCardQuestion = typeof OrchestrationV2BoardCardQuestion.Type;
+
 export const OrchestrationV2BoardCard = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
@@ -1579,6 +1586,7 @@ export const OrchestrationV2BoardCard = Schema.Struct({
   pendingRequestKind: Schema.NullOr(OrchestrationV2RuntimeRequest.fields.kind),
   pullRequests: Schema.Array(OrchestrationV2BoardCardPullRequest),
   archived: Schema.Boolean,
+  question: Schema.optional(Schema.NullOr(OrchestrationV2BoardCardQuestion)),
 });
 export type OrchestrationV2BoardCard = typeof OrchestrationV2BoardCard.Type;
 
