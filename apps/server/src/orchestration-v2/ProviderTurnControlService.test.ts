@@ -201,6 +201,7 @@ function layerProjectionStore(
       canStartQueuedRun: () => Effect.die("not used"),
       getHeldQueuedRuns: () => Effect.die("not used"),
       getRecoveryThreadIds: () => Effect.die("unused getRecoveryThreadIds"),
+      getDiscardedQuestionLeadIds: () => Effect.die("unused getDiscardedQuestionLeadIds"),
       getUnreadableThreadIds: () => Effect.die("unused getUnreadableThreadIds"),
       getThreadSnapshot: () => Effect.die("unused getThreadSnapshot"),
       getThreadSnapshotWindow: () => Effect.die("unused getThreadSnapshotWindow"),

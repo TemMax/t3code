@@ -18209,6 +18209,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // A queued turn cancelled before it started never shows the lead its questions. Each asker is
   // told in a command of its own, after the lead's locks are released, so no thread lock nests.
+  // Startup recovery closes any asker a failure or crash here leaves open, with the same command id.
   const closeDiscardedQuestions = Effect.fn("Orchestrator.closeDiscardedQuestions")(function* (
     result: OrchestratorV2DispatchResult,
   ) {
