@@ -384,6 +384,25 @@ it.effect("cancelling a queued question turn marks every asker's thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("an asker with nothing to close does not keep the others open", () =>
+  Effect.gen(function* () {
+    const { send, ask, turns, cancel } = yield* harness;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* send({ text: "Plan the work.", start: true });
+    yield* ask("a", "Which parser should I use?");
+    yield* ask("b", "May I drop the old index?");
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("group-questions-delete-a"),
+      threadId: threadId("a"),
+    });
+    assert.isTrue((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+
+    yield* cancel((yield* turns)[1]!.run);
+    assert.isUndefined((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("archiving a lead with a queued question turn closes the asker's question", () =>
   Effect.gen(function* () {
     const { send, ask } = yield* harness;
@@ -408,11 +427,10 @@ it.effect("cancelling a queued plain turn touches no other thread", () =>
     yield* send({ from: "a", text: "The parser is done." });
     const queued = (yield* turns)[1]!;
 
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const before = (yield* orchestrator.getThreadProjection(threadId("a"))).thread;
     const result = yield* cancel(queued.run);
     assert.isNotEmpty(result.storedEvents);
-    assert.deepEqual(
-      [...new Set(result.storedEvents.map(({ event }) => event.threadId))],
-      [threadId("lead")],
-    );
+    assert.deepEqual((yield* orchestrator.getThreadProjection(threadId("a"))).thread, before);
   }).pipe(Effect.provide(layerTest)),
 );

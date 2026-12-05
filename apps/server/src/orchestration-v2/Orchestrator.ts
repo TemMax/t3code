@@ -16956,7 +16956,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             node.id === request.nodeId && node.runId !== null && resultRunIds.has(node.runId),
         )
       ) {
-        yield* dispatchWithReceipt({
+        yield* dispatchLocked({
           type: "thread.user-input.dismiss",
           commandId: CommandId.make(`command:system:delegated-task-question:${request.id}`),
           threadId: childThreadId,
@@ -17788,6 +17788,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.board.visit" ||
           // Notes another run already delivered are skipped.
           command.type === "thread.notes.deliver" ||
+          // An asker that left the group, was deleted or asked again has nothing to close.
+          command.type === "thread.lead-question.discard" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
@@ -18143,23 +18145,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     for (const [threadId, askedAt] of discardedAt) {
+      // One asker's failure must not leave the others open.
       yield* dispatchLocked({
         type: "thread.lead-question.discard",
         commandId: CommandId.make(`lead-question-discard:${threadId}:${askedAt}`),
         threadId,
         leadThreadId,
         askedAt,
-      });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to close a discarded group question", { threadId, cause }),
+        ),
+      );
     }
   });
+  const cancelledUnstarted = (result: OrchestratorV2DispatchResult) =>
+    result.storedEvents.some(
+      ({ event }) =>
+        event.type === "run.updated" &&
+        event.payload.status === "cancelled" &&
+        event.payload.startedAt === null,
+    );
   const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
     dispatchLocked(command).pipe(
       Effect.tap((result) =>
-        closeDiscardedQuestions(result).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to close a discarded group question", { cause }),
-          ),
-        ),
+        cancelledUnstarted(result)
+          ? closeDiscardedQuestions(result).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to close a discarded group question", { cause }),
+              ),
+            )
+          : Effect.void,
       ),
     );
 
@@ -18650,7 +18666,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* input.stopDescendants((command) =>
               commandThreadId(command) === input.command.threadId
                 ? dispatchWithReceiptEffect(command)
-                : dispatchWithReceipt(command),
+                : dispatchLocked(command),
             );
             const child = yield* projectionStore
               .getThreadRecords(
