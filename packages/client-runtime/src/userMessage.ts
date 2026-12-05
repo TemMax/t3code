@@ -4,6 +4,7 @@ import {
   type GuestMessageAttribution,
   type OrchestrationMessageContext,
   type OrchestrationV2Actor,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2IdleCompaction,
   type OrchestrationV2UserMessageInputIntent,
@@ -137,4 +138,11 @@ export function resolveUserMessageGrouping(
     groupedWithNext: isOwnMessage(message) && isOwnMessage(next),
     continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
   };
+}
+
+/** How many workers asked in a lead's question message: several merge into one queued message. */
+export function groupQuestionAskerCount(
+  message: Pick<OrchestrationV2ConversationMessage, "groupQuestions"> | undefined,
+): number {
+  return new Set(message?.groupQuestions?.map((question) => question.threadId)).size;
 }
