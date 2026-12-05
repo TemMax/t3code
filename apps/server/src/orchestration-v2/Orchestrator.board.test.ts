@@ -468,7 +468,7 @@ it.effect("a worker's blocking message to its lead shows on its card", () =>
         type: "message.dispatch",
         createdBy: from === null ? "user" : "agent",
         creationSource: from === null ? "web" : "mcp",
-        ...(from === null ? {} : { senderThreadId: threadId(from) }),
+        ...(from === null ? {} : { senderThreadId: threadId(from), groupQuestion: true as const }),
         commandId: CommandId.make(`board-question-${id}`),
         threadId: threadId(to),
         messageId: MessageId.make(`message:board-question-${id}`),
