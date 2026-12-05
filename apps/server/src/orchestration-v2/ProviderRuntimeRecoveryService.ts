@@ -5,6 +5,7 @@ import {
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
+  type RunId,
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -22,6 +23,12 @@ import * as Schema from "effect/Schema";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import {
+  askerWithDiscardedQuestion,
+  cancelledUnstartedRuns,
+  discardedQuestionAskers,
+  leadQuestionDiscardCommandId,
+} from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1087,9 +1094,55 @@ export const make = Effect.gen(function* () {
         retiredEffects,
         cancelledEffectIds,
         resends,
+        discardedRunIds: cancelledUnstartedRuns(events).map((run) => run.id),
       };
     },
   );
+
+  // A question turn cancelled before it started never reached the lead. Each asker is closed in a
+  // command of its own, with the id and payload the orchestrator's discard uses.
+  const closeDiscardedQuestions = Effect.fn(
+    "ProviderRuntimeRecoveryService.closeDiscardedQuestions",
+  )(function* (leadThreadId: ThreadId, runIds: ReadonlyArray<RunId>) {
+    const { messages } = yield* projections.getThreadRecords(leadThreadId, ["messages"], {
+      messageRoles: ["user"],
+      messageRunIds: runIds,
+    });
+    for (const [threadId, askedAt] of discardedQuestionAskers(messages)) {
+      yield* Effect.gen(function* () {
+        const asker = askerWithDiscardedQuestion(
+          yield* projections.findThread(threadId),
+          leadThreadId,
+          askedAt,
+        );
+        if (asker === undefined) return;
+        const commandId = leadQuestionDiscardCommandId(threadId, askedAt);
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId,
+          threadId,
+          commandType: "thread.lead-question.discard",
+          acceptedAt: now,
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId, commandId }),
+              type: "thread.metadata-updated",
+              threadId,
+              providerInstanceId: asker.providerInstanceId,
+              occurredAt: now,
+              payload: asker,
+            },
+          ],
+          effects: [],
+        });
+      }).pipe(
+        // One asker's failure must not leave the others open.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to close a discarded group question", { threadId, cause }),
+        ),
+      );
+    }
+  });
 
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
@@ -1112,6 +1165,7 @@ export const make = Effect.gen(function* () {
     const groupSize = grouped ? 32 : 1;
     for (let offset = 0; offset < threadIds.length; offset += groupSize) {
       const cancelledEffectIds: string[] = [];
+      const discardedRuns: Array<readonly [ThreadId, ReadonlyArray<RunId>]> = [];
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
@@ -1136,6 +1190,8 @@ export const make = Effect.gen(function* () {
             }
           }
           cancelledEffectIds.push(...result.cancelledEffectIds);
+          if (result.discardedRunIds.length > 0)
+            discardedRuns.push([projection.thread.id, result.discardedRunIds]);
           resends.push(...result.resends);
           terminalizedRuns += result.terminalizedRuns;
           stoppedSessions += result.stoppedSessions;
@@ -1152,6 +1208,17 @@ export const make = Effect.gen(function* () {
       );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+      // Askers are other threads, so they are written after the group's batch commits.
+      for (const [leadThreadId, runIds] of discardedRuns) {
+        yield* closeDiscardedQuestions(leadThreadId, runIds).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to close a discarded group question", {
+              threadId: leadThreadId,
+              cause,
+            }),
+          ),
+        );
+      }
     }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

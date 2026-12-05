@@ -292,6 +292,30 @@ it.effect("asking again after a discard is open again", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a worker detached from its group has no open lead question", () =>
+  Effect.gen(function* () {
+    const { store, eventId, ask, leadQuestionOpen } = yield* harness;
+    yield* ask(worker, 1, "Which branch should I target?");
+    assert.isTrue(yield* leadQuestionOpen(worker));
+
+    yield* store.apply({
+      id: eventId(),
+      type: "thread.group-detached",
+      threadId: worker,
+      occurredAt: at(2),
+      payload: {
+        ...(yield* store.getThread(worker)),
+        groupParentThreadId: null,
+        groupOrderKey: null,
+        groupLaunchedByThreadId: null,
+        updatedAt: at(2),
+      },
+    });
+    assert.equal((yield* store.getThread(worker)).leadQuestionAskedAt, DateTime.formatIso(at(1)));
+    assert.isFalse(yield* leadQuestionOpen(worker));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a thread upsert keeps the discard time", () =>
   Effect.gen(function* () {
     const { store, eventId, threadPayload, ask, discard, leadQuestionOpen } = yield* harness;

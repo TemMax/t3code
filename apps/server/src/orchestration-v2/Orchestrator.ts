@@ -717,6 +717,47 @@ const threadOutsideGroup = (thread: OrchestrationV2AppThread): OrchestrationV2Ap
   ...(thread.groupReportNow === true ? { groupReportNow: false } : {}),
 });
 
+/** Runs these events cancelled before they started: their question turns never reached the lead. */
+export const cancelledUnstartedRuns = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+  events.flatMap((event) =>
+    event.type === "run.updated" &&
+    event.payload.status === "cancelled" &&
+    event.payload.startedAt === null
+      ? [event.payload]
+      : [],
+  );
+
+/** Each asker in the lead's discarded question messages, with its latest ask among them. */
+export const discardedQuestionAskers = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): ReadonlyMap<ThreadId, string> => {
+  const discardedAt = new Map<ThreadId, string>();
+  for (const message of messages) {
+    for (const question of message.groupQuestions ?? []) {
+      const askedAt = question.askedAt ?? DateTime.formatIso(message.createdAt);
+      if ((discardedAt.get(question.threadId) ?? "") < askedAt)
+        discardedAt.set(question.threadId, askedAt);
+    }
+  }
+  return discardedAt;
+};
+
+export const leadQuestionDiscardCommandId = (threadId: ThreadId, askedAt: string) =>
+  CommandId.make(`lead-question-discard:${threadId}:${askedAt}`);
+
+/** The asker with its question closed, or undefined when it has no such question open. */
+export const askerWithDiscardedQuestion = (
+  asker: OrchestrationV2AppThread | null,
+  leadThreadId: ThreadId,
+  askedAt: string,
+): OrchestrationV2AppThread | undefined =>
+  asker === null ||
+  asker.deletedAt !== null ||
+  asker.groupParentThreadId !== leadThreadId ||
+  (asker.leadQuestionDiscardedAt ?? "") >= askedAt
+    ? undefined
+    : { ...asker, leadQuestionDiscardedAt: askedAt };
+
 const nextGroupOrderKey = (previous: string | null, next: string | null): string =>
   pinOrderKeyBetween(previous, next) ?? `${previous ?? ""}n`;
 
@@ -5037,14 +5078,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
-      const asker = yield* findThread(command.threadId);
-      if (
-        asker === null ||
-        asker.deletedAt !== null ||
-        asker.groupParentThreadId !== command.leadThreadId ||
-        (asker.leadQuestionDiscardedAt ?? "") >= command.askedAt
-      )
-        return;
+      const asker = askerWithDiscardedQuestion(
+        yield* findThread(command.threadId),
+        command.leadThreadId,
+        command.askedAt,
+      );
+      if (asker === undefined) return;
       yield* emit(
         events,
         command,
@@ -5053,7 +5092,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: asker.id,
         providerInstanceId: asker.providerInstanceId,
         occurredAt: yield* DateTime.now,
-        payload: { ...asker, leadQuestionDiscardedAt: command.askedAt },
+        payload: asker,
       });
     },
   );
@@ -18123,32 +18162,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const closeDiscardedQuestions = Effect.fn("Orchestrator.closeDiscardedQuestions")(function* (
     result: OrchestratorV2DispatchResult,
   ) {
-    const cancelled = result.storedEvents.flatMap(({ event }) =>
-      event.type === "run.updated" &&
-      event.payload.status === "cancelled" &&
-      event.payload.startedAt === null
-        ? [event.payload]
-        : [],
-    );
+    const cancelled = cancelledUnstartedRuns(result.storedEvents.map(({ event }) => event));
     const leadThreadId = cancelled[0]?.threadId;
     if (leadThreadId === undefined) return;
     const { messages } = yield* projectionStore.getThreadRecords(leadThreadId, ["messages"], {
       messageRoles: ["user"],
       messageRunIds: cancelled.flatMap((run) => (run.threadId === leadThreadId ? [run.id] : [])),
     });
-    const discardedAt = new Map<ThreadId, string>();
-    for (const message of messages) {
-      for (const question of message.groupQuestions ?? []) {
-        const askedAt = question.askedAt ?? DateTime.formatIso(message.createdAt);
-        if ((discardedAt.get(question.threadId) ?? "") < askedAt)
-          discardedAt.set(question.threadId, askedAt);
-      }
-    }
-    for (const [threadId, askedAt] of discardedAt) {
+    for (const [threadId, askedAt] of discardedQuestionAskers(messages)) {
       // One asker's failure must not leave the others open.
       yield* dispatchLocked({
         type: "thread.lead-question.discard",
-        commandId: CommandId.make(`lead-question-discard:${threadId}:${askedAt}`),
+        commandId: leadQuestionDiscardCommandId(threadId, askedAt),
         threadId,
         leadThreadId,
         askedAt,

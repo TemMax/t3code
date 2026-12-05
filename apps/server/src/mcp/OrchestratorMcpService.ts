@@ -3869,8 +3869,10 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread);
 
       // A worker's plain send to its own lead waits for the lead's next turn instead of waking it.
+      // Subagent children stored before they stopped inheriting group fields still carry them.
       const workerToLead =
         parent?.thread.groupParentThreadId != null &&
+        parent.thread.lineage.relationshipToParent !== "subagent" &&
         target.thread.id === parent.thread.groupParentThreadId;
       const ask = input.mode === "ask";
       if (
