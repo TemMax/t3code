@@ -218,10 +218,10 @@ describe("resolveThreadListV2Status", () => {
       }),
     );
 
-  it("a stopped worker with an open lead question needs input", () => {
+  it("a stopped worker with an open lead question is waiting", () => {
     const thread = askingWorker("completed");
     expect(thread.hasOpenLeadQuestion).toBe(true);
-    expect(resolveThreadListV2Status(thread)).toBe("input");
+    expect(resolveThreadListV2Status(thread)).toBe("waiting");
     expect(resolveThreadListV2Status({ ...thread, hasOpenLeadQuestion: false })).toBe("ready");
   });
 
