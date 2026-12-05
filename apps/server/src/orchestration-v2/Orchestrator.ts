@@ -26,6 +26,7 @@ import {
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
 import {
+  BOARD_CARD_QUESTION_MAX,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
@@ -1544,6 +1545,40 @@ function mergedGroupWorkerReport(
   return { run: queued, message: { ...message, text, notification } };
 }
 
+/** A worker's question entry keeps only what the board shows; its message keeps the whole text. */
+const groupQuestionEntryText = (text: string) =>
+  text.length <= BOARD_CARD_QUESTION_MAX ? text : `${text.slice(0, BOARD_CARD_QUESTION_MAX - 1)}…`;
+
+/**
+ * Whether a question message still reads as joins composed it from its entries. A user's edit of
+ * the queued message, or an entry cut to the board's length, leaves text a join cannot rebuild.
+ */
+function groupQuestionTextIsComposed(
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "groupQuestions">,
+) {
+  const entries = message.groupQuestions ?? [];
+  const [only] = entries;
+  if (entries.length === 1) return message.text === only?.text;
+  const { text } = message;
+  const header = `Questions from ${entries.length} workers.`;
+  const opening = '\n\nQuestion from "';
+  if (!text.startsWith(header)) return false;
+  let at = header.length;
+  for (const entry of entries) {
+    const lineEnd = text.indexOf("\n", at + opening.length);
+    if (
+      !text.startsWith(opening, at) ||
+      lineEnd === -1 ||
+      !text.slice(at, lineEnd).endsWith(`" (threadId ${entry.threadId}):`) ||
+      !text.startsWith(entry.text, lineEnd + 1)
+    ) {
+      return false;
+    }
+    at = lineEnd + 1 + entry.text.length;
+  }
+  return at === text.length;
+}
+
 /**
  * The still-queued question turn a group worker's new question joins, with that worker's entry
  * replacing an earlier one, or undefined when no queued, unheld question turn can take it.
@@ -1551,6 +1586,7 @@ function mergedGroupWorkerReport(
 function mergedGroupQuestion(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   question: OrchestrationV2GroupQuestion,
+  wholeText: string,
 ) {
   const queued = projection.runs.findLast(
     (run) =>
@@ -1561,7 +1597,13 @@ function mergedGroupQuestion(
       ),
   );
   const message = projection.messages.find((candidate) => candidate.id === queued?.userMessageId);
-  if (queued === undefined || message?.groupQuestions === undefined) return undefined;
+  if (
+    queued === undefined ||
+    message?.groupQuestions === undefined ||
+    !groupQuestionTextIsComposed(message)
+  ) {
+    return undefined;
+  }
   const groupQuestions = message.groupQuestions.some(
     (entry) => entry.threadId === question.threadId,
   )
@@ -1576,12 +1618,12 @@ function mergedGroupQuestion(
     // The first line is what a folded chat row shows, so it says how many asked.
     text: (titles: ReadonlyMap<ThreadId, string>) =>
       groupQuestions.length === 1
-        ? question.text
+        ? wholeText
         : [
             `Questions from ${groupQuestions.length} workers.`,
             ...groupQuestions.map(
               (entry) =>
-                `Question from "${titles.get(entry.threadId)?.replace(/\s+/g, " ").trim() || "Untitled worker"}" (threadId ${entry.threadId}):\n${entry.text}`,
+                `Question from "${titles.get(entry.threadId)?.replace(/\s+/g, " ").trim() || "Untitled worker"}" (threadId ${entry.threadId}):\n${entry === question ? wholeText : entry.text}`,
             ),
           ].join("\n\n"),
   };
@@ -8872,7 +8914,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.groupQuestion === true && command.senderThreadId !== undefined
         ? {
             threadId: command.senderThreadId,
-            text: command.text,
+            text: groupQuestionEntryText(command.text),
             askedAt: DateTime.formatIso(yield* DateTime.now),
           }
         : undefined;
@@ -8884,7 +8926,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const mergedQuestion =
       groupQuestion === undefined || dispatchMode.type !== "queue_after_active"
         ? undefined
-        : mergedGroupQuestion(projection, groupQuestion);
+        : mergedGroupQuestion(projection, groupQuestion, command.text);
     if (mergedQuestion !== undefined) {
       const { run, groupQuestions } = mergedQuestion;
       const titles = new Map<ThreadId, string>();
