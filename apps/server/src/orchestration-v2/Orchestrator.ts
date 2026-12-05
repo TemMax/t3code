@@ -8851,9 +8851,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : lateGroupQuestionRun(projection);
     if (lateQuestionRun !== undefined) {
       const steer = resolveMessageDispatch(projection, { ...command, deliveryIntent: "auto" });
+      const sessionId = projection.providerThreads.find(
+        (row) => row.id === lateQuestionRun.providerThreadId,
+      )?.providerSessionId;
+      const session =
+        sessionId == null
+          ? Option.none()
+          : yield* providerSessions.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none()));
       if (
         steer.type === "steer_active" &&
         steer.targetRunId === lateQuestionRun.id &&
+        // A worker never interrupts its lead: a steer that cuts into running tools stays queued.
+        Option.isSome(session) &&
+        session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
         !(yield* stopReachedRun(command, command.threadId, lateQuestionRun.id))
       ) {
         dispatchMode = steer;
@@ -9109,7 +9119,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effects,
         projection,
         modelSelection:
-          delegatedCompletion === undefined && notification === undefined
+          delegatedCompletion === undefined &&
+          notification === undefined &&
+          groupQuestions === undefined
             ? modelSelection
             : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
               modelSelection),

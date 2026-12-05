@@ -61,7 +61,7 @@ a member only affects that member.
 A worker's message to its lead does not start a turn. It waits as one **Agents · N messages**
 row above the composer, and the lead reads it at its next turn. A worker that cannot continue
 without its lead's answer sends a message that starts a turn. A worker that asked its lead a
-question shows **Input** until it is answered. Messages between workers wait until the
+question and stopped shows **Input** until it gets a reply or goes back to work. Messages between workers wait until the
 receiver's turn ends.
 
 When every worker has stopped, the lead gets one report with each worker's last reply, even when

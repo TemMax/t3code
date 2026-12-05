@@ -527,6 +527,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
+  steeringInterruptsTools = false,
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -542,6 +543,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
       supportsActiveSteering: canSteer,
       supportsSteeringByInterruptRestart: canRestart,
       activeSteeringAcceptsAttachments: steeringAcceptsAttachments,
+      activeSteeringInterruptsTools: steeringInterruptsTools,
       ...(nativeGoals === undefined ? {} : { supportsNativeGoals: nativeGoals }),
     },
   };
@@ -4564,6 +4566,7 @@ const lateQuestionHarness = Effect.fn("lateQuestionHarness")(function* (
   onSteer?: (
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>,
+  steeringInterruptsTools = false,
 ) {
   const harness = yield* nextTurnSelectionHarness(
     name,
@@ -4573,6 +4576,8 @@ const lateQuestionHarness = Effect.fn("lateQuestionHarness")(function* (
     true,
     undefined,
     onSteer,
+    [],
+    steeringInterruptsTools,
   );
   const layer = ThreadManagementService.layer.pipe(
     Layer.provideMerge(harness.layer),
@@ -4708,6 +4713,33 @@ it.effect("a declined question steer becomes a queued question turn", () =>
       assert.lengthOf(queued, 1);
       assert.equal(message?.id, late.message.id);
       assert.equal(message?.runId, queued[0]?.id);
+      assert.deepEqual(asked(message?.groupQuestions), [
+        { threadId: workerB, text: "May I drop the old index?" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a question is not steered into a turn whose tools the steer would interrupt", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, ask, startQuestionTurn } = yield* lateQuestionHarness(
+      "late-question-interrupting",
+      undefined,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { threadId, first } = yield* startQuestionTurn;
+      const late = yield* ask(threadId, workerB, "May I drop the old index?");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const message = projection.messages.find((candidate) => candidate.id === late.message.id);
+      assert.deepEqual(steered, []);
+      assert.lengthOf(started, 1);
+      assert.equal(late.delivery, "queued");
+      assert.notEqual(late.run.id, first.run.id);
       assert.deepEqual(asked(message?.groupQuestions), [
         { threadId: workerB, text: "May I drop the old index?" },
       ]);
