@@ -923,6 +923,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isActive: props.isActive,
     isSelected,
   });
+  // The longer label takes the duration's room, so the title keeps its width.
+  const waitsOnLead = status === "waiting" && sidebarThreadWaitsOnLead(thread);
   const topStatus =
     status === "preparing" || status === "working"
       ? {
@@ -937,7 +939,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         }
       : status === "waiting"
         ? {
-            label: sidebarThreadWaitsOnLead(thread)
+            label: waitsOnLead
               ? gt("Waiting on lead", {
                   $context: "thread status: a worker agent waits for its group lead's answer",
                 })
@@ -1942,7 +1944,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                               }
                             />
                           </span>
-                        ) : status === "waiting" ? (
+                        ) : status === "waiting" && !waitsOnLead ? (
                           <span aria-hidden>
                             <WorkingDuration
                               environmentId={thread.environmentId}
