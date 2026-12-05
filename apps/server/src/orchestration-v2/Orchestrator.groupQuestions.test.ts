@@ -447,8 +447,12 @@ it.effect(
       assert.isUndefined((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
       assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
     }).pipe(
-      Effect.provide(ProviderRuntimeRecovery.layer.pipe(Layer.provide(IdAllocator.layer))),
-      Effect.provide(layerTest),
+      Effect.provide(
+        ProviderRuntimeRecovery.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provideMerge(layerTest),
+        ),
+      ),
     ),
 );
 
