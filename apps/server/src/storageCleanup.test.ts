@@ -2923,13 +2923,40 @@ describe("requested worktree removal", () => {
           status: "running",
         }),
       ]);
+      const server: DiscoveredLocalServer = {
+        host: "127.0.0.1",
+        port: 5001,
+        url: "http://127.0.0.1:5001",
+        processName: "node",
+        pid: 1,
+        terminal: null,
+        agent: { threadId: shell().id },
+      };
+      fixture.setServers([server]);
       const result = yield* fixture.service.removeThreadWorktree(shell().id);
       expect(result).toMatchObject({
         outcome: "kept",
         reason: "Thread is running or has pending work",
         retrying: true,
+        cleaned: [],
       });
+      expect(fixture.servers()).toEqual([server]);
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+      // A finished worker whose only pending work is the server it left running.
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }],
+        }),
+      ]);
+      expect(yield* fixture.service.removeThreadWorktree(shell().id)).toMatchObject({
+        outcome: "kept",
+        retrying: true,
+        cleaned: ["stopped server http://127.0.0.1:5001"],
+      });
+      expect(fixture.servers()).toEqual([]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
