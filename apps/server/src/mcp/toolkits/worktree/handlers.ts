@@ -71,14 +71,18 @@ const handlers = {
         const {
           projection: { thread: target },
         } = yield* readThread(input.threadId);
-        if (target.groupParentThreadId !== caller.thread.threadId)
+        // A thread anyone attached to the group is not the lead's to clean up; one it launched is.
+        if (
+          target.groupParentThreadId !== caller.thread.threadId ||
+          target.groupLaunchedByThreadId !== caller.thread.threadId
+        )
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
-            message: "Only a group lead can remove its worker's worktree.",
+            message: "Only a group lead can remove the worktree of a worker it launched.",
           });
         const storageCleanup = yield* StorageCleanup.StorageCleanup;
         return yield* storageCleanup
-          .removeThreadWorktree(target.id)
+          .removeThreadWorktree(target.id, caller.thread.threadId)
           .pipe(Effect.mapError(unavailable));
       }),
   ),

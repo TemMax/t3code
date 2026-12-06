@@ -84,11 +84,12 @@ A lead can remove a finished worker's worktree to free disk space and archive wo
 needs. The worker's branch and conversation stay; a worker you unarchive is back in its group, and
 its next turn recreates the worktree. A worktree with uncommitted changes or new files is kept.
 
-Removing a worker's worktree also stops the dev servers and terminals that worker left running,
-removes clean Git worktrees it made inside its own, and deletes its temp folder: on macOS and
+Only the lead that launched a worker can remove its worktree. Removing it also stops the web
+servers that worker left running, closes the terminals its project scripts opened, removes clean
+Git worktrees made inside its own while it was running, and deletes its temp folder: on macOS and
 Linux, a thread with a worktree gets its own temp folder, so what its tools write there goes away
-with the worktree. The lead is told what is still left, such as a worktree that belongs to no
-thread. T3 Code cannot see Docker containers, emulators, or files a worker wrote elsewhere on disk;
+with the worktree. A terminal you opened yourself keeps the worktree until you close it. The lead
+is told what is still left, such as a server that would not stop. T3 Code cannot see Docker containers, emulators, or files a worker wrote elsewhere on disk;
 those you still clean up yourself. Codex, Cursor, OpenCode, Muse, and Antigravity threads keep the
 system temp folder.
 

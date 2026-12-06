@@ -113,6 +113,8 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 
 const DAY_MS = 86_400_000;
 const REQUESTED_REMOVAL_RETRIES = 5;
+// As long as macOS keeps an untouched file in its own temp folder.
+const THREAD_TEMP_IDLE_MS = 3 * DAY_MS;
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
@@ -345,12 +347,19 @@ interface RequestedWorktreeRemoval {
 interface RemovalFindings {
   readonly cleaned: string[];
   readonly left: string[];
+  /** Every thread that shares the worktree; the removal acts on all of them. */
+  readonly threadIds: ThreadId[];
   /** A retry runs minutes after the lead asked, so it leaves what the user may have opened since. */
   readonly retry: boolean;
 }
 
-interface RemovalRequest {
+/** Who asked and when: a retry runs minutes later and must still be that lead's to ask. */
+interface RemovalAsk {
   readonly threadId: ThreadId;
+  readonly leadId: ThreadId;
+}
+
+interface RemovalRequest extends RemovalAsk {
   readonly retry: boolean;
   readonly completion: Deferred.Deferred<RequestedWorktreeRemoval, ServerSettingsError>;
 }
@@ -361,6 +370,7 @@ export class StorageCleanup extends Context.Service<
     readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     readonly removeThreadWorktree: (
       threadId: ThreadId,
+      leadId: ThreadId,
     ) => Effect.Effect<RequestedWorktreeRemoval, ServerSettingsError>;
     readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
@@ -1285,12 +1295,16 @@ const make = Effect.gen(function* () {
         : [{ pid: server.pid, port: server.port, url: server.url }];
     });
   });
+  // The scanner goes by a process's environment, so a daemon the worker happened to start first
+  // (adb, a Gradle daemon, an emulator) looks like its server while other threads use it. A dev
+  // server answers HTTP; anything else stays and is reported.
   const stopThreadServers = Effect.fnUntraced(function* (
     threadIds: ReadonlyArray<string>,
     findings: RemovalFindings,
     agentOnly = false,
   ) {
     for (const server of yield* threadServers(threadIds, agentOnly)) {
+      if (!(yield* ports.isWebServer(server.url))) continue;
       const stop = yield* ports.stopServer(server).pipe(Effect.result);
       if (stop._tag === "Success") findings.cleaned.push(`stopped server ${server.url}`);
     }
@@ -1304,7 +1318,13 @@ const make = Effect.gen(function* () {
     yield* stopThreadServers(threadIds, findings, findings.retry);
     if (findings.retry) return;
     for (const terminal of yield* terminals.listMetadata) {
-      if (!threadIds.includes(terminal.threadId) || !terminalOpen(terminal)) continue;
+      // A terminal a person opened is theirs; it keeps the worktree like any open terminal.
+      if (
+        !threadIds.includes(terminal.threadId) ||
+        !terminalOpen(terminal) ||
+        terminal.openedByServer !== true
+      )
+        continue;
       const close = yield* terminals
         .close({ threadId: terminal.threadId, terminalId: terminal.terminalId })
         .pipe(Effect.result);
@@ -1322,15 +1342,48 @@ const make = Effect.gen(function* () {
       .map((block) => block.split("\0").filter(Boolean))
       .flatMap((lines) => {
         const worktree = lines.find((line) => line.startsWith("worktree "))?.slice(9);
-        return worktree === undefined
-          ? []
-          : [{ path: worktree, detached: lines.includes("detached") }];
+        return worktree === undefined ? [] : [{ path: worktree }];
       });
   });
+  // Git records no author for a worktree, so the time it was made decides: one made while a
+  // thread of this worktree was running is the worker's, any other may be a person's.
+  const madeDuringRun = Effect.fnUntraced(function* (
+    nestedPath: string,
+    threadIds: ReadonlyArray<ThreadId>,
+  ) {
+    // Git writes `commondir` once, when it adds the worktree.
+    const made = Option.getOrUndefined(
+      (yield* fs.stat(path.join(yield* worktreeAdminDir(nestedPath), "commondir"))).mtime,
+    )?.getTime();
+    if (made === undefined) return false;
+    for (const threadId of threadIds) {
+      const runs = yield* sql<{ startedAt: string | null; completedAt: string | null }>`
+        SELECT
+          coalesce(
+            json_extract(payload_json, '$.startedAt'),
+            json_extract(payload_json, '$.requestedAt')
+          ) AS "startedAt",
+          json_extract(payload_json, '$.completedAt') AS "completedAt"
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId}
+      `.pipe(NodeSqliteClient.readOnly);
+      if (
+        runs.some(
+          (run) =>
+            run.startedAt !== null &&
+            Date.parse(run.startedAt) <= made &&
+            (run.completedAt === null || made <= Date.parse(run.completedAt)),
+        )
+      )
+        return true;
+    }
+    return false;
+  });
   // Checkouts a worker made inside its own worktree would otherwise block the removal for good.
-  // Git removes a clean one and refuses a changed one; a detached one must be on some branch.
+  // Each passes the checks its parent does: Git's own removal deletes ignored files and edits
+  // hidden from status without a word.
   const removeNestedWorktrees = Effect.fn("StorageCleanup.removeNestedWorktrees")(
-    function* (worktreePath: string, findings: RemovalFindings) {
+    function* (worktreePath: string, rules: WorktreeCleanupRules, findings: RemovalFindings) {
       const root = yield* fs.realPath(worktreePath);
       const bound = new Set(
         yield* Effect.forEach(
@@ -1347,15 +1400,21 @@ const make = Effect.gen(function* () {
         // Another thread's worktree is that thread's to remove.
         if (nestedPath === null || !inside(root, nestedPath) || bound.has(pathKey(nestedPath)))
           continue;
+        // Not the worker's as far as the server can tell: it stays, and so does the worktree.
+        if (
+          !(yield* madeDuringRun(nestedPath, findings.threadIds).pipe(
+            Effect.orElseSucceed(() => false),
+          ))
+        )
+          continue;
         const removed = yield* Effect.gen(function* () {
-          if (nested.detached) {
-            const branch = yield* git.execute({
-              operation: "StorageCleanup.nestedWorktreeHead",
-              cwd: nestedPath,
-              args: ["for-each-ref", "--count=1", "--format=%(refname)", "--contains", "HEAD"],
-            });
-            if (branch.stdout.trim() === "") return "has commits on no branch";
-          }
+          // Any branch passes: removal keeps branches and drops only a detached HEAD.
+          if (yield* branchChanged(nestedPath, undefined))
+            return "has commits on no branch or an unfinished Git operation";
+          const changes = yield* localChangesReason(nestedPath, rules);
+          if (changes !== null) return changes;
+          const inspection = yield* measureWorktreeBounded(nestedPath, true);
+          if (inspection.reason !== null) return inspection.reason;
           const removal = yield* git.execute({
             operation: "StorageCleanup.removeNestedWorktree",
             cwd: worktreePath,
@@ -1385,17 +1444,42 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
   // A thread deleted while its worktree stayed leaves its temp folder with no removal to take it.
-  const sweepThreadTemp = Effect.fn("StorageCleanup.sweepThreadTemp")(function* (now: number) {
+  const sweepThreadTemp = Effect.fn("StorageCleanup.sweepThreadTemp")(function* (
+    now: number,
+    settings: LimitRecoverySettings,
+  ) {
     const root = threadTempRoot(config.stateDir, path);
-    const names = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+    // A linked root would send the sweep into whatever it points at.
+    const realRoot = yield* fs.realPath(root).pipe(Effect.orElseSucceed(() => null));
+    if (realRoot !== path.join(yield* fs.realPath(config.stateDir), path.basename(root))) return;
+    const names = yield* fs
+      .readDirectory(root)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
     if (names.length === 0) return;
+    const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
     const bound = new Set(
-      (yield* projections.getThreadWorktreePaths({ includeArchived: true })).map((binding) =>
+      bindings.map((binding) =>
         path.basename(threadTempDirectory(config.stateDir, path, binding.threadId)),
       ),
     );
+    // The system empties its own temp folder; nothing empties this one while the worktree stays.
+    // A thread idle this long has no process left to miss it, and its next session makes it anew.
+    for (const binding of bindings) {
+      const folder = threadTempDirectory(config.stateDir, path, binding.threadId);
+      if (!names.includes(path.basename(folder))) continue;
+      const shell = yield* projections
+        .getThreadShell(binding.threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        shell !== null &&
+        threadIdle(shell, now, settings) &&
+        now - storageCleanupActivityAt(shell) > THREAD_TEMP_IDLE_MS
+      )
+        yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
+    }
     for (const name of names) {
-      if (bound.has(name)) continue;
+      // Only folders named as this server names them; anything else here is not its to delete.
+      if (bound.has(name) || !/^[0-9a-f]{16}$/.test(name)) continue;
       const folder = path.join(root, name);
       const modified = yield* fs.stat(folder).pipe(
         Effect.map((stat) => Option.getOrUndefined(stat.mtime)?.getTime()),
@@ -1406,14 +1490,37 @@ const make = Effect.gen(function* () {
       yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
     }
   });
+  // The lead asks, so its modes decide whether the project's own teardown command runs, as they
+  // do for a worktree an agent asks for.
+  const requestedProjectCommands = (
+    origin: OrchestrationV2ThreadShell["linkOrigin"],
+    leadId: ThreadId,
+  ): Effect.Effect<TaskFolders.ProjectCommands> => {
+    const link = TaskFolders.projectCommandsForLink(origin);
+    if (link !== "permitted") return Effect.succeed(link);
+    return projections.getThreadShell(leadId).pipe(
+      Effect.map((lead) =>
+        lead === null
+          ? "agent-below-full-access"
+          : TaskFolders.projectCommandsForAgent(
+              lead.linkOrigin,
+              lead,
+              settingsService.managedPolicy?.limits?.maxRuntimeMode,
+            ),
+      ),
+      // A lead that cannot be read might be below Full access.
+      Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
+    );
+  };
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
     entries: StorageCleanupReportEntry[],
     trigger: StorageCleanupReport["trigger"],
-    requested?: ThreadId,
-    findings: RemovalFindings = { cleaned: [], left: [], retry: false },
+    ask?: RemovalAsk,
+    findings: RemovalFindings = { cleaned: [], left: [], threadIds: [], retry: false },
   ) {
+    const requested = ask?.threadId;
     if (requested === undefined && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
       return { waiting: false, kept: [], retrying: false };
     let waiting = false;
@@ -1608,6 +1715,27 @@ const make = Effect.gen(function* () {
       });
       return { waiting, kept, retrying };
     }
+    // Asked again here, not only where the tool was called: a retry runs minutes later, and a
+    // thread attached to a group was never the lead's to clean up.
+    if (
+      ask !== undefined &&
+      requestedThread !== undefined &&
+      (requestedThread.groupParentThreadId !== ask.leadId ||
+        requestedThread.groupLaunchedByThreadId !== ask.leadId)
+    ) {
+      entries.push({
+        kind: "worktree",
+        outcome: "kept",
+        reason: "This thread is not a worker its lead launched",
+        path: requestedThread.worktreePath,
+        projectPath: null,
+        threadId: ask.threadId,
+        threadTitle: requestedThread.title,
+        bytes: null,
+        files: null,
+      });
+      return { waiting, kept, retrying };
+    }
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
@@ -1688,6 +1816,7 @@ const make = Effect.gen(function* () {
         : worktreeSettlementChain(thread, threadsById, now, serverSettings);
       const settledThread = settlementChain.at(-1);
       const members = deleted ? [thread, ...group] : group;
+      if (requested !== undefined) findings.threadIds.push(...members.map((member) => member.id));
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : snapshot.projects.find((entry) => entry.id === thread.projectId);
@@ -1744,13 +1873,28 @@ const make = Effect.gen(function* () {
         );
         const settleScriptMayRun =
           settledMomentsAgo || members.some((member) => pendingSettleScripts.has(member.id));
+        // The snapshot takes seconds to read, and a turn that started since owns what it started.
+        const stillAsSeen = Effect.forEach(group, (member) =>
+          projections.getThreadShell(member.id),
+        ).pipe(
+          Effect.map((shells) =>
+            shells.every(
+              (shell, index) =>
+                shell !== null &&
+                shell.activeRunId === null &&
+                storageCleanupActivityAt(shell) === storageCleanupActivityAt(group[index]!),
+            ),
+          ),
+          Effect.orElseSucceed(() => false),
+        );
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings))) {
           // A server the worker left running is itself the pending work, and would hold the
           // worktree for good. Its exit clears the task, so the retry finds the thread idle.
           if (
             requested !== undefined &&
             !settleScriptMayRun &&
-            group.every((member) => storageCleanupThreadIdle(member, now, serverSettings, true))
+            group.every((member) => storageCleanupThreadIdle(member, now, serverSettings, true)) &&
+            (yield* stillAsSeen)
           )
             yield* stopThreadServers(
               members.map((member) => member.id),
@@ -1769,6 +1913,8 @@ const make = Effect.gen(function* () {
         if (settledMomentsAgo) return keep(waitForStop("settled moments ago"));
         // After the settle checks: a settle script runs in a terminal of the thread it settles.
         if (requested !== undefined) {
+          if (!(yield* stillAsSeen))
+            return keep(waitForStop("thread activity changed since check"));
           yield* stopThreadProcesses(
             members.map((member) => member.id),
             findings,
@@ -1971,6 +2117,16 @@ const make = Effect.gen(function* () {
         ) {
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
+          // A lead asks for its worker's checkout, and this removes every checkout in the folder.
+          if (ask !== undefined) {
+            const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
+            for (const binding of bindings) {
+              if (members.some((member) => member.id === binding.threadId)) continue;
+              const bound = yield* canonical(binding.worktreePath);
+              if (guardedPaths.some((root) => pathKey(root) === bound || inside(root, bound)))
+                return keep("task folder holds another thread's checkout");
+            }
+          }
           return yield* withWorkspaceLease(
             worktreePath,
             Effect.gen(function* () {
@@ -1984,7 +2140,10 @@ const make = Effect.gen(function* () {
                 root: taskFolder.root,
                 force: false,
                 forget: deleted,
-                projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+                projectCommands:
+                  ask === undefined
+                    ? TaskFolders.projectCommandsForLink(thread.linkOrigin)
+                    : requestedProjectCommands(thread.linkOrigin, ask.leadId),
                 inspect: (checkout) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
                     Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
@@ -2204,7 +2363,7 @@ const make = Effect.gen(function* () {
         if (requested !== undefined) {
           const blockedBeforeNested = yield* blockedSinceCheck();
           if (blockedBeforeNested !== null) return keep(blockedBeforeNested);
-          yield* removeNestedWorktrees(worktreePath, findings);
+          yield* removeNestedWorktrees(worktreePath, settings, findings);
         }
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
@@ -2275,8 +2434,15 @@ const make = Effect.gen(function* () {
         ),
       );
       // Whichever path removed the folder, and a folder that was already gone.
-      if (!(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))))
-        yield* removeThreadTemp(members.map((member) => member.id));
+      // Under the lease a resuming turn takes to recreate the checkout, so a session that just
+      // opened in it keeps the folder it was given.
+      yield* withWorkspaceLease(
+        worktreePath,
+        Effect.gen(function* () {
+          if (!(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))))
+            yield* removeThreadTemp(members.map((member) => member.id));
+        }),
+      );
       if (requested !== undefined && entries.length === entriesBefore)
         entries.push({ ...entry, outcome: "removed", reason: "The worktree is already removed" });
     }
@@ -2526,7 +2692,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    yield* sweepThreadTemp(now).pipe(Effect.ignore);
+    yield* sweepThreadTemp(now, serverSettings).pipe(Effect.ignore);
     deletedWorktreeWaits = deletedWorktrees.waiting;
     keptDeletedWorktrees = deletedWorktrees.kept;
     sweptDeletions = deletionsAtStart;
@@ -2615,13 +2781,20 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     findings: RemovalFindings,
   ) {
-    for (const server of yield* threadServers([threadId]))
+    const threadIds = findings.threadIds.length === 0 ? [threadId] : findings.threadIds;
+    for (const server of yield* threadServers(threadIds))
       findings.left.push(`server ${server.url} is still running (pid ${server.pid})`);
     for (const terminal of yield* terminals.listMetadata)
-      if (terminal.threadId === threadId && terminalOpen(terminal))
+      if (
+        threadIds.includes(terminal.threadId as ThreadId) &&
+        terminalOpen(terminal) &&
+        terminal.openedByServer === true
+      )
         findings.left.push(`terminal ${terminal.label} is still open`);
-    const temp = threadTempDirectory(config.stateDir, path, threadId);
-    if ((yield* fs.readDirectory(temp).pipe(Effect.orElseSucceed(() => []))).length > 0) {
+    for (const memberId of threadIds) {
+      const temp = threadTempDirectory(config.stateDir, path, memberId);
+      if ((yield* fs.readDirectory(temp).pipe(Effect.orElseSucceed(() => []))).length === 0)
+        continue;
       const size = yield* measureWorktree(temp).pipe(Effect.orElseSucceed(() => null));
       findings.left.push(
         `temp folder ${temp}${size?.bytes == null ? "" : ` (${(size.bytes / 1e6).toFixed(1)} MB)`}, removed with the worktree`,
@@ -2629,21 +2802,17 @@ const make = Effect.gen(function* () {
     }
   });
   const removeRequested = Effect.fn("StorageCleanup.removeRequested")(function* (
-    threadId: ThreadId,
+    ask: RemovalAsk,
     retry: boolean,
   ) {
+    const threadId = ask.threadId;
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
     const entries: StorageCleanupReportEntry[] = [];
-    const findings: RemovalFindings = { cleaned: [], left: [], retry };
-    const run = yield* cleanWorktrees(
-      serverSettings,
-      now,
-      entries,
-      "manual",
-      threadId,
-      findings,
-    ).pipe(Effect.result);
+    const findings: RemovalFindings = { cleaned: [], left: [], threadIds: [], retry };
+    const run = yield* cleanWorktrees(serverSettings, now, entries, "manual", ask, findings).pipe(
+      Effect.result,
+    );
     yield* leftBehind(threadId, findings).pipe(Effect.ignore);
     if (run._tag === "Failure") {
       yield* Effect.logWarning("requested worktree removal failed", {
@@ -2681,7 +2850,7 @@ const make = Effect.gen(function* () {
         | undefined,
     ) => {
       if (item !== undefined && "threadId" in item)
-        return removeRequested(item.threadId, item.retry).pipe(
+        return removeRequested(item, item.retry).pipe(
           Effect.exit,
           Effect.flatMap((exit) => Deferred.done(item.completion, exit)),
           Effect.asVoid,
@@ -2713,27 +2882,39 @@ const make = Effect.gen(function* () {
   });
 
   const requestRemoval = Effect.fn("StorageCleanup.requestRemoval")(function* (
-    threadId: ThreadId,
+    ask: RemovalAsk,
     retry = false,
   ) {
     const completion = yield* Deferred.make<RequestedWorktreeRemoval, ServerSettingsError>();
-    yield* worker.enqueue({ threadId, retry, completion });
+    yield* worker.enqueue({ ...ask, retry, completion });
     return yield* Deferred.await(completion);
   });
   // Callers run without a scope or activation, so the retry forks into the layer's own.
   const layerScope = yield* Scope.Scope;
   const activation = yield* ServerActivation;
-  const pendingRetries = new Set<ThreadId>();
+  // A worker given new work since the lead asked is no longer done: `false` ends its retries.
+  const pendingRetries = new Map<ThreadId, boolean>();
   const removeThreadWorktree = Effect.fn("StorageCleanup.removeThreadWorktree")(function* (
     threadId: ThreadId,
+    leadId: ThreadId,
   ) {
-    const result = yield* requestRemoval(threadId);
+    const ask = { threadId, leadId };
+    const result = yield* requestRemoval(ask);
     if (!result.retrying || pendingRetries.has(threadId)) return result;
-    pendingRetries.add(threadId);
+    pendingRetries.set(threadId, true);
     // A stopped server wakes its worker for one more short turn, so the first retry can still
     // find the thread busy.
     const retry = (attempt: number): Effect.Effect<void, ServerSettingsError> =>
-      requestRemoval(threadId, true).pipe(
+      Effect.suspend(() =>
+        pendingRetries.get(threadId) === true
+          ? requestRemoval(ask, true)
+          : Effect.succeed({
+              ...result,
+              outcome: "kept" as const,
+              retrying: false,
+              reason: "The thread got new work since the request",
+            }),
+      ).pipe(
         Effect.delay(SETTLE_SCRIPT_GRACE_MS + 15_000),
         Effect.tap((result) =>
           Effect.logInfo("storage cleanup retried a requested worktree removal", {
@@ -2788,6 +2969,14 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Stream.runForEach(events, (event) => {
+        // A message someone sent, not one the server wrote to wake the thread.
+        if (
+          event.type === "message.updated" &&
+          event.payload.role === "user" &&
+          event.payload.creationSource !== "server" &&
+          pendingRetries.has(event.payload.threadId)
+        )
+          pendingRetries.set(event.payload.threadId, false);
         if (event.type === "thread.deleted") deletions++;
         else if (
           event.type !== "provider-session.updated" ||
