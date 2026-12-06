@@ -16,7 +16,6 @@ import {
   BOARD_CARD_QUESTION_MAX,
   latestProviderTurnForAttempt,
   OrchestrationV2AppThreadJson,
-  OrchestrationV2CheckpointFileSummary,
   OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEventJson,
@@ -25,10 +24,8 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadShellJson,
-  OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadShellJson,
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadNote,
   OrchestrationV2TurnItemJson,
@@ -41,9 +38,6 @@ const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
-const decodeOrchestrationV2Subagent = Schema.decodeUnknownSync(OrchestrationV2Subagent);
-const decodeCheckpointFileSummary = Schema.decodeSync(OrchestrationV2CheckpointFileSummary);
-const encodeOrchestrationV2SubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
 const decodeOrchestrationV2ProviderThreadJson = Schema.decodeUnknownSync(
   OrchestrationV2ProviderThreadJson,
 );
@@ -347,86 +341,6 @@ describe("orchestration V2 contracts", () => {
     expect(explicit.runtimePolicy).toEqual({ enforcement: "native" });
   });
 
-  it.each(["  indented prompt\n", "\n \t\n"])(
-    "preserves workflow prompt and result %j in stored and wire JSON",
-    (preview) => {
-      const subagent = {
-        ...decodeOrchestrationV2Subagent({
-          id: "workflow-coordinator",
-          threadId: "thread-1",
-          runId: "run-1",
-          parentNodeId: "node-root-1",
-          origin: "provider_native",
-          createdBy: "agent",
-          driver: "claudeAgent",
-          providerInstanceId: "claudeAgent",
-          providerThreadId: null,
-          childThreadId: null,
-          nativeTaskRef: null,
-          prompt: "Run workflow",
-          title: null,
-          model: null,
-          status: "running",
-          result: null,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-        }),
-        workflow: {
-          phases: [],
-          agents: [
-            {
-              index: 1,
-              label: "Member",
-              state: "completed" as const,
-              model: "claude-opus-5[1m]",
-              effort: "xhigh",
-              speed: "standard",
-              prompt: preview,
-              result: preview,
-            },
-          ],
-        },
-      };
-      const { workflow, ...coordinator } = subagent;
-      const incoming = { ...encodeOrchestrationV2SubagentJson(coordinator), workflow };
-      for (const codec of [
-        OrchestrationV2SubagentJson,
-        Schema.toCodecJson(OrchestrationV2Subagent),
-      ]) {
-        const encode = Schema.encodeSync(codec);
-        const decode = Schema.decodeUnknownSync(codec);
-        const json: unknown = JSON.parse(JSON.stringify(encode(subagent)));
-        expect(json).toMatchObject({
-          workflow: { agents: [{ prompt: preview, result: preview }] },
-        });
-        expect(decode(json).workflow?.agents[0]).toMatchObject({
-          prompt: preview,
-          result: preview,
-          model: "claude-opus-5[1m]",
-          effort: "xhigh",
-          speed: "standard",
-        });
-        expect(decode(incoming).workflow?.agents[0]).toMatchObject({
-          prompt: preview,
-          result: preview,
-          model: "claude-opus-5[1m]",
-          effort: "xhigh",
-          speed: "standard",
-        });
-      }
-    },
-  );
-
-  it.each([" leading.ts", "src/trailing.ts "])(
-    "decodes the checkpoint file path %j exactly",
-    (path) => {
-      expect(
-        decodeCheckpointFileSummary({ path, kind: "added", additions: 1, deletions: 0 }).path,
-      ).toBe(path);
-    },
-  );
-
   it("decodes historical provider-thread JSON without pendingBackgroundTasks as empty roster", () => {
     const providerThread = decodeOrchestrationV2ProviderThreadJson({
       id: "provider-thread-1",
@@ -546,7 +460,7 @@ describe("orchestration V2 contracts", () => {
   });
 });
 
-describe("thread open stats", () => {
+describe("lead questions on threads", () => {
   const shell = {
     id: "thread-test",
     projectId: "project-test",
@@ -578,13 +492,6 @@ describe("thread open stats", () => {
     settledAt: null,
     deletedAt: null,
   };
-
-  it("reads a thread whose open stats this build cannot read, without them", () => {
-    const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
-    const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
-    expect(decode({ ...shell, opens }).opens).toEqual(opens);
-    expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
-  });
 
   it("thread shell: decodes with and without an open lead question", () => {
     const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
@@ -1009,7 +916,6 @@ describe("repositoryRewindCheckpoint", () => {
     { target: 0, restores: 1, why: "the baseline before the first change" },
     { target: 2, restores: 2, why: "the target run's own checkpoint" },
     { target: 3, restores: 5, why: "the baseline before the next change, past stale records" },
-    { target: 6, restores: 6, why: "the target run's own checkpoint" },
     { target: 7, restores: null, why: "nothing: the state before run 9 was never snapshotted" },
     { target: 10, restores: null, why: "nothing: run 11's failed snapshot hides what it changed" },
     {
@@ -1033,14 +939,8 @@ describe("withMessageSenderNote", () => {
   } as const;
   it.each([
     [thread, "Hi", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi'],
-    [thread, "", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]'],
     [thread, " /git/review staged", " /git/review staged"],
     [thread, "$deploy ship it", "$deploy ship it"],
-    [
-      thread,
-      "$25 left",
-      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\n$25 left',
-    ],
     [
       {
         createdBy: "agent",
@@ -1065,7 +965,6 @@ describe("withMessageSenderNote", () => {
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
-    [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
   });

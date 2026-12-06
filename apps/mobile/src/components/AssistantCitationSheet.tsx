@@ -70,7 +70,7 @@ export function AssistantCitationSheet(props: {
   };
   return (
     <Sheet
-      title={gt("Quote", { $context: "noun, a quoted passage" })}
+      title={gt({ context: "noun, a quoted passage" })`Quote`}
       onClose={() => props.onClose(keptComment)}
     >
       <KeyboardAvoidingView
@@ -111,7 +111,7 @@ export function AssistantCitationSheet(props: {
             </Text>
           </View>
           {!editor && citation.comment ? (
-            <ListSection title={gt("Comment", { $context: "noun" })}>
+            <ListSection title={gt({ context: "noun" })`Comment`}>
               <Text selectable textRole="body" className="px-4 py-3 text-foreground">
                 {citation.comment}
               </Text>
@@ -120,7 +120,7 @@ export function AssistantCitationSheet(props: {
           <ListSection>
             <ListActionRow
               icon="arrow.up.right"
-              label={gt("Go to message")}
+              label={gt`Go to message`}
               onPress={() => {
                 props.onClose(keptComment);
                 openCitationSource(citation);
@@ -128,7 +128,7 @@ export function AssistantCitationSheet(props: {
             />
             <ListActionRow
               icon="doc.on.doc"
-              label={gt("Copy quote")}
+              label={gt`Copy quote`}
               onPress={() => copyTextWithHaptic(citation.text)}
             />
           </ListSection>
@@ -136,8 +136,8 @@ export function AssistantCitationSheet(props: {
             <View className="gap-2">
               <AppTextInput
                 ref={commentRef}
-                accessibilityLabel={gt("Comment on quote")}
-                placeholder={gt("Add an optional comment…")}
+                accessibilityLabel={gt`Comment on quote`}
+                placeholder={gt`Add an optional comment…`}
                 multiline
                 autoFocus={editor.fresh}
                 maxLength={ASSISTANT_CITATION_MAX_COMMENT_LENGTH}
@@ -161,7 +161,7 @@ export function AssistantCitationSheet(props: {
           >
             <View className="flex-1">
               <Button
-                label={editor.fresh ? gt("Cancel") : gt("Remove")}
+                label={editor.fresh ? gt`Cancel` : gt`Remove`}
                 tone="secondary"
                 size="compact"
                 onPress={editor.onRemove}
@@ -169,7 +169,7 @@ export function AssistantCitationSheet(props: {
             </View>
             <View>
               <Button
-                label={gt("Save")}
+                label={gt`Save`}
                 tone={editor.onSaveAndSend ? "secondary" : "primary"}
                 size="compact"
                 disabled={tooLong}
@@ -178,7 +178,7 @@ export function AssistantCitationSheet(props: {
             </View>
             {editor.onSaveAndSend ? (
               <IconButton
-                accessibilityLabel={gt("Save and send")}
+                accessibilityLabel={gt`Save and send`}
                 icon="arrow.up"
                 variant="primary"
                 disabled={tooLong}

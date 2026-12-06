@@ -6,7 +6,7 @@ import type {
   OrchestrationV2BoardTopic,
   ThreadId,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { msg, part, plural } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
@@ -28,9 +28,7 @@ export function presentBoardTopic(
       topic.editCount === 0
         ? null
         : resolve(
-            msg("{count, plural, one {edited {count} time} other {edited {count} times}}", {
-              count: topic.editCount,
-            }),
+            msg`${plural({ count: topic.editCount }, { one: part`edited ${{ count: topic.editCount }} time`, other: part`edited ${{ count: topic.editCount }} times` })}`,
           ),
     updated: topicUpdatedSince(topic, viewedAt),
     authorLeft: !topic.authorInGroup,
@@ -62,24 +60,24 @@ export function presentBoardCardState(
 ): string {
   if (waitsOnLead) {
     return resolve(
-      msg("Waiting on lead", {
-        $context: "board card state: a worker agent waits for its group lead's answer",
-      }),
+      msg({
+        context: "board card state: a worker agent waits for its group lead's answer",
+      })`Waiting on lead`,
     );
   }
   switch (state) {
     case "working":
-      return resolve(msg("Working", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Working`);
     case "needs_input":
-      return resolve(msg("Needs input", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Needs input`);
     case "done":
-      return resolve(msg("Done", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Done`);
     case "failed":
-      return resolve(msg("Failed", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Failed`);
     case "stopped":
-      return resolve(msg("Stopped", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Stopped`);
     case "idle":
-      return resolve(msg("Not started", { $context: "board card state" }));
+      return resolve(msg({ context: "board card state" })`Not started`);
   }
 }
 
@@ -114,12 +112,12 @@ export function presentBoardCardPullRequest(
   resolve: MessageResolver = m,
 ): string | null {
   if (pullRequest.state === null) return null;
-  if (pullRequest.state === "merged") return resolve(msg("merged", { $context: "pull request" }));
-  if (pullRequest.state === "closed") return resolve(msg("closed", { $context: "pull request" }));
-  if (pullRequest.isDraft) return resolve(msg("draft", { $context: "pull request" }));
+  if (pullRequest.state === "merged") return resolve(msg({ context: "pull request" })`merged`);
+  if (pullRequest.state === "closed") return resolve(msg({ context: "pull request" })`closed`);
+  if (pullRequest.isDraft) return resolve(msg({ context: "pull request" })`draft`);
   if (pullRequest.reviewDecision === "changes-requested") return resolve(msg("changes requested"));
   if (pullRequest.reviewDecision === "approved") return resolve(msg("approved"));
   if (pullRequest.checksState === "failing") return resolve(msg("checks failing"));
   if (pullRequest.checksState === "pending") return resolve(msg("checks running"));
-  return resolve(msg("open", { $context: "pull request" }));
+  return resolve(msg({ context: "pull request" })`open`);
 }

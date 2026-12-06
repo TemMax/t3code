@@ -4,7 +4,7 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, part, plural } from "gt-react";
 import { BotIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -32,10 +32,7 @@ export function PendingAgentNotes(props: {
       <div className="flex w-full min-w-0 flex-col rounded-2xl bg-message text-sm">
         <FoldedMessageHeader
           icon={BotIcon}
-          label={gt(
-            "{count, plural, one {Agents · {count} message} other {Agents · {count} messages}}",
-            { count: props.count },
-          )}
+          label={gt`${plural({ count: props.count }, { one: part`Agents · ${{ count: props.count }} message`, other: part`Agents · ${{ count: props.count }} messages` })}`}
           fitLabel
           summary=""
           expanded={expanded}
@@ -87,7 +84,7 @@ function PendingAgentNotesBody(props: {
     shells.filter((shell) => shell.environmentId === environmentId).map((s) => [s.id, s.title]),
   );
   const { groups } = presentPendingAgentNotes({ notes, titleOf: (id) => titleById.get(id) });
-  const agentLabel = gt("Agent", { $context: "sender of a message from another agent" });
+  const agentLabel = gt({ context: "sender of a message from another agent" })`Agent`;
 
   return (
     <ul className="flex max-h-96 flex-col gap-3 overflow-auto px-3 pb-3">

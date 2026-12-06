@@ -1,4 +1,4 @@
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import type { EnvironmentId, PromptStashAttachment, PromptStashSummary } from "@t3tools/contracts";
@@ -10,12 +10,35 @@ import { RelativeTime } from "../RelativeTime";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
+import { markdownProseDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { stashMenuItemId, type StashMenuItem } from "../../promptStash/promptStashSync.logic";
 import { ComposerBanner } from "./ComposerBanner";
 
 const SNIPPET_MAX_CHARS = 90;
 const THUMBNAIL_LIMIT = 3;
+const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
+const snippetGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// A stash action can close the menu before the held key stops repeating.
+function suppressHeldKey(key: "Backspace" | "Enter", composerForm: HTMLFormElement | null) {
+  const heldKey = new AbortController();
+  const capture = { capture: true, signal: heldKey.signal };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== key) return;
+    // A fresh press also clears the listener if the browser missed the keyup.
+    if (event.type === "keyup" || !event.repeat) {
+      heldKey.abort();
+      return;
+    }
+    if (!(event.target instanceof Node && composerForm?.contains(event.target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener("keydown", onKey, capture);
+  window.addEventListener("keyup", onKey, capture);
+  window.addEventListener("blur", () => heldKey.abort(), { signal: heldKey.signal });
+}
 
 /** A bare local entry still works here, so callers that only know local entries pass those. */
 type StashMenuEntry = PromptStashEntry | StashMenuItem;
@@ -61,15 +84,17 @@ export function stashEntrySnippet(
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    // Never end on a lone high surrogate, the first half of an emoji.
-    const last = trimmed.charCodeAt(SNIPPET_MAX_CHARS - 1);
-    const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_MAX_CHARS - 1 : SNIPPET_MAX_CHARS;
+    const end =
+      snippetGraphemes.segment(trimmed).containing(SNIPPET_MAX_CHARS)?.index ?? SNIPPET_MAX_CHARS;
     return `${trimmed.slice(0, end).trimEnd()}…`;
   }
   const storedImageCount = isServerSummary(entry)
     ? entry.attachments.filter((attachment) => attachment.type === "image").length
     : entry.attachments.length;
-  const imageCount = storedImageCount + entry.droppedImageNames.length;
+  const imageCount =
+    storedImageCount +
+    missingImageCount(entry) +
+    (isServerSummary(entry) ? 0 : (entry.pendingImageCount ?? 0));
   const fileCount = stashedFileCount(entry);
   const attachmentCount = imageCount + fileCount;
   if (attachmentCount === 0) {
@@ -77,21 +102,33 @@ export function stashEntrySnippet(
   }
   if (imageCount > 0 && fileCount > 0) {
     return resolve(
-      msg("{count, plural, one {({count} attachment)} other {({count} attachments)}}", {
-        count: attachmentCount,
-      }),
+      msg`${plural(
+        { count: attachmentCount },
+        {
+          one: part`(${{ count: attachmentCount }} attachment)`,
+          other: part`(${{ count: attachmentCount }} attachments)`,
+        },
+      )}`,
     );
   }
   return fileCount > 0
     ? resolve(
-        msg("{count, plural, one {({count} file)} other {({count} files)}}", {
-          count: attachmentCount,
-        }),
+        msg`${plural(
+          { count: attachmentCount },
+          {
+            one: part`(${{ count: attachmentCount }} file)`,
+            other: part`(${{ count: attachmentCount }} files)`,
+          },
+        )}`,
       )
     : resolve(
-        msg("{count, plural, one {({count} image)} other {({count} images)}}", {
-          count: attachmentCount,
-        }),
+        msg`${plural(
+          { count: attachmentCount },
+          {
+            one: part`(${{ count: attachmentCount }} image)`,
+            other: part`(${{ count: attachmentCount }} images)`,
+          },
+        )}`,
       );
 }
 
@@ -167,6 +204,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
     entries.find((entry) => stashMenuEntryId(entry) === highlightedId) ?? entries[0];
   const highlightedEntryId = highlightedEntry ? stashMenuEntryId(highlightedEntry) : null;
   const drawerRef = useRef<HTMLDivElement>(null);
+  const focusBeforeOpenRef = useRef<HTMLElement | null>(null);
 
   // Both listeners read entries, highlight and callbacks at event time, so they subscribe
   // once for the menu's lifetime instead of on every highlight change.
@@ -191,7 +229,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
       (target !== document.body &&
         !(target instanceof Element && target.closest('[data-prompt-stash-badge="true"]')) &&
         !drawer.contains(target) &&
-        !composerFormRef.current?.querySelector('textarea, [role="textbox"]')?.contains(target))
+        !composerFormRef.current?.querySelector(COMPOSER_TEXTBOX_SELECTOR)?.contains(target))
     ) {
       return;
     }
@@ -199,10 +237,13 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
       event.preventDefault();
       event.stopPropagation();
       onClose();
+      const focusBeforeOpen = focusBeforeOpenRef.current;
+      if (focusBeforeOpen?.isConnected) focusBeforeOpen.focus({ preventScroll: true });
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (entries.length === 0) return;
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
       const currentIndex = entries.findIndex(
@@ -222,13 +263,30 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
       return;
     }
     if (event.key === "Enter") {
-      // Let the delete button handle Enter instead of restoring its row.
-      if (event.target instanceof HTMLElement && event.target.closest("button[aria-label]")) {
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+        // A focused restore button would otherwise fire its native click.
+        if (
+          target instanceof Element &&
+          drawer.contains(target) &&
+          target.closest("[data-stash-restore]")
+        ) {
+          event.preventDefault();
+        }
+        return;
+      }
+      // Enter on a restore button follows the highlight, which can move without focus.
+      if (
+        drawer.contains(target) &&
+        target instanceof Element &&
+        target.closest("button[aria-label]:not([data-stash-restore])")
+      ) {
         return;
       }
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
+      suppressHeldKey("Enter", composerFormRef.current);
       onRestore(highlightedEntry);
       return;
     }
@@ -236,12 +294,34 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
+      suppressHeldKey("Backspace", composerFormRef.current);
       onDelete(highlightedEntry);
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes capture-phase pointerdown and keydown listeners for outside close and keyboard navigation
+  const focusOnOpen = useEffectEvent(() => {
+    const drawer = drawerRef.current;
+    const active = document.activeElement;
+    if (!drawer || !active || active === document.body || drawer.contains(active)) return;
+    // StrictMode replays this effect after focus has moved, so keep the first opener.
+    if (active instanceof HTMLElement && !focusBeforeOpenRef.current) {
+      focusBeforeOpenRef.current = active;
+    }
+    if (active.closest('[data-prompt-stash-badge="true"], [role="dialog"], [role="alertdialog"]')) {
+      return;
+    }
+    const textbox = composerFormRef.current?.querySelector<HTMLElement>(COMPOSER_TEXTBOX_SELECTOR);
+    if (textbox?.contains(active)) return;
+    const disabledSelector =
+      ':disabled, [aria-disabled="true"], [aria-readonly="true"], [contenteditable="false"]';
+    if (textbox && !textbox.matches(disabledSelector)) textbox.focus({ preventScroll: true });
+    if (!textbox?.contains(document.activeElement)) drawer.focus({ preventScroll: true });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves initial focus when opened from outside the composer and subscribes capture-phase listeners
   useEffect(() => {
+    focusOnOpen();
     const onPointerDown = (event: PointerEvent) => closeOnOutsidePointer(event);
     const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -255,12 +335,13 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
   return (
     <ComposerBanner.Root
       ref={drawerRef}
-      className="flex min-h-0 flex-col after:shrink-0"
+      tabIndex={-1}
+      className="flex min-h-0 flex-col focus:outline-none after:shrink-0"
       data-composer-stash-drawer="true"
     >
       <ComposerBanner.Row
         render={<button type="button" />}
-        aria-label={gt("Close stash")}
+        aria-label={gt`Close stash`}
         aria-expanded="true"
         onPointerDown={(event) => event.preventDefault()}
         onClick={onClose}
@@ -269,7 +350,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
           <BookmarkIcon />
         </ComposerBanner.Icon>
         <ComposerBanner.Content className="text-muted-foreground">
-          {gt("Stash", { $context: "noun, saved prompts set aside for later" })}
+          {gt({ context: "noun, saved prompts set aside for later" })`Stash`}
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           <ComposerBanner.Count>{entries.length}</ComposerBanner.Count>
@@ -277,7 +358,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
         </ComposerBanner.Actions>
       </ComposerBanner.Row>
       <ComposerBanner.Scroll className="flex flex-col">
-        <ComposerBanner.Children render={<ul role="list" />} aria-label={gt("Stashed prompts")}>
+        <ComposerBanner.Children render={<ul role="list" />} aria-label={gt`Stashed prompts`}>
           {entries.length === 0 ? (
             <ComposerBanner.Row render={<li />}>
               <ComposerBanner.Icon />
@@ -325,9 +406,10 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
                   <ComposerBanner.Content>
                     <button
                       type="button"
-                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
+                      className="min-w-0 flex-1 cursor-pointer truncate text-start text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
                       data-stash-restore={id}
-                      aria-label={gt("Restore stashed prompt: {snippet}", { snippet })}
+                      dir={markdownProseDirection(snippet)}
+                      aria-label={gt`Restore stashed prompt: ${{ snippet }}`}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => onRestore(entry)}
                     >
@@ -337,27 +419,36 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
                   <ComposerBanner.Actions>
                     {pendingImageCount ? (
                       <span className="shrink-0 text-muted-foreground">
-                        {gt(
-                          "{count, plural, one {saving {count} image…} other {saving {count} images…}}",
+                        {gt`${plural(
                           { count: pendingImageCount },
-                        )}
+                          {
+                            one: part`saving ${{ count: pendingImageCount }} image…`,
+                            other: part`saving ${{ count: pendingImageCount }} images…`,
+                          },
+                        )}`}
                       </span>
                     ) : (
                       <>
                         {missingImages > 0 ? (
                           <span className="shrink-0 text-warning-foreground">
-                            {gt(
-                              "{count, plural, one {{count} image dropped} other {{count} images dropped}}",
+                            {gt`${plural(
                               { count: missingImages },
-                            )}
+                              {
+                                one: part`${{ count: missingImages }} image dropped`,
+                                other: part`${{ count: missingImages }} images dropped`,
+                              },
+                            )}`}
                           </span>
                         ) : null}
                         {missingFiles > 0 ? (
                           <span className="shrink-0 text-warning-foreground">
-                            {gt(
-                              "{count, plural, one {{count} file dropped} other {{count} files dropped}}",
+                            {gt`${plural(
                               { count: missingFiles },
-                            )}
+                              {
+                                one: part`${{ count: missingFiles }} file dropped`,
+                                other: part`${{ count: missingFiles }} files dropped`,
+                              },
+                            )}`}
                           </span>
                         ) : null}
                       </>
@@ -377,7 +468,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
                     </time>
                     <ComposerBanner.Dismiss
                       className="z-10"
-                      aria-label={gt("Delete stashed prompt")}
+                      aria-label={gt`Delete stashed prompt`}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => onDelete(entry)}
                     />

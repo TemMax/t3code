@@ -117,7 +117,7 @@ export function ThreadBoardCard(props: {
     <View className="mb-3 rounded-2xl border border-border px-4">
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Open {title}", { title: card.title })}
+        accessibilityLabel={gt`Open ${{ title: card.title }}`}
         className="min-h-11 justify-center pt-1"
         onPress={() => props.onOpenThread(card.threadId)}
       >
@@ -141,11 +141,8 @@ export function ThreadBoardCard(props: {
               accessibilityRole="button"
               accessibilityLabel={
                 status === null
-                  ? gt("Open pull request {number}", { number: pullRequest.number })
-                  : gt("Open pull request {number}, {status}", {
-                      number: pullRequest.number,
-                      status,
-                    })
+                  ? gt`Open pull request ${{ number: pullRequest.number }}`
+                  : gt`Open pull request ${{ number: pullRequest.number }}, ${{ status }}`
               }
               className="min-h-11 justify-center"
               onPress={() => props.onOpenPullRequest(pullRequest.url)}
@@ -160,7 +157,7 @@ export function ThreadBoardCard(props: {
         })}
         {card.archived ? (
           <Text className="text-sm text-foreground-muted">
-            {gt("Archived", { $context: "board card, the worker thread is archived" })}
+            {gt({ context: "board card, the worker thread is archived" })`Archived`}
           </Text>
         ) : null}
       </View>
@@ -185,7 +182,7 @@ export function ThreadBoardCard(props: {
           onPress={() => setBriefExpanded((expanded) => !expanded)}
         >
           <Text className="text-sm text-foreground-muted">
-            {briefExpanded ? gt("Show less") : gt("Show more")}
+            {briefExpanded ? gt`Show less` : gt`Show more`}
           </Text>
         </Pressable>
       ) : null}

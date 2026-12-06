@@ -16,22 +16,22 @@ export function ChatWidthAppearanceSection() {
   }> = [
     {
       value: "comfortable",
-      label: gt("Comfortable"),
-      description: gt("Messages keep a readable width on large screens."),
+      label: gt`Comfortable`,
+      description: gt`Messages keep a readable width on large screens.`,
     },
     {
       value: "wide",
-      label: gt("Wide"),
-      description: gt("Messages grow wider on tablets and in landscape."),
+      label: gt`Wide`,
+      description: gt`Messages grow wider on tablets and in landscape.`,
     },
     {
       value: "full",
-      label: gt("Full", { $context: "chat width" }),
-      description: gt("Messages use the whole width of the screen."),
+      label: gt({ context: "chat width" })`Full`,
+      description: gt`Messages use the whole width of the screen.`,
     },
   ];
   return (
-    <SettingsSection title={gt("Chat width")} footer={gt("The composer keeps its width.")}>
+    <SettingsSection title={gt`Chat width`} footer={gt`The composer keeps its width.`}>
       <View accessibilityRole="radiogroup">
         {choices.map((choice, index) => (
           <SettingsChoiceRow

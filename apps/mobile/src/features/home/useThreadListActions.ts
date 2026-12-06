@@ -9,7 +9,7 @@ import { resolveThreadGroupFor } from "@t3tools/client-runtime/state/thread-grou
 import { AuthOrchestrationOperateScope, type ThreadPinScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
-import { msg } from "gt-react-native";
+import { msg, part, plural } from "gt-react-native";
 import { useRef } from "react";
 
 import { withThreadDismissal } from "./thread-dismissal";
@@ -281,14 +281,12 @@ function confirmThreadDeletion(
   const title = m(msg("Delete thread?"));
   const group = resolveLeadGroup(thread);
   const message = `${m(
-    msg("“{title}” will be permanently deleted, including its terminal history.", {
-      title: thread.title,
-    }),
+    msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
   )}${group ? ` ${groupLeadDeleteDetail(group.workers.length)}` : ""}`;
   Dialog.confirm({
     title,
     message,
-    confirmText: m(msg("Delete", { $context: "verb, confirms deleting a thread" })),
+    confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
     onConfirm: () => {
       void executeAction("delete", thread);
@@ -356,7 +354,7 @@ export function useThreadListActions(): {
         Dialog.confirm({
           title: m(msg("Archive thread?")),
           message: groupLeadArchiveDetail(group.workers.length),
-          confirmText: m(msg("Archive", { $context: "verb, confirms archiving a thread" })),
+          confirmText: m(msg({ context: "verb, confirms archiving a thread" })`Archive`),
           onConfirm: () => resolve(true),
           onCancel: () => resolve(false),
         }),
@@ -374,7 +372,19 @@ export function useThreadListActions(): {
     return ThreadUndo.executeThreadUndo(
       plan,
       async (step) => {
-        if (cancelledOnDevice) return true;
+        if (
+          cancelledOnDevice &&
+          !ThreadUndo.restoresAfterDeviceCancel(
+            step,
+            appAtomRegistry
+              .get(environmentThreadShells.threadShellsAtom)
+              .find(
+                (shell) => shell.environmentId === thread.environmentId && shell.id === thread.id,
+              ),
+          )
+        ) {
+          return true;
+        }
         switch (step.action) {
           case "unsettle":
             return unsettleThread(thread, step.restoreUnsettledAt, (value) => {
@@ -497,10 +507,7 @@ export function useThreadListActions(): {
         Dialog.confirm({
           title: m(msg("Settle the whole group?")),
           message: m(
-            msg(
-              "{count, plural, one {{count} thread in this group is still working.} other {{count} threads in this group are still working.}}",
-              { count: plan.working },
-            ),
+            msg`${plural({ count: plan.working }, { one: part`${{ count: plan.working }} thread in this group is still working.`, other: part`${{ count: plan.working }} threads in this group are still working.` })}`,
           ),
           confirmText: m(msg("Settle group")),
           onConfirm: () => resolve(true),
@@ -614,10 +621,7 @@ export function useThreadListActions(): {
       const count = plan.skipped.length;
       Dialog.alert(
         m(
-          msg(
-            "{count, plural, one {{count} thread could not be snoozed} other {{count} threads could not be snoozed}}",
-            { count },
-          ),
+          msg`${plural({ count }, { one: part`${{ count }} thread could not be snoozed`, other: part`${{ count }} threads could not be snoozed` })}`,
         ),
         m(msg("They stay active until their pending request is resolved.")),
       );
@@ -687,7 +691,7 @@ export function useThreadListActions(): {
     (await executeAction("unsettle", thread, undefined, restoreUnsettledAt, onSucceeded)) === true;
   const pinThread = async (
     thread: EnvironmentThreadShell,
-    options: { readonly orderKey?: string; readonly scope?: ThreadPinScope } = {},
+    options: { readonly orderKey?: string | null; readonly scope?: ThreadPinScope } = {},
   ) => {
     if (!checkThreadOperationPermission(thread, m(msg("Could not pin thread")))) return false;
     if (!environmentConfigLoaded(thread.environmentId)) {
@@ -708,7 +712,10 @@ export function useThreadListActions(): {
       if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
       if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
     }
-    const orderKey = options.orderKey ?? pinOrderKeyBetween(null, firstKey) ?? undefined;
+    const orderKey =
+      options.orderKey === undefined
+        ? (pinOrderKeyBetween(null, firstKey) ?? undefined)
+        : (options.orderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(thread.environmentId, thread.id));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(thread.environmentId, thread.id));
@@ -880,7 +887,7 @@ export function useThreadListActions(): {
     Dialog.prompt({
       title: m(msg("Rename thread")),
       initialValue: thread.title,
-      confirmText: m(msg("Rename", { $context: "verb, confirms renaming a thread" })),
+      confirmText: m(msg({ context: "verb, confirms renaming a thread" })`Rename`),
       onConfirm: commit,
     });
   };
@@ -1100,7 +1107,7 @@ export function useThreadListActions(): {
     pinThread: useStableCallback(
       (
         thread: EnvironmentThreadShell,
-        options?: { readonly orderKey?: string; readonly scope?: ThreadPinScope },
+        options?: { readonly orderKey?: string | null; readonly scope?: ThreadPinScope },
       ) => pinThread(liveThread(thread), options),
     ),
     unpinThread: useStableCallback((thread: EnvironmentThreadShell) =>

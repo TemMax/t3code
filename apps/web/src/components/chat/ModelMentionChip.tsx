@@ -175,7 +175,7 @@ export function ModelMentionChip(props: {
               kind="neutral"
               style={accent ? ({ "--context-chip-accent": accent } as CSSProperties) : undefined}
               render={<button type="button" />}
-              aria-label={gt("Model {label}. Change options", { label })}
+              aria-label={gt`Model ${{ label }}. Change options`}
               data-markdown-copy={props.source}
             />
           }
@@ -201,7 +201,7 @@ export function ModelMentionChip(props: {
       accent={accent}
       icon={icon}
       label={label}
-      accessibleLabel={gt("Model {label}", { label })}
+      accessibleLabel={gt`Model ${{ label }}`}
       copyMarkdown={props.source}
     >
       <div className="space-y-1 p-2 text-sm">

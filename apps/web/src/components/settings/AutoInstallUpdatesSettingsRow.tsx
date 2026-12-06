@@ -12,16 +12,14 @@ export function AutoInstallUpdatesSettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("auto-install-updates")}
-      description={gt(
-        "Downloads updates in the background and installs them once no agent is working and this computer has been idle for 5 minutes.",
-      )}
+      description={gt`Downloads updates in the background and installs them once no agent is working and this computer has been idle for 5 minutes.`}
       control={
         <Switch
           checked={enabled}
           onCheckedChange={(checked) =>
             void updateClientSettings({ autoInstallDesktopUpdates: Boolean(checked) })
           }
-          aria-label={gt("Automatically install updates")}
+          aria-label={gt`Automatically install updates`}
         />
       }
     />

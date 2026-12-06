@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 import { resolveBoardLeadKey, topicUpdatedSince } from "@t3tools/client-runtime/state/thread-board";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadGroupCandidate } from "@t3tools/client-runtime/state/thread-groups";
@@ -31,9 +31,7 @@ export function presentBoardTopic(
     editedLabel:
       topic.editCount > 0
         ? resolve(
-            msg("{count, plural, one {edited {count} time} other {edited {count} times}}", {
-              count: topic.editCount,
-            }),
+            msg`${plural({ count: topic.editCount }, { one: part`edited ${{ count: topic.editCount }} time`, other: part`edited ${{ count: topic.editCount }} times` })}`,
           )
         : null,
     updated: topicUpdatedSince(topic, viewedAt),
@@ -94,12 +92,12 @@ export function presentBoardCard(
   resolve: MessageResolver = m,
 ): BoardCardPresentation {
   const stateLabel = {
-    working: resolve(msg("Working", { $context: "board card state" })),
-    needs_input: resolve(msg("Needs input", { $context: "board card state" })),
-    done: resolve(msg("Done", { $context: "board card state" })),
-    failed: resolve(msg("Failed", { $context: "board card state" })),
-    stopped: resolve(msg("Stopped", { $context: "board card state" })),
-    idle: resolve(msg("Not started", { $context: "board card state" })),
+    working: resolve(msg({ context: "board card state" })`Working`),
+    needs_input: resolve(msg({ context: "board card state" })`Needs input`),
+    done: resolve(msg({ context: "board card state" })`Done`),
+    failed: resolve(msg({ context: "board card state" })`Failed`),
+    stopped: resolve(msg({ context: "board card state" })`Stopped`),
+    idle: resolve(msg({ context: "board card state" })`Not started`),
   }[card.state];
   // A worker's question is the lead's to answer, so the card names the lead, not the user.
   const waitsOnLead =
@@ -109,9 +107,9 @@ export function presentBoardCard(
   return {
     stateLabel: waitsOnLead
       ? resolve(
-          msg("Waiting on lead", {
-            $context: "board card state: a worker agent waits for its group lead's answer",
-          }),
+          msg({
+            context: "board card state: a worker agent waits for its group lead's answer",
+          })`Waiting on lead`,
         )
       : stateLabel,
     dotClass: CARD_STATE_DOT[card.state],
@@ -119,7 +117,7 @@ export function presentBoardCard(
     pendingLabel:
       presentPendingRequest(card.pendingRequestKind, resolve) ??
       (card.question && !waitsOnLead
-        ? resolve(msg("waiting for an answer", { $context: "board card, agent waits on a reply" }))
+        ? resolve(msg({ context: "board card, agent waits on a reply" })`waiting for an answer`)
         : null),
     questionText: card.question?.text ?? null,
   };
@@ -133,8 +131,8 @@ export function presentPendingRequest(
   const approval =
     kind === "command" || kind === "file-read" || kind === "file-change" || kind === "permission";
   return approval
-    ? resolve(msg("waiting for approval", { $context: "board card, agent waits on a permission" }))
-    : resolve(msg("waiting for an answer", { $context: "board card, agent waits on a reply" }));
+    ? resolve(msg({ context: "board card, agent waits on a permission" })`waiting for approval`)
+    : resolve(msg({ context: "board card, agent waits on a reply" })`waiting for an answer`);
 }
 
 /** One word for a pull request: lifecycle first, then draft, review, checks; open when nothing else. */
@@ -147,18 +145,18 @@ export function presentPullRequestWord(
 ): string | null {
   if (pullRequest.state === null) return null;
   if (pullRequest.state === "merged")
-    return resolve(msg("merged", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`merged`);
   if (pullRequest.state === "closed")
-    return resolve(msg("closed", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`closed`);
   if (pullRequest.isDraft)
-    return resolve(msg("draft", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`draft`);
   if (pullRequest.reviewDecision === "changes-requested")
-    return resolve(msg("changes requested", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`changes requested`);
   if (pullRequest.reviewDecision === "approved")
-    return resolve(msg("approved", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`approved`);
   if (pullRequest.checksState === "failing")
-    return resolve(msg("checks failing", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`checks failing`);
   if (pullRequest.checksState === "pending")
-    return resolve(msg("checks running", { $context: "pull request state on a board card" }));
-  return resolve(msg("open", { $context: "pull request state on a board card" }));
+    return resolve(msg({ context: "pull request state on a board card" })`checks running`);
+  return resolve(msg({ context: "pull request state on a board card" })`open`);
 }

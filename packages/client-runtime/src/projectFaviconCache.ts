@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 export const PROJECT_FAVICON_THUMBNAIL_SIZE = 96;
 export const PROJECT_FAVICON_MAX_DATA_URL_LENGTH = 32 * 1024;
-export const PROJECT_FAVICON_MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const PROJECT_FAVICON_MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 export const PROJECT_FAVICON_CACHE_MAX_BYTES = 1024 * 1024;
 export const PROJECT_FAVICON_CACHE_MAX_ENTRIES = 128;
 
@@ -154,11 +154,11 @@ async function readBounded(response: Response, maxBytes: number) {
   const declared = Number(response.headers.get("content-length"));
   if (declared > maxBytes) {
     await response.body?.cancel().catch(() => {});
-    throw new Error("Project icon is too large to decode.");
+    return null;
   }
   if (!response.body) {
     const bytes = new Uint8Array<ArrayBuffer>(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw new Error("Project icon is too large to decode.");
+    if (bytes.byteLength > maxBytes) return null;
     return bytes;
   }
   const reader = response.body.getReader();
@@ -169,7 +169,7 @@ async function readBounded(response: Response, maxBytes: number) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes) throw new Error("Project icon is too large to decode.");
+      if (total > maxBytes) return null;
       chunks.push(value);
     }
   } finally {
@@ -200,7 +200,7 @@ export function createProjectFaviconImageLoader(input: {
   ) => Promise<string>;
 }) {
   const fetchImpl = input.fetch ?? globalThis.fetch;
-  return async (url: string, signal: AbortSignal): Promise<string> => {
+  return async (url: string, signal: AbortSignal): Promise<string | null> => {
     const response = await fetchImpl(url, { signal });
     if (!response.ok) throw new Error(`Project icon request failed with ${response.status}.`);
     const contentType = response.headers
@@ -212,16 +212,17 @@ export function createProjectFaviconImageLoader(input: {
     if (!mimeType) throw new Error("Project icon has no image type.");
     const bytes = await readBounded(response, PROJECT_FAVICON_MAX_SOURCE_BYTES);
     signal.throwIfAborted();
+    if (!bytes) return null;
     const dataUrl = `data:${mimeType};base64,${Base64.encode(bytes)}`;
     if (isImageDataUrl(dataUrl)) return dataUrl;
-    if (mimeType === "image/svg+xml") throw new Error("Project icon exceeds the cache limit.");
+    if (mimeType === "image/svg+xml") return null;
     return input.downscale({ url, mimeType, bytes }, signal);
   };
 }
 
 export function createProjectFaviconCache(input: {
   readonly storage: ProjectFaviconStorage;
-  readonly load: (url: string, signal: AbortSignal) => Promise<string>;
+  readonly load: (url: string, signal: AbortSignal) => Promise<string | null>;
   /** Decodes a cached data URL and returns `projectIconColorFromPixels` of it. */
   readonly readColor: (dataUrl: string, signal: AbortSignal) => Promise<ProjectIconColor | null>;
 }) {
@@ -332,6 +333,8 @@ export function createProjectFaviconCache(input: {
         });
         return dataUrl;
       }
+      if (cached && entries.get(key) === cached) remove(key);
+      return url;
     } catch {}
     return peek(target) ?? url;
   };

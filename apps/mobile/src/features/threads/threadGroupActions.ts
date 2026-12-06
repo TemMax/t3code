@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { msg, part, plural } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
@@ -62,18 +62,12 @@ export function resolveAttachTargets(
 
 export function groupLeadArchiveDetail(workerCount: number, resolve: MessageResolver = m): string {
   return resolve(
-    msg(
-      "{count, plural, one {{count} thread of this group will be shown separately while it is archived.} other {{count} threads of this group will be shown separately while it is archived.}}",
-      { count: workerCount },
-    ),
+    msg`${plural({ count: workerCount }, { one: part`${{ count: workerCount }} thread of this group will be shown separately while it is archived.`, other: part`${{ count: workerCount }} threads of this group will be shown separately while it is archived.` })}`,
   );
 }
 
 export function groupLeadDeleteDetail(workerCount: number, resolve: MessageResolver = m): string {
   return resolve(
-    msg(
-      "{count, plural, one {{count} thread of this group will stay and become an ordinary thread.} other {{count} threads of this group will stay and become ordinary threads.}}",
-      { count: workerCount },
-    ),
+    msg`${plural({ count: workerCount }, { one: part`${{ count: workerCount }} thread of this group will stay and become an ordinary thread.`, other: part`${{ count: workerCount }} threads of this group will stay and become ordinary threads.` })}`,
   );
 }

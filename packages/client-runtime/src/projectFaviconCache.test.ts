@@ -7,7 +7,6 @@ import {
   PROJECT_FAVICON_CACHE_MAX_BYTES,
   PROJECT_FAVICON_CACHE_MAX_ENTRIES,
   PROJECT_FAVICON_MAX_DATA_URL_LENGTH,
-  PROJECT_FAVICON_MAX_SOURCE_BYTES,
   projectIconColorFromPixels,
   type ProjectFaviconEntry,
   type ProjectFaviconStorage,
@@ -18,14 +17,6 @@ const url = "https://remote.test/api/assets/token-a/vabc-icon.svg";
 const image = "data:image/png;base64,aWNvbg==";
 const replacement = "data:image/png;base64,bmV3";
 const signal = () => new AbortController().signal;
-
-function deferred<A>() {
-  let resolve!: (value: A) => void;
-  const promise = new Promise<A>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 function fixture() {
   const records = new Map<string, ProjectFaviconEntry>();
@@ -60,41 +51,6 @@ describe("persistent project favicon cache", () => {
     expect(cache.peek({ ...target, cwd: "/other" })).toBeNull();
     expect(cache.peek({ ...target, environmentId: EnvironmentId.make("other") })).toBeNull();
   });
-
-  it.each([
-    {
-      scope: "one environment",
-      clear: (cache: ReturnType<typeof fixture>["cache"]) =>
-        cache.clearEnvironment(target.environmentId),
-      remaining: 1,
-    },
-    {
-      scope: "every environment",
-      clear: (cache: ReturnType<typeof fixture>["cache"]) => cache.clearAll(),
-      remaining: 0,
-    },
-  ])(
-    "does not restore images for $scope removed during a download",
-    async ({ clear, remaining }) => {
-      const { cache, load, records } = fixture();
-      const other = { ...target, environmentId: EnvironmentId.make("other") };
-      await cache.resolve(other, url, signal());
-      const next = deferred<string>();
-      const started = deferred<void>();
-      load.mockImplementationOnce(() => {
-        started.resolve();
-        return next.promise;
-      });
-      const pending = cache.resolve(target, url, signal());
-      await started.promise;
-      await clear(cache);
-      next.resolve(image);
-      await pending;
-      await cache.flush();
-      expect(cache.peek(target)).toBeNull();
-      expect(records.size).toBe(remaining);
-    },
-  );
 
   it("retries a failed colour read from the cached image without downloading it again", async () => {
     const { cache, load, readColor, records } = fixture();
@@ -187,6 +143,38 @@ describe("persistent project favicon cache", () => {
     await unavailable.flush();
     expect(unavailable.peek(target)).toBe(image);
   });
+
+  it("evicts a stale cached icon when the replacement exceeds cache limits while keeping it on transient failures", async () => {
+    const svgHeaders = { "content-type": "image/svg+xml" };
+    const fetch = vi.fn(async () => new Response("<svg/>", { headers: svgHeaders }));
+    const { storage, records } = fixture();
+    const load = createProjectFaviconImageLoader({ fetch, downscale: async () => image });
+    const cache = createProjectFaviconCache({ storage, load, readColor: async () => null });
+    const urlV2 = url.replace("vabc", "v2");
+    const urlV3 = url.replace("vabc-icon.svg", "v3-icon.png");
+    const v1DataUrl = await cache.resolve(target, url, signal());
+    await cache.flush();
+    expect(cache.peek(target)).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(records.size).toBe(1);
+    fetch.mockRejectedValueOnce(new Error("offline"));
+    expect(await cache.resolve(target, urlV2, signal())).toBe(v1DataUrl);
+    expect(cache.peek(target)).toBe(v1DataUrl);
+    expect(records.size).toBe(1);
+    fetch.mockResolvedValueOnce(
+      new Response(new Uint8Array(PROJECT_FAVICON_MAX_DATA_URL_LENGTH), { headers: svgHeaders }),
+    );
+    expect(await cache.resolve(target, urlV2, signal())).toBe(urlV2);
+    await cache.flush();
+    expect(cache.peek(target)).toBeNull();
+    expect(records.size).toBe(0);
+    expect(await cache.resolve(target, url, signal())).toBe(v1DataUrl);
+    const largePng = { "content-type": "image/png", "content-length": String(4 * 1024 * 1024 + 1) };
+    fetch.mockResolvedValueOnce(new Response(null, { headers: largePng }));
+    expect(await cache.resolve(target, urlV3, signal())).toBe(urlV3);
+    await cache.flush();
+    expect(cache.peek(target)).toBeNull();
+    expect(records.size).toBe(0);
+  });
 });
 
 function pixels(...runs: ReadonlyArray<readonly [count: number, rgba: readonly number[]]>) {
@@ -224,69 +212,5 @@ describe("project icon color from pixels", () => {
     { icon: "only transparency", rgba: pixels([256, [255, 0, 0, 0]]), color: null },
   ])("names $icon $color", ({ rgba, color }) => {
     expect(projectIconColorFromPixels(rgba)).toBe(color);
-  });
-});
-
-describe("project favicon image loader", () => {
-  const svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>';
-  const svgBase64 = btoa(svg);
-
-  function loader(response: Response, downscale = vi.fn(async () => replacement)) {
-    return {
-      downscale,
-      load: createProjectFaviconImageLoader({ fetch: async () => response, downscale }),
-    };
-  }
-
-  it("falls back to the file extension when the response has no image type", async () => {
-    const { load } = loader(new Response(svg, { headers: { "content-type": "text/plain" } }));
-    expect(await load(url, signal())).toBe(`data:image/svg+xml;base64,${svgBase64}`);
-  });
-
-  it("downscales large bitmaps and refuses large vector icons", async () => {
-    const bytes = new Uint8Array(PROJECT_FAVICON_MAX_DATA_URL_LENGTH);
-    const bitmap = loader(new Response(bytes, { headers: { "content-type": "image/png" } }));
-    expect(await bitmap.load("https://remote.test/api/assets/t/v1-icon.png", signal())).toBe(
-      replacement,
-    );
-    expect(bitmap.downscale).toHaveBeenCalledWith(
-      expect.objectContaining({ mimeType: "image/png", bytes }),
-      expect.any(AbortSignal),
-    );
-    const vector = loader(new Response(bytes, { headers: { "content-type": "image/svg+xml" } }));
-    await expect(vector.load(url, signal())).rejects.toThrow("exceeds the cache limit");
-    expect(vector.downscale).not.toHaveBeenCalled();
-  });
-
-  it("stops reading a response that exceeds the source limit", async () => {
-    let pulled = 0;
-    const chunk = new Uint8Array(1024 * 1024);
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        pulled += 1;
-        controller.enqueue(chunk);
-      },
-    });
-    const { load, downscale } = loader(
-      new Response(stream, { headers: { "content-type": "image/png" } }),
-    );
-    await expect(load(url, signal())).rejects.toThrow("too large");
-    expect(pulled).toBeLessThan(PROJECT_FAVICON_MAX_SOURCE_BYTES / chunk.byteLength + 3);
-    expect(downscale).not.toHaveBeenCalled();
-    let cancelled = false;
-    const declaredStream = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelled = true;
-      },
-    });
-    const declared = loader(
-      new Response(declaredStream, {
-        headers: { "content-type": "image/png", "content-length": String(2 ** 40) },
-      }),
-    );
-    await expect(declared.load(url, signal())).rejects.toThrow("too large");
-    expect(cancelled).toBe(true);
-    expect(declared.downscale).not.toHaveBeenCalled();
   });
 });

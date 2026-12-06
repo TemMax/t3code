@@ -96,23 +96,10 @@ function chipLabel(gauge: UsageGaugeData, resolve: MessageResolver): string {
   const title = gaugeTitle(gauge);
   return gauge.inner
     ? resolve(
-        msg(
-          "{title}: {innerPercent}% left in the {innerWindow} window, {outerPercent}% left in the {outerWindow} window",
-          {
-            title,
-            innerPercent: gauge.inner.remaining,
-            innerWindow: gauge.inner.shortLabel,
-            outerPercent: gauge.outer.remaining,
-            outerWindow: gauge.outer.shortLabel,
-          },
-        ),
+        msg`${{ title }}: ${{ innerPercent: gauge.inner.remaining }}% left in the ${{ innerWindow: gauge.inner.shortLabel }} window, ${{ outerPercent: gauge.outer.remaining }}% left in the ${{ outerWindow: gauge.outer.shortLabel }} window`,
       )
     : resolve(
-        msg("{title}: {percent}% left in the {window} window", {
-          title,
-          percent: gauge.outer.remaining,
-          window: gauge.outer.shortLabel,
-        }),
+        msg`${{ title }}: ${{ percent: gauge.outer.remaining }}% left in the ${{ window: gauge.outer.shortLabel }} window`,
       );
 }
 
@@ -350,9 +337,9 @@ function AccountLabel({ account }: { readonly account: LimitAccount }) {
     <RedactedSensitiveText
       key={label}
       value={label}
-      ariaLabel={gt("Toggle account label visibility")}
-      revealTooltip={gt("Click to reveal account")}
-      hideTooltip={gt("Click to hide account")}
+      ariaLabel={gt`Toggle account label visibility`}
+      revealTooltip={gt`Click to reveal account`}
+      hideTooltip={gt`Click to hide account`}
       className="max-w-full truncate align-bottom font-sans text-xs leading-normal"
     />
   ) : (
@@ -418,12 +405,12 @@ function UsageCard({
       })}
       <div className="flex items-center gap-1 border-t pt-2 text-2xs text-muted-foreground">
         {checkedAt ? (
-          <span>{gt("Updated {time}", { time: formatRelativeTimeLabel(checkedAt, now, m) })}</span>
+          <span>{gt`Updated ${{ time: formatRelativeTimeLabel(checkedAt, now, m) }}`}</span>
         ) : null}
         <Button
           variant="ghost"
           size="icon-xs"
-          aria-label={gt("Customize usage bar")}
+          aria-label={gt`Customize usage bar`}
           className="ms-auto"
           onClick={onCustomize}
         >
@@ -439,37 +426,37 @@ function UsageCard({
 }
 
 const STYLE_OPTIONS = [
-  { value: "auto", label: msg("Auto", { $context: "usage bar style" }) },
-  { value: "detailed", label: msg("Detailed", { $context: "usage bar style" }) },
-  { value: "compact", label: msg("Compact", { $context: "usage bar style" }) },
-  { value: "minimal", label: msg("Minimal", { $context: "usage bar style" }) },
+  { value: "auto", label: msg({ context: "usage bar style" })`Auto` },
+  { value: "detailed", label: msg({ context: "usage bar style" })`Detailed` },
+  { value: "compact", label: msg({ context: "usage bar style" })`Compact` },
+  { value: "minimal", label: msg({ context: "usage bar style" })`Minimal` },
 ] as const;
 
 const SHAPE_OPTIONS = [
-  { value: "nested", label: msg("Arcs", { $context: "usage bar gauge shape" }) },
-  { value: "halves", label: msg("Halves", { $context: "usage bar gauge shape" }) },
-  { value: "rails", label: msg("Rails", { $context: "usage bar gauge shape" }) },
+  { value: "nested", label: msg({ context: "usage bar gauge shape" })`Arcs` },
+  { value: "halves", label: msg({ context: "usage bar gauge shape" })`Halves` },
+  { value: "rails", label: msg({ context: "usage bar gauge shape" })`Rails` },
 ] as const;
 
 const ALIGNMENT_OPTIONS = [
   {
     value: "start",
-    label: msg("Left", { $context: "alignment" }),
+    label: msg({ context: "alignment" })`Left`,
     icon: AlignHorizontalJustifyStartIcon,
   },
   {
     value: "center",
-    label: msg("Center", { $context: "alignment" }),
+    label: msg({ context: "alignment" })`Center`,
     icon: AlignHorizontalJustifyCenterIcon,
   },
   {
     value: "end",
-    label: msg("Right", { $context: "alignment" }),
+    label: msg({ context: "alignment" })`Right`,
     icon: AlignHorizontalJustifyEndIcon,
   },
   {
     value: "spread",
-    label: msg("Spread", { $context: "alignment" }),
+    label: msg({ context: "alignment" })`Spread`,
     icon: AlignHorizontalSpaceBetweenIcon,
   },
 ] as const;
@@ -477,13 +464,13 @@ const ALIGNMENT_OPTIONS = [
 const FOCUS_OPTIONS = [
   {
     value: "lowest",
-    label: msg("Lowest", { $context: "usage window with the least left" }),
+    label: msg({ context: "usage window with the least left" })`Lowest`,
     description: msg("Whichever window has the least left"),
   },
   { value: "short", label: "5h", description: msg("The short window, such as 5 hours") },
   {
     value: "long",
-    label: msg("Weekly", { $context: "usage window" }),
+    label: msg({ context: "usage window" })`Weekly`,
     description: msg("The long window, such as a week"),
   },
 ] as const;
@@ -514,9 +501,9 @@ function UsageBarControls({ gauges }: { readonly gauges: readonly UsageGaugeData
   const messages = useMessages();
   return (
     <div className="flex flex-col gap-1.5">
-      <ControlRow label={gt("Shape", { $context: "usage bar setting" })}>
+      <ControlRow label={gt({ context: "usage bar setting" })`Shape`}>
         <ToggleGroup
-          aria-label={gt("Usage bar shape")}
+          aria-label={gt`Usage bar shape`}
           value={[shape]}
           onValueChange={(value) => {
             const next = pick(SHAPE_OPTIONS, value[0]);
@@ -530,9 +517,9 @@ function UsageBarControls({ gauges }: { readonly gauges: readonly UsageGaugeData
           ))}
         </ToggleGroup>
       </ControlRow>
-      <ControlRow label={gt("Style", { $context: "usage bar setting" })}>
+      <ControlRow label={gt({ context: "usage bar setting" })`Style`}>
         <ToggleGroup
-          aria-label={gt("Usage bar style")}
+          aria-label={gt`Usage bar style`}
           value={[style]}
           onValueChange={(value) => {
             const next = pick(STYLE_OPTIONS, value[0]);
@@ -546,9 +533,9 @@ function UsageBarControls({ gauges }: { readonly gauges: readonly UsageGaugeData
           ))}
         </ToggleGroup>
       </ControlRow>
-      <ControlRow label={gt("Alignment")}>
+      <ControlRow label={gt`Alignment`}>
         <ToggleGroup
-          aria-label={gt("Usage bar alignment")}
+          aria-label={gt`Usage bar alignment`}
           value={[alignment]}
           onValueChange={(value) => {
             const next = pick(ALIGNMENT_OPTIONS, value[0]);
@@ -568,9 +555,9 @@ function UsageBarControls({ gauges }: { readonly gauges: readonly UsageGaugeData
       </ControlRow>
       {/* Only Compact and Minimal report one window; Detailed labels both, minimal rails none. */}
       {style === "compact" || (style === "minimal" && shape !== "rails") ? (
-        <ControlRow label={gt("Number shows")}>
+        <ControlRow label={gt`Number shows`}>
           <ToggleGroup
-            aria-label={gt("Window the number reports")}
+            aria-label={gt`Window the number reports`}
             value={[focus]}
             onValueChange={(value) => {
               const next = pick(FOCUS_OPTIONS, value[0]);
@@ -590,11 +577,11 @@ function UsageBarControls({ gauges }: { readonly gauges: readonly UsageGaugeData
           </ToggleGroup>
         </ControlRow>
       ) : null}
-      <ControlRow label={gt("Pace marks")}>
+      <ControlRow label={gt`Pace marks`}>
         <Switch
           size="sm"
           checked={paceMarks}
-          aria-label={gt("Show pace marks")}
+          aria-label={gt`Show pace marks`}
           onCheckedChange={(checked) =>
             void updateClientSettings({ sidebarUsageBarPaceMarks: Boolean(checked) })
           }
@@ -709,8 +696,8 @@ function SidebarUsageBarDialogBody() {
             ) : (
               <p className="py-2 text-center text-xs text-muted-foreground">
                 {gauges.length === 0
-                  ? gt("No connected provider reports usage limits yet.")
-                  : gt("Every gauge is hidden.")}
+                  ? gt`No connected provider reports usage limits yet.`
+                  : gt`Every gauge is hidden.`}
               </p>
             )}
           </div>
@@ -769,18 +756,18 @@ function SidebarUsageBarStrip() {
     const gauge = visible.find((entry) => entry.key === chip?.dataset.gaugeKey);
     const choice = await ensureLocalApi().contextMenu.show(
       [
-        { id: "customize", label: gt("Customize usage bar…") },
-        { id: "usage", label: gt("Open Usage") },
+        { id: "customize", label: gt`Customize usage bar…` },
+        { id: "usage", label: gt`Open Usage` },
         ...(gauge && visible.length > 1
           ? [
               {
                 id: "hide-gauge",
-                label: gt("Hide {gauge}", { gauge: gaugeTitle(gauge) }),
+                label: gt`Hide ${{ gauge: gaugeTitle(gauge) }}`,
                 separatorBefore: true,
               },
             ]
           : []),
-        { id: "hide", label: gt("Hide usage bar"), separatorBefore: !gauge || visible.length < 2 },
+        { id: "hide", label: gt`Hide usage bar`, separatorBefore: !gauge || visible.length < 2 },
       ] as const,
       { x: event.clientX, y: event.clientY },
     );

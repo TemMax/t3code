@@ -40,7 +40,12 @@ export function invalidate(kind: string, threadKey: string) {
 export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
-  | { readonly action: "pin"; readonly orderKey?: string; readonly scope?: ThreadPinScope }
+  /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
+  | {
+      readonly action: "pin";
+      readonly orderKey?: string | null;
+      readonly scope?: ThreadPinScope;
+    }
   | { readonly action: "reorderActive"; readonly orderKey: string }
   | { readonly action: "snooze"; readonly snoozedUntil: string };
 
@@ -60,7 +65,7 @@ export function planThreadUndo(
   if (action === "snooze") return [{ action: "unsnooze" }];
   const pin: ThreadUndoStep = {
     action: "pin",
-    ...(thread?.pinOrderKey != null ? { orderKey: thread.pinOrderKey } : {}),
+    ...(thread != null ? { orderKey: thread.pinOrderKey ?? null } : {}),
     ...(thread?.pinScope != null ? { scope: thread.pinScope } : {}),
   };
   // Pinning clears snooze on the server; restore it after restoring pin placement.
@@ -85,10 +90,22 @@ export function planThreadUndo(
 
 /**
  * True when a step cancelled a change that was still waiting to sync. The server never applied
- * it, so the rest of the plan has nothing to restore and would fail against the offline host.
+ * it, so the rest of the plan has nothing to restore; see `restoresAfterDeviceCancel`.
  */
 export function cancelledOnDevice(value: unknown): boolean {
   return typeof value === "object" && value !== null && "cancelledOnDevice" in value;
+}
+
+/**
+ * Whether a step still runs after the change it undoes was cancelled on the device. Only a
+ * snooze can: the cancelled settle replaced a snooze queued on the device, which went with it.
+ * `current` is the thread as shown now; a snooze it still holds needs nothing.
+ */
+export function restoresAfterDeviceCancel(
+  step: ThreadUndoStep,
+  current: { readonly snoozedUntil?: string | null } | null | undefined,
+): boolean {
+  return step.action === "snooze" && current?.snoozedUntil !== step.snoozedUntil;
 }
 
 export async function executeThreadUndo<Result>(
