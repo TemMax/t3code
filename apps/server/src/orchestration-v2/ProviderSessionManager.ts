@@ -556,12 +556,10 @@ export const layerWithOptions = (
         if (hostPlatform === "win32" || Option.isNone(serverConfig) || Option.isNone(path)) {
           return undefined;
         }
-        const hasWorktree = yield* projectionStore
-          .getThreadWorktreePaths({ includeArchived: true })
-          .pipe(
-            Effect.map((bindings) => bindings.some((binding) => binding.threadId === threadId)),
-            Effect.orElseSucceed(() => false),
-          );
+        const hasWorktree = yield* projectionStore.getThreadShell(threadId).pipe(
+          Effect.map((shell) => shell !== null && shell.worktreePath !== null),
+          Effect.orElseSucceed(() => false),
+        );
         if (!hasWorktree) return undefined;
         const directory = threadTempDirectory(serverConfig.value.stateDir, path.value, threadId);
         return yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(
