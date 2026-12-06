@@ -1,6 +1,7 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Project from "../../../project/ProjectService.ts";
+import * as StorageCleanup from "../../../storageCleanup.ts";
 import { readThread, unavailable } from "../../threadAccess.ts";
 import * as Effect from "effect/Effect";
 
@@ -52,6 +53,34 @@ const handlers = {
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* service.status(scope);
     }),
+  ),
+  t3_worktree_remove: McpToolAccess.writesThreads(
+    (input) => [input.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (!scope.capabilities.has("worktree"))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "This credential cannot remove worktrees.",
+          });
+        const caller = yield* McpInvocationContext.requireThreadScope(
+          scope,
+          "Removing a worker's worktree",
+        );
+        const {
+          projection: { thread: target },
+        } = yield* readThread(input.threadId);
+        if (target.groupParentThreadId !== caller.thread.threadId)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a group lead can remove its worker's worktree.",
+          });
+        const storageCleanup = yield* StorageCleanup.StorageCleanup;
+        return yield* storageCleanup
+          .removeThreadWorktree(target.id)
+          .pipe(Effect.mapError(unavailable));
+      }),
   ),
 } satisfies McpToolAccess.Handlers<typeof WorktreeToolkit.tools>;
 

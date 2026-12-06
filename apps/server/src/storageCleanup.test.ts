@@ -2776,3 +2776,137 @@ describe("settled worktree rechecks", () => {
       ),
   );
 });
+
+describe("requested worktree removal", () => {
+  const rulesOff = DEFAULT_SERVER_SETTINGS.storageCleanup;
+
+  it.effect("a requested removal works with every cleanup rule off", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(result).toMatchObject({
+        outcome: "removed",
+        reason: "Requested by the group lead",
+        retrying: false,
+        path: fixture.worktree,
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      yield* fixture.command(fixture.repo, ["rev-parse", "--verify", "feature"]);
+      const report = yield* fixture.service.runNow;
+      expect(report.counts.removed).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal keeps a worktree with local changes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edited\n");
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(result).toMatchObject({ outcome: "kept", retrying: false });
+      expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe("edited\n");
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal waits for a running thread", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          activeRunId: RunId.make("run"),
+          status: "running",
+        }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "Thread is running or has pending work",
+        retrying: true,
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal of a thread without a worktree does nothing", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const projectThread = ThreadId.make("thread-2");
+      fixture.setThreads([
+        shell({ branch: "feature", worktreePath: fixture.worktree }),
+        shell({
+          id: projectThread,
+          lineage: {
+            rootThreadId: projectThread,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(projectThread);
+      expect(result).toEqual({
+        outcome: "kept",
+        reason: "This thread has no worktree.",
+        path: null,
+        bytes: null,
+        retrying: false,
+      });
+      expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal leaves other threads' worktrees alone", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      // The age rule is on, so a sweep would remove both worktrees.
+      const fixture = yield* cleanupFixture();
+      const second = `${fixture.config.worktreesDir}/second`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      const secondThread = ThreadId.make("thread-2");
+      fixture.setThreads([
+        shell({ branch: "feature", worktreePath: fixture.worktree }),
+        shell({
+          id: secondThread,
+          lineage: { rootThreadId: secondThread, parentThreadId: null, relationshipToParent: null },
+          branch: "second",
+          worktreePath: second,
+        }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(result.outcome).toBe("removed");
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(yield* fixture.fs.exists(second)).toBe(true);
+      expect(yield* fixture.service.latestReport).toBeNull();
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a kept removal is retried once", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      fixture.setPendingSettleScripts([shell().id]);
+      const first = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(first).toMatchObject({
+        outcome: "kept",
+        reason: "Settle script is queued",
+        retrying: true,
+      });
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+
+      // Only a further retry could remove the checkout made again here.
+      yield* fixture.command(fixture.repo, ["worktree", "add", fixture.worktree, "feature"]);
+      yield* TestClock.adjust("10 minutes");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+});
