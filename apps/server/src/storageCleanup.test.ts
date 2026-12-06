@@ -39,6 +39,8 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as PortScanner from "./preview/PortScanner.ts";
+import { threadTempDirectory } from "./threadTempDirectory.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
@@ -53,6 +55,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type DiscoveredLocalServer,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
@@ -352,6 +355,7 @@ const cleanupFixture = (
     const worktreeListCalls: Array<string> = [];
     let snapshotReads = 0;
     let terminals: TerminalSummary[] = [];
+    let servers: DiscoveredLocalServer[] = [];
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
       find: () => Effect.succeed(null),
       remove: () => Effect.succeed({ removed: [], kept: [] }),
@@ -511,7 +515,21 @@ const cleanupFixture = (
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         listMetadata: Effect.sync(() => terminals),
+        close: (input: { threadId: string; terminalId?: string }) =>
+          Effect.sync(() => {
+            terminals = terminals.filter(
+              (terminal) =>
+                terminal.threadId !== input.threadId || terminal.terminalId !== input.terminalId,
+            );
+          }),
       } as unknown as TerminalManager.TerminalManager["Service"]),
+      Effect.provideService(PortScanner.PortDiscovery, {
+        scan: () => Effect.sync(() => servers),
+        stopServer: (input: { pid: number }) =>
+          Effect.sync(() => {
+            servers = servers.filter((server) => server.pid !== input.pid);
+          }),
+      } as unknown as PortScanner.PortDiscovery["Service"]),
       Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
         has: (threadId) => pendingSettleThreadIds.includes(threadId),
         track: () => (effect) => effect,
@@ -532,6 +550,11 @@ const cleanupFixture = (
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
       },
+      setServers: (next: DiscoveredLocalServer[]) => {
+        servers = next;
+      },
+      servers: () => servers,
+      terminals: () => terminals,
       setTerminals: (next: TerminalSummary[]) =>
         Effect.sync(() => {
           terminals = next;
@@ -2803,6 +2826,65 @@ describe("requested worktree removal", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("a requested removal stops what the worker left running and removes its temp", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const path = yield* Path.Path;
+      const temp = threadTempDirectory(fixture.config.stateDir, path, shell().id);
+      yield* fixture.fs.makeDirectory(temp, { recursive: true });
+      yield* fixture.fs.writeFileString(`${temp}/cache.bin`, "cache");
+      yield* fixture.openTerminal({ cwd: fixture.worktree, worktreePath: fixture.worktree });
+      const server = (threadId: string, pid: number): DiscoveredLocalServer => ({
+        host: "127.0.0.1",
+        port: 5000 + pid,
+        url: `http://127.0.0.1:${5000 + pid}`,
+        processName: "node",
+        pid,
+        terminal: null,
+        agent: { threadId: ThreadId.make(threadId) },
+      });
+      fixture.setServers([server(shell().id, 1), server("thread-other", 2)]);
+      yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
+
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+
+      expect(result).toMatchObject({ outcome: "removed", left: [] });
+      expect(result.cleaned).toEqual([
+        "stopped server http://127.0.0.1:5001",
+        "closed terminal Terminal",
+        expect.stringMatching(/^removed worktree .*\/nested$/u),
+      ]);
+      expect(fixture.servers().map((entry) => entry.pid)).toEqual([2]);
+      expect(fixture.terminals()).toEqual([]);
+      expect(yield* fixture.fs.exists(temp)).toBe(false);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal reports what a kept worktree leaves behind", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const path = yield* Path.Path;
+      const temp = threadTempDirectory(fixture.config.stateDir, path, shell().id);
+      yield* fixture.fs.makeDirectory(temp, { recursive: true });
+      yield* fixture.fs.writeFileString(`${temp}/cache.bin`, "cache");
+      yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/nested/new.txt`, "new\n");
+
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+
+      expect(result).toMatchObject({ outcome: "kept", cleaned: [] });
+      expect(result.left).toEqual([
+        expect.stringMatching(/^worktree .*\/nested has changes, new files or a lock$/u),
+        expect.stringMatching(/^temp folder .*, removed with the worktree$/u),
+      ]);
+      expect(yield* fixture.fs.exists(`${fixture.worktree}/nested/new.txt`)).toBe(true);
+      expect(yield* fixture.fs.exists(temp)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("a requested removal keeps a worktree with local changes", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -2874,6 +2956,8 @@ describe("requested worktree removal", () => {
         path: null,
         bytes: null,
         retrying: false,
+        cleaned: [],
+        left: [],
       });
       expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);

@@ -340,12 +340,14 @@ it.effect("only the group lead removes a worker's worktree", () =>
       groupParentThreadId: groupParents.get(id) ?? null,
     });
     const removed = {
-      outcome: "removed",
+      outcome: "removed" as const,
       reason: "Requested by the group lead",
       path: "/worktrees/worker",
       bytes: 42,
       retrying: false,
-    } as const;
+      cleaned: ["stopped server http://127.0.0.1:5173"],
+      left: [] as ReadonlyArray<string>,
+    };
     const removals: Array<ThreadId> = [];
     const remove = (
       caller: ThreadId,
