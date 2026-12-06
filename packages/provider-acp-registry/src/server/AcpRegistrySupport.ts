@@ -487,6 +487,8 @@ export interface ResolvedAcpRegistryAgent {
   readonly agent?: AcpRegistryAgent;
   readonly distribution: AcpRegistryDistributionKind | "local";
   readonly spawn: AcpSessionRuntime.AcpSpawnInput;
+  /** The spawn's TMPDIR is a folder made for this agent, not the host's. */
+  readonly ownsTempDirectory?: true;
 }
 
 export type AcpRegistryInspection =
@@ -2246,14 +2248,15 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       commandBinDirectory === undefined
         ? baseSpawnEnvironment
         : withPreferredPath(baseSpawnEnvironment, commandBinDirectory, platform);
-    const spawnEnvironment =
-      runtimeTempDir !== undefined && UNPACKING_AGENT_IDS.has(agent.id)
-        ? yield* acquireRuntimeTempEnvironment(runtimeTempDir, pathEnvironment)
-        : pathEnvironment;
+    const ownsTempDirectory = runtimeTempDir !== undefined && UNPACKING_AGENT_IDS.has(agent.id);
+    const spawnEnvironment = ownsTempDirectory
+      ? yield* acquireRuntimeTempEnvironment(runtimeTempDir, pathEnvironment)
+      : pathEnvironment;
 
     return {
       agent,
       distribution: distribution.kind,
+      ...(ownsTempDirectory ? { ownsTempDirectory } : {}),
       spawn: {
         command,
         args,

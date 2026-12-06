@@ -172,10 +172,12 @@ function makeAcpRegistryRuntime(
                   env: {
                     ...resolved.spawn.env,
                     ...processEnvironment,
-                    // The agent's own temp folder is removed when its process exits; keep it.
-                    ...(resolved.spawn.env?.TMPDIR === undefined
-                      ? {}
-                      : { TMPDIR: resolved.spawn.env.TMPDIR }),
+                    // A temp folder the registry made for this agent is removed when its process
+                    // exits; keep it. The host's own TMPDIR is in this environment too.
+                    ...(resolved.ownsTempDirectory === true &&
+                    resolved.spawn.env?.TMPDIR !== undefined
+                      ? { TMPDIR: resolved.spawn.env.TMPDIR }
+                      : {}),
                   },
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
