@@ -193,10 +193,13 @@ export class TerminalCwdRecovery extends Context.Reference<
 export class TerminalManager extends Context.Service<
   TerminalManager,
   {
-    /** `closeOnInterrupt` closes what a cancelled open started before another open can reuse it. */
+    /**
+     * `closeOnInterrupt` closes what a cancelled open started before another open can reuse it.
+     * `byServer` marks a terminal the server opened for a script, not one a person opened.
+     */
     readonly open: (
       input: TerminalOpenInput,
-      options?: { readonly closeOnInterrupt?: boolean },
+      options?: { readonly closeOnInterrupt?: boolean; readonly byServer?: boolean },
     ) => Effect.Effect<TerminalSessionSnapshot, TerminalError>;
 
     readonly getShell: (input: TerminalObserveInput) => Effect.Effect<string, TerminalError>;
@@ -354,6 +357,8 @@ interface TerminalSessionState {
   /** Inherited variables the shell must not see, such as an instance secret that did not resolve. */
   runtimeUnsetEnv: ReadonlyArray<string>;
   stopOnSettle: boolean;
+  /** Kept in memory only: after a restart every terminal counts as a person's. */
+  openedByServer: boolean;
   startupError: string | null;
 }
 
@@ -480,6 +485,7 @@ function summary(session: TerminalSessionState): TerminalSummary {
     hasRunningSubprocess: session.hasRunningSubprocess,
     label: terminalWireLabel(session),
     updatedAt: session.updatedAt,
+    ...(session.openedByServer ? { openedByServer: true } : {}),
   };
 }
 
@@ -3613,6 +3619,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const openWithWorkspaceLease = Effect.fn("terminal.openLocked")(function* (
     requestedInput: TerminalOpenInput & LaunchEnvironmentUnset,
+    byServer = false,
   ) {
     const terminalId = requestedInput.terminalId;
     yield* assertValidCwd(requestedInput.cwd);
@@ -3675,6 +3682,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         runtimeEnv: normalizedRuntimeEnv(input.env),
         runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
+        openedByServer: byServer,
         startupError: null,
       };
 
@@ -3768,10 +3776,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const openLocked = (
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     supportsSnapshotSequenceState?: boolean,
+    byServer = false,
   ) =>
     withWorkspaceLease(
       path.resolve(input.worktreePath ?? input.cwd),
-      openWithWorkspaceLease(input).pipe(
+      openWithWorkspaceLease(input, byServer).pipe(
         Effect.scoped,
         Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
       ),
@@ -3781,7 +3790,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     withThreadLock(
       input.threadId,
       resolveLaunchInputEnvironment(input).pipe(
-        Effect.flatMap(openLocked),
+        Effect.flatMap((resolved) => openLocked(resolved, undefined, options?.byServer === true)),
         options?.closeOnInterrupt
           ? Effect.onInterrupt(() =>
               closeSession(input.threadId, input.terminalId, false).pipe(Effect.ignore),
