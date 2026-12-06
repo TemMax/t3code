@@ -465,7 +465,11 @@ export const AntigravityDriver: ProviderDriver<
     > {
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
-      const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
+      // Antigravity manages its own temp space, so the thread's TMPDIR stays out.
+      const { TMPDIR: _threadTempDirectory, ...threadVariables } = input.processEnvironment ?? {};
+      const { processEnvironment: _processEnvironment, ...runtimeInput } = input;
+      const threadEnvironment =
+        input.processEnvironment === undefined ? undefined : threadVariables;
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined

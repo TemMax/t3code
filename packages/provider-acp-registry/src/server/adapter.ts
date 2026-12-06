@@ -169,7 +169,14 @@ function makeAcpRegistryRuntime(
               ? resolved.spawn
               : {
                   ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
+                  env: {
+                    ...resolved.spawn.env,
+                    ...processEnvironment,
+                    // The agent's own temp folder is removed when its process exits; keep it.
+                    ...(resolved.spawn.env?.TMPDIR === undefined
+                      ? {}
+                      : { TMPDIR: resolved.spawn.env.TMPDIR }),
+                  },
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
