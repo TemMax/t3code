@@ -112,7 +112,6 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 }
 
 const DAY_MS = 86_400_000;
-const UNBOUND_WORKTREE_LIMIT = 10;
 const REQUESTED_REMOVAL_RETRIES = 5;
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
@@ -2610,10 +2609,10 @@ const make = Effect.gen(function* () {
     yield* SubscriptionRef.set(reportRef, latestReport);
     return latestReport;
   });
-  // The lead reads these instead of taking the worker's word that it cleaned up.
+  // The lead reads these instead of taking the worker's word that it cleaned up. Only what is
+  // the worker's own is listed: a path named here is one the lead may go and delete.
   const leftBehind = Effect.fn("StorageCleanup.leftBehind")(function* (
     threadId: ThreadId,
-    repository: string | null,
     findings: RemovalFindings,
   ) {
     for (const server of yield* threadServers([threadId]))
@@ -2628,33 +2627,6 @@ const make = Effect.gen(function* () {
         `temp folder ${temp}${size?.bytes == null ? "" : ` (${(size.bytes / 1e6).toFixed(1)} MB)`}, removed with the worktree`,
       );
     }
-    if (repository === null) return;
-    const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
-    const bound = new Set(
-      yield* Effect.forEach(bindings, (binding) =>
-        fs.realPath(binding.worktreePath).pipe(
-          Effect.orElseSucceed(() => path.resolve(binding.worktreePath)),
-          Effect.map(pathKey),
-        ),
-      ),
-    );
-    const unbound: string[] = [];
-    // The first entry is the repository's own checkout.
-    for (const worktree of (yield* gitWorktrees(repository)).slice(1)) {
-      const real = yield* fs.realPath(worktree.path).pipe(Effect.orElseSucceed(() => null));
-      if (
-        real !== null &&
-        !bound.has(pathKey(real)) &&
-        !findings.left.some((left) => left.startsWith(`worktree ${real} `))
-      )
-        unbound.push(real);
-    }
-    for (const worktree of unbound.slice(0, UNBOUND_WORKTREE_LIMIT))
-      findings.left.push(`worktree ${worktree} belongs to no thread, maybe the user's own`);
-    if (unbound.length > UNBOUND_WORKTREE_LIMIT)
-      findings.left.push(
-        `${unbound.length - UNBOUND_WORKTREE_LIMIT} more worktrees belong to no thread`,
-      );
   });
   const removeRequested = Effect.fn("StorageCleanup.removeRequested")(function* (
     threadId: ThreadId,
@@ -2664,14 +2636,6 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const entries: StorageCleanupReportEntry[] = [];
     const findings: RemovalFindings = { cleaned: [], left: [], retry };
-    // Read before the removal: afterwards the worktree that names its repository is gone.
-    const repository = yield* projections.getThreadWorktreePaths({ includeArchived: true }).pipe(
-      Effect.map((bindings) => bindings.find((binding) => binding.threadId === threadId)),
-      Effect.flatMap((binding) =>
-        binding === undefined ? Effect.succeed(null) : worktreeRepository(binding.worktreePath),
-      ),
-      Effect.orElseSucceed(() => null),
-    );
     const run = yield* cleanWorktrees(
       serverSettings,
       now,
@@ -2680,7 +2644,7 @@ const make = Effect.gen(function* () {
       threadId,
       findings,
     ).pipe(Effect.result);
-    yield* leftBehind(threadId, repository, findings).pipe(Effect.ignore);
+    yield* leftBehind(threadId, findings).pipe(Effect.ignore);
     if (run._tag === "Failure") {
       yield* Effect.logWarning("requested worktree removal failed", {
         threadId,

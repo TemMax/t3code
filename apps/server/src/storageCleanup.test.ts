@@ -2872,6 +2872,14 @@ describe("requested worktree removal", () => {
       yield* fixture.fs.writeFileString(`${temp}/cache.bin`, "cache");
       yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
       yield* fixture.fs.writeFileString(`${fixture.worktree}/nested/new.txt`, "new\n");
+      // A worktree no thread owns may be the user's own, so the lead is not shown its path.
+      yield* fixture.command(fixture.repo, [
+        "worktree",
+        "add",
+        "-b",
+        "by-hand",
+        `${fixture.config.worktreesDir}/by-hand`,
+      ]);
 
       const result = yield* fixture.service.removeThreadWorktree(shell().id);
 
