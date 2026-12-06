@@ -331,7 +331,7 @@ it.effect("only the group lead removes a worker's worktree", () =>
     const worker = ThreadId.make("thread:worker");
     const stranger = ThreadId.make("thread:stranger");
     const outsider = ThreadId.make("thread:outsider");
-    // In the lead's group, but attached by hand rather than launched by it.
+    // In the lead's group, but a person's own thread attached to it.
     const attached = ThreadId.make("thread:attached");
     const groupParents = new Map([
       [worker, lead],
@@ -341,7 +341,7 @@ it.effect("only the group lead removes a worker's worktree", () =>
     const shellOf = (id: ThreadId) => ({
       ...McpToolAccessTestkit.liveThreadShell(id),
       groupParentThreadId: groupParents.get(id) ?? null,
-      groupLaunchedByThreadId: id === attached ? null : (groupParents.get(id) ?? null),
+      createdBy: id === attached ? ("user" as const) : ("agent" as const),
     });
     const removed = {
       outcome: "removed" as const,
@@ -414,7 +414,7 @@ it.effect("only the group lead removes a worker's worktree", () =>
 
     assert.deepInclude(yield* remove(worker, worker), {
       ...denied,
-      message: "Only a group lead can remove the worktree of a worker it launched.",
+      message: "Only a group lead can remove the worktree of a worker an agent launched.",
     });
     assert.deepInclude(yield* remove(lead, attached), denied);
     assert.deepInclude(yield* remove(stranger, worker), denied);

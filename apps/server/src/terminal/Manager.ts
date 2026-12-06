@@ -3753,6 +3753,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     if (!liveSession.process) {
+      // Whoever starts it again owns it: a person reopening a script's exited terminal.
+      liveSession.openedByServer = byServer;
       yield* startSession(
         liveSession,
         {

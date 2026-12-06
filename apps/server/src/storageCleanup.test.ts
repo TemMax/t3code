@@ -83,7 +83,6 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     interactionMode: "default",
     worktreePath: null,
     groupParentThreadId: LEAD,
-    groupLaunchedByThreadId: LEAD,
     activeProviderThreadId: null,
     lineage: {
       rootThreadId: ThreadId.make("thread-1"),
@@ -91,8 +90,8 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
       relationshipToParent: null,
     },
     forkedFrom: null,
-    createdBy: "user",
-    creationSource: "web",
+    createdBy: "agent",
+    creationSource: "mcp",
     activeRunId: null,
     latestVisibleMessage: null,
     hasActionableProposedPlan: false,
@@ -2972,18 +2971,18 @@ describe("requested worktree removal", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
-  it.effect("a requested removal is refused for a thread the lead did not launch", () =>
+  it.effect("a requested removal is refused for a person's thread attached to the group", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture(rulesOff);
-      // Attached to the group by hand: in it, but not launched by its lead.
+      // A person's own thread attached to the group.
       fixture.setThreads([
-        shell({ branch: "feature", worktreePath: fixture.worktree, groupLaunchedByThreadId: null }),
+        shell({ branch: "feature", worktreePath: fixture.worktree, createdBy: "user" }),
       ]);
       const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
       expect(result).toMatchObject({
         outcome: "kept",
-        reason: "This thread is not a worker its lead launched",
+        reason: "This thread is not a worker an agent launched for this lead",
         retrying: false,
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);

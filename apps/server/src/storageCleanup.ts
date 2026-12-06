@@ -1467,15 +1467,24 @@ const make = Effect.gen(function* () {
     for (const binding of bindings) {
       const folder = threadTempDirectory(config.stateDir, path, binding.threadId);
       if (!names.includes(path.basename(folder))) continue;
-      const shell = yield* projections
-        .getThreadShell(binding.threadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (
-        shell !== null &&
-        threadIdle(shell, now, settings) &&
-        now - storageCleanupActivityAt(shell) > THREAD_TEMP_IDLE_MS
-      )
-        yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
+      const idle = projections.getThreadShell(binding.threadId).pipe(
+        Effect.map(
+          (shell) =>
+            shell !== null &&
+            threadIdle(shell, now, settings) &&
+            now - storageCleanupActivityAt(shell) > THREAD_TEMP_IDLE_MS,
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+      // Under the lease a starting turn takes, and read again there: it may have just started.
+      if (yield* idle)
+        yield* withWorkspaceLease(
+          path.resolve(binding.worktreePath),
+          Effect.gen(function* () {
+            if (yield* idle)
+              yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
+          }),
+        );
     }
     for (const name of names) {
       // Only folders named as this server names them; anything else here is not its to delete.
@@ -1716,17 +1725,16 @@ const make = Effect.gen(function* () {
       return { waiting, kept, retrying };
     }
     // Asked again here, not only where the tool was called: a retry runs minutes later, and a
-    // thread attached to a group was never the lead's to clean up.
+    // person's own thread attached to a group was never the lead's to clean up.
     if (
       ask !== undefined &&
       requestedThread !== undefined &&
-      (requestedThread.groupParentThreadId !== ask.leadId ||
-        requestedThread.groupLaunchedByThreadId !== ask.leadId)
+      (requestedThread.groupParentThreadId !== ask.leadId || requestedThread.createdBy !== "agent")
     ) {
       entries.push({
         kind: "worktree",
         outcome: "kept",
-        reason: "This thread is not a worker its lead launched",
+        reason: "This thread is not a worker an agent launched for this lead",
         path: requestedThread.worktreePath,
         projectPath: null,
         threadId: ask.threadId,
@@ -2436,13 +2444,17 @@ const make = Effect.gen(function* () {
       // Whichever path removed the folder, and a folder that was already gone.
       // Under the lease a resuming turn takes to recreate the checkout, so a session that just
       // opened in it keeps the folder it was given.
-      yield* withWorkspaceLease(
-        worktreePath,
-        Effect.gen(function* () {
-          if (!(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))))
-            yield* removeThreadTemp(members.map((member) => member.id));
-        }),
+      const gone = fs.exists(worktreePath).pipe(
+        Effect.map((exists) => !exists),
+        Effect.orElseSucceed(() => false),
       );
+      if (yield* gone)
+        yield* withWorkspaceLease(
+          worktreePath,
+          Effect.gen(function* () {
+            if (yield* gone) yield* removeThreadTemp(members.map((member) => member.id));
+          }),
+        );
       if (requested !== undefined && entries.length === entriesBefore)
         entries.push({ ...entry, outcome: "removed", reason: "The worktree is already removed" });
     }
@@ -2781,7 +2793,9 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     findings: RemovalFindings,
   ) {
-    const threadIds = findings.threadIds.length === 0 ? [threadId] : findings.threadIds;
+    // Empty when the request was refused: then nothing of the thread is the lead's to hear of.
+    const threadIds = findings.threadIds;
+    if (!threadIds.includes(threadId)) return;
     for (const server of yield* threadServers(threadIds))
       findings.left.push(`server ${server.url} is still running (pid ${server.pid})`);
     for (const terminal of yield* terminals.listMetadata)
@@ -2899,9 +2913,16 @@ const make = Effect.gen(function* () {
     leadId: ThreadId,
   ) {
     const ask = { threadId, leadId };
-    const result = yield* requestRemoval(ask);
-    if (!result.retrying || pendingRetries.has(threadId)) return result;
+    // Set before the first attempt, which can wait in the queue while a message arrives, and set
+    // again on a new ask: the lead says once more that the worker is done.
+    const retriesRunning = pendingRetries.has(threadId);
     pendingRetries.set(threadId, true);
+    const result = yield* requestRemoval(ask);
+    if (retriesRunning) return result;
+    if (!result.retrying || pendingRetries.get(threadId) !== true) {
+      pendingRetries.delete(threadId);
+      return { ...result, retrying: false };
+    }
     // A stopped server wakes its worker for one more short turn, so the first retry can still
     // find the thread busy.
     const retry = (attempt: number): Effect.Effect<void, ServerSettingsError> =>
