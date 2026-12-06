@@ -80,6 +80,8 @@ wait for the others: its report reaches the lead at once. A worker still waiting
 started in the background counts as working. A lead whose next step depends on one worker can
 ask for that worker's report as soon as it stops.
 
+A lead can remove a finished worker's worktree to free disk space and archive workers it no longer needs. The worker's branch and conversation stay; a worker you unarchive is back in its group, and its next turn recreates the worktree. A worktree with uncommitted changes is kept.
+
 A group has a board that shows where its work stands. It lists each worker as a card under
 **Waiting for you**, **In progress** or **Done**, with its assignment, its pull requests and what it
 wrote on the board. A worker that asks you something or waits for your approval, a failed worker and a

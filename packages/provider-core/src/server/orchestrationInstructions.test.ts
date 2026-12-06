@@ -4,6 +4,7 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
@@ -73,5 +74,18 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+});
+
+describe("T3 orchestration instructions", () => {
+  it("tells a lead to clean up finished workers", () => {
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "t3_worktree_remove");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "unarchive");
+    for (const section of [
+      ...t3CodeOrchestrationSections(),
+      ...t3CodeOrchestrationSections(false),
+    ]) {
+      assert.isBelow(Buffer.byteLength(section), 4000);
+    }
   });
 });
