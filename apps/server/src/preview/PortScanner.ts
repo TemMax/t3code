@@ -67,6 +67,8 @@ export class PortDiscovery extends Context.Service<
     readonly watchAgentCommandStops: (
       watcher: AgentCommandStopWatcher,
     ) => Effect.Effect<void, never, Scope.Scope>;
+    /** Whether anything answers HTTP there, with any status. A daemon on a raw socket does not. */
+    readonly isWebServer: (url: string) => Effect.Effect<boolean>;
     /** Stops a listed server's process group, never this server, an agent CLI, or a shell. */
     readonly stopServer: (
       input: PreviewStopLocalServerInput,
@@ -795,6 +797,16 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     ),
   );
 
+  const isWebServer: PortDiscovery["Service"]["isWebServer"] = (url) =>
+    httpClient.get(url).pipe(
+      Effect.as(true),
+      Effect.scoped,
+      Effect.timeoutOption(WEB_PROBE_TIMEOUT),
+      Effect.map(Option.getOrElse(() => false)),
+      Effect.orElseSucceed(() => false),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    );
+
   const makeWebProbeGroups = (
     servers: ReadonlyArray<DiscoveredLocalServer>,
     configuredUrls: ReadonlyArray<string>,
@@ -1333,6 +1345,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     unregisterTerminal,
     trackAgent,
     watchAgentCommandStops,
+    isWebServer,
     stopServer,
   });
 }).pipe(Effect.withSpan("PortDiscovery.make"));
