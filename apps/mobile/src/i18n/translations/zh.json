@@ -8771,6 +8771,20 @@
       }
     ]
   ],
+  "3ddeb4c1cce46f5f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Removed a worker's worktree",
+        "declined": "Declined to remove a worker's worktree",
+        "failed": "Failed to remove a worker's worktree",
+        "inProgress": "Removing a worker's worktree",
+        "other": "Removing a worker's worktree",
+        "stopped": "Stopped removing a worker's worktree"
+      }
+    ]
+  ],
   "6e111c855d823bcf": [
     [
       "status",
@@ -9336,6 +9350,7 @@
   "51dba0dc3fafe4af": "整理会话",
   "aabc7679b1936396": "更新 T3 会话元数据",
   "bfe15d7f26aa7012": "列出工作区分支",
+  "357fd5b5b25f6c08": "Remove a worker's worktree",
   "509b376752a0aaac": "列出预览标签页",
   "289a225a6b746ff3": "关闭预览标签页",
   "71eba0368e8e3de1": "读取环境偏好设置",

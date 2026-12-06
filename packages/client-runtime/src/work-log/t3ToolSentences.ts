@@ -1567,6 +1567,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Remove\nRemoving\nRemoved\na worker's worktree",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Removing a worker's worktree",
+            completed: "Removed a worker's worktree",
+            failed: "Failed to remove a worker's worktree",
+            declined: "Declined to remove a worker's worktree",
+            stopped: "Stopped removing a worker's worktree",
+            other: "Removing a worker's worktree",
+          },
+        )}`,
+    },
+  ],
+  [
     "List\nListing\nListed\npreview tabs",
     {
       detail: ({ status }: { status: string }) =>
