@@ -22,6 +22,7 @@ import {
   SquareDashedIcon,
   TerminalIcon,
   TypeIcon,
+  ChevronsUpDownIcon,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -79,6 +80,7 @@ import {
   setSidebarRowTokenForm,
   sidebarRowItemForms,
   storedSidebarRowLayout,
+  canHideSidebarRowItem,
 } from "../sidebar/sidebarRowLayout";
 import { Button } from "../ui/button";
 import {
@@ -314,7 +316,8 @@ function SidebarRowLayoutEditor({
           : event.key === "ArrowUp" || event.key === "ArrowDown"
             ? (() => {
                 const line = LINES[lineIndex + (event.key === "ArrowUp" ? -1 : 1)];
-                if (!line || (line === "hidden" && found.token.id === "title")) return null;
+                if (!line || (line === "hidden" && !canHideSidebarRowItem(found.token.id)))
+                  return null;
                 return { line, index: Math.min(found.index, layout[line].length) };
               })()
             : null;
@@ -410,7 +413,11 @@ function SidebarRowLayoutEditor({
                 tokens={layout[line]}
                 draggingKey={drag?.key ?? null}
                 insertAt={drag?.target?.line === line ? drag.target.index : null}
-                refusesDrag={line === "hidden" && draggedToken?.id === "title"}
+                refusesDrag={
+                  line === "hidden" &&
+                  draggedToken != null &&
+                  !canHideSidebarRowItem(draggedToken.id)
+                }
                 onKeyMove={moveWithKey}
               />
             ))}
@@ -777,10 +784,14 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
               event.stopPropagation();
             }}
           >
-            {threads.map((sample) => (
+            {threads.map((sample, index) => (
               <SidebarThreadRow
                 key={sample.thread.id}
                 preview
+                // The first sample leads a group, so the preview shows where its toggle sits.
+                {...(index === 0
+                  ? { groupRole: "parent" as const, groupWorkerCount: 3, onToggleGroup: noop }
+                  : {})}
                 thread={sample.thread}
                 variant="card"
                 layout={layout}
@@ -851,6 +862,7 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   branch: GitBranchIcon,
   terminals: TerminalIcon,
   subagents: BotIcon,
+  group: ChevronsUpDownIcon,
   pullRequest: PullRequestGlyph.pullRequest,
   issues: IssueGlyph.issue,
   agents: CpuIcon,
@@ -989,7 +1001,8 @@ function dropTargetAt(
     ({ rect }) => point.y >= rect.top - 4 && point.y <= rect.bottom + 4,
   );
   if (!lane) return null;
-  if (lane.line === "hidden" && tokenId === "title") return null;
+  if (lane.line === "hidden" && tokenId !== undefined && !canHideSidebarRowItem(tokenId))
+    return null;
   const index = geometry.items.filter(
     (item) =>
       item.line === lane.line &&

@@ -19,6 +19,12 @@ export const SIDEBAR_ROW_ITEMS = [
     label: msg({ context: "the AI provider running a thread, shown as its logo" })`Provider`,
   },
   { id: "subagents", label: msg("Running subagents") },
+  {
+    id: "group",
+    label: msg({
+      context: "a control on a lead thread that shows or hides the worker threads under it",
+    })`Worker threads`,
+  },
   // A thread's status, such as Working or Done, shows in the time's place.
   {
     id: "time",
@@ -43,6 +49,15 @@ const SIDEBAR_ROW_ITEM_FORMS: Partial<Record<SidebarRowItemId, ReadonlyArray<Sid
     branch: ["wide", "compact"],
     title: ["truncate", "wrap"],
   };
+
+// Without its title a row is nameless, and without its toggle a group cannot be opened or closed.
+const UNHIDEABLE_ITEM_LINES: Partial<Record<SidebarRowItemId, Exclude<SidebarRowLine, "hidden">>> =
+  { title: "middle", group: "bottom" };
+
+/** False for the items every row keeps: its title and, on a lead thread, its group toggle. */
+export function canHideSidebarRowItem(id: SidebarRowItemId): boolean {
+  return UNHIDEABLE_ITEM_LINES[id] === undefined;
+}
 
 /** The forms an item can take, in their default-first order; empty for items with one look. */
 export function sidebarRowItemForms(id: SidebarRowItemId): ReadonlyArray<SidebarRowItemForm> {
@@ -87,6 +102,7 @@ const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
     "pullRequest",
     "issues",
     "agents",
+    "group",
   ],
   hidden: ["branch:wide"],
 };
@@ -107,7 +123,7 @@ function parseToken(stored: string): Omit<SidebarRowToken, "key"> | null {
 export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
-  bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
+  bottom: ["environment:wide", "spacer", "pullRequest", "agents", "group"],
   hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
   keep: ["middle", "bottom"],
 };
@@ -132,8 +148,8 @@ export function resolveSidebarRowLayout(
     }
     if (placed.has(token.id)) return;
     placed.add(token.id);
-    // Every row needs its title, so a hidden title goes back to the middle line.
-    layout[token.id === "title" && line === "hidden" ? "middle" : line].push({
+    // An item that cannot be hidden goes back to its own line.
+    layout[line === "hidden" ? (UNHIDEABLE_ITEM_LINES[token.id] ?? line) : line].push({
       ...token,
       key: token.id,
     });
@@ -224,7 +240,7 @@ function withoutToken(layout: SidebarRowLayout, key: string) {
 
 /**
  * Moves a token to `index` of `line`; an index past the end appends. A spacer moved to hidden is
- * removed, and the title cannot be hidden.
+ * removed, and the title and the group toggle cannot be hidden.
  */
 export function moveSidebarRowToken(
   layout: SidebarRowLayout,
@@ -233,7 +249,7 @@ export function moveSidebarRowToken(
   index: number,
 ): SidebarRowLayout {
   const found = findSidebarRowToken(layout, key);
-  if (!found || (found.token.id === "title" && line === "hidden")) return layout;
+  if (!found || (line === "hidden" && !canHideSidebarRowItem(found.token.id))) return layout;
   const next = withoutToken(layout, key);
   if (found.token.id === "spacer" && line === "hidden") return next;
   next[line].splice(Math.max(0, Math.min(index, next[line].length)), 0, found.token);
@@ -287,6 +303,11 @@ export function withoutSidebarRowItem(
   id: SidebarRowItemId,
 ): SidebarRowLayout {
   return moveSidebarRowToken(layout, id, "hidden", Number.POSITIVE_INFINITY);
+}
+
+/** Leaves the group toggle out of every line without saving, for a client that lists no groups. */
+export function withoutSidebarRowGroupToggle(layout: SidebarRowLayout): SidebarRowLayout {
+  return withoutToken(layout, "group");
 }
 
 export type SidebarRowVisibleLine = Exclude<SidebarRowLine, "hidden">;

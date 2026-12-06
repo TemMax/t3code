@@ -265,10 +265,13 @@ export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle"
   return undefined;
 });
 
-/** `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so it runs with a private home. */
+/**
+ * `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so a token file is
+ * read from a private home. Without one the sign-in is in the OS keyring, which needs the real home.
+ */
 export function antigravityUsageEnvironment(
   baseEnv: NodeJS.ProcessEnv,
-  home: string,
+  privateHome: string | undefined,
   caBundlePath: string | undefined,
 ) {
   const environment: NodeJS.ProcessEnv = {};
@@ -282,11 +285,15 @@ export function antigravityUsageEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: caBundlePath }
       : {}),
-    HOME: home,
-    USERPROFILE: home,
-    // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
-    SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
-    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    ...(privateHome === undefined
+      ? {}
+      : {
+          HOME: privateHome,
+          USERPROFILE: privateHome,
+          // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+        }),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }

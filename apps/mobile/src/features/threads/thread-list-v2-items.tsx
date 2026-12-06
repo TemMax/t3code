@@ -1113,6 +1113,8 @@ function ThreadGroupChip(props: {
   readonly selected: boolean;
   readonly tertiaryClassName: string;
   readonly tertiaryTintClassName: string;
+  /** A slim row has no layout lines, so its toggle takes a line of its own under the title. */
+  readonly ownLine?: boolean;
   readonly onToggle: () => void;
 }) {
   const { group } = props;
@@ -1130,7 +1132,7 @@ function ThreadGroupChip(props: {
     ],
   }));
   return (
-    <View className="mt-1.5 flex-row">
+    <View className={cn("flex-row", props.ownLine && "mt-1.5")}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={group.collapsed ? gt`Expand group` : gt`Collapse group`}
@@ -2171,6 +2173,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       selected={selected}
       tertiaryClassName={rowAppearance.tertiaryForegroundClassName}
       tertiaryTintClassName={rowAppearance.tertiaryIconTintClassName}
+      ownLine={variant !== "card"}
       onToggle={handleToggleGroup}
     />
   ) : null;
@@ -2219,7 +2222,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const cardContent = (
     <>
       <ThreadRowLines
-        content={rowItemContent}
+        content={{ ...rowItemContent, group: groupChip }}
         layout={rowLayout}
         error={
           showsError
@@ -2406,7 +2409,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ) : null
         }
       />
-      {leadGroup ? <View style={{ paddingLeft: titleTextInset }}>{groupChip}</View> : null}
     </>
   );
 
@@ -2735,6 +2737,8 @@ export interface ThreadRowItemContent {
   } | null;
   /** Subagents the thread is running. */
   readonly subagents: number;
+  /** A lead thread's toggle for the workers under it. */
+  readonly group?: ReactNode;
   readonly timeLabel: string;
   readonly metrics: ThreadRowMetrics;
   readonly tone: {
@@ -2977,6 +2981,8 @@ export function threadRowItemNode(
           <Text className={cn("font-mono text-xs", tone.text)}>{content.subagents}</Text>
         </View>
       ) : null;
+    case "group":
+      return content.group ?? null;
     case "time":
       return content.timeLabel ? (
         <Text className={cn("text-xs tabular-nums", tone.time)}>{content.timeLabel}</Text>

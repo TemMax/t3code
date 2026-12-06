@@ -320,6 +320,8 @@ export function renderThreadRowToken(
     case "spacer":
       return <View layout={FLEX_GROW_LAYOUT} />;
     case "terminals":
+    // This client lists threads flat, without groups.
+    case "group":
       return null;
   }
 }

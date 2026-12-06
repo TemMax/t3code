@@ -32,6 +32,7 @@ describe("stored thread row layouts", () => {
         .toSorted(),
     );
     expect(layout.hidden.map((token) => token.id)).not.toContain("title");
+    expect(ids(layout.bottom)).toContain("group");
     expect(layout.keepLines).toEqual([]);
     expect(resolveSidebarRowLayout(storedSidebarRowLayout(layout))).toEqual(layout);
   });
@@ -82,6 +83,7 @@ describe.each([
           SIDEBAR_ROW_ITEMS.length - 1,
         );
         expect(ids(layout.hidden)).not.toContain("title");
+        expect(ids(layout.hidden)).not.toContain("group");
         expect(ids(layout.hidden)).not.toContain("spacer");
         const saved = storedSidebarRowLayout(layout, defaults);
         const reloaded = resolveSidebarRowLayout(saved, defaults);
