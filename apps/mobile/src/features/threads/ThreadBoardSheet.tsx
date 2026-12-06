@@ -127,10 +127,10 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
   );
   const stageTitle = (stage: (typeof BOARD_STAGE_ORDER)[number]) =>
     stage === "needs_you"
-      ? gt("Waiting for you", { $context: "board stage" })
+      ? gt({ context: "board stage" })`Waiting for you`
       : stage === "in_progress"
-        ? gt("In progress", { $context: "board stage" })
-        : gt("Done", { $context: "board stage" });
+        ? gt({ context: "board stage" })`In progress`
+        : gt({ context: "board stage" })`Done`;
   const stageCount = (count: number) => (
     <Text className="text-sm text-foreground-muted">{count}</Text>
   );
@@ -139,7 +139,7 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader
-        title={gt("Board", { $context: "thread group board" })}
+        title={gt({ context: "thread group board" })`Board`}
         onClose={() => navigation.goBack()}
       />
       <ScreenContent>

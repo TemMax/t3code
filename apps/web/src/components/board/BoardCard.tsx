@@ -36,7 +36,7 @@ export function BoardCard(props: {
   return (
     <li
       className="flex flex-col gap-2 px-4 py-3"
-      aria-label={gt("{title} board card", { title: card.title })}
+      aria-label={gt`${{ title: card.title }} board card`}
     >
       <button
         type="button"
@@ -81,7 +81,7 @@ export function BoardCard(props: {
           );
         })}
         {card.archived ? (
-          <span>{gt("Archived", { $context: "board card, the worker thread is archived" })}</span>
+          <span>{gt({ context: "board card, the worker thread is archived" })`Archived`}</span>
         ) : null}
       </div>
       {presentation.questionText !== null ? (

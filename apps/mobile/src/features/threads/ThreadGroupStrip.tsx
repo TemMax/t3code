@@ -79,11 +79,11 @@ export function ThreadGroupStrip(props: {
                 accessibilityLabel={
                   lead
                     ? needsInput
-                      ? gt("Open {title}, lead, needs input", { title: shell.title })
-                      : gt("Open {title}, lead", { title: shell.title })
+                      ? gt`Open ${{ title: shell.title }}, lead, needs input`
+                      : gt`Open ${{ title: shell.title }}, lead`
                     : needsInput
-                      ? gt("Open {title}, needs input", { title: shell.title })
-                      : gt("Open {title}", { title: shell.title })
+                      ? gt`Open ${{ title: shell.title }}, needs input`
+                      : gt`Open ${{ title: shell.title }}`
                 }
                 disabled={current}
                 className={cn(
@@ -110,8 +110,8 @@ export function ThreadGroupStrip(props: {
                 {lead || current ? (
                   <Text className="text-xs text-foreground-muted">
                     {lead
-                      ? gt("lead", { $context: "the group's lead thread" })
-                      : gt("you", { $context: "the thread you are viewing" })}
+                      ? gt({ context: "the group's lead thread" })`lead`
+                      : gt({ context: "the thread you are viewing" })`you`}
                   </Text>
                 ) : null}
               </Pressable>
@@ -123,14 +123,14 @@ export function ThreadGroupStrip(props: {
         accessibilityRole="button"
         accessibilityLabel={
           hasBoardUpdates
-            ? gt("Board, has updates", { $context: "thread group board" })
-            : gt("Board", { $context: "thread group board" })
+            ? gt({ context: "thread group board" })`Board, has updates`
+            : gt({ context: "thread group board" })`Board`
         }
         className="mr-4 shrink-0 flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
         onPress={props.onOpenBoard}
       >
         <Text className="text-xs text-foreground">
-          {gt("Board", { $context: "thread group board" })}
+          {gt({ context: "thread group board" })`Board`}
         </Text>
         {hasBoardUpdates ? (
           <View className="h-1.5 w-1.5 rounded-full bg-adaptive-sky-600-400" />

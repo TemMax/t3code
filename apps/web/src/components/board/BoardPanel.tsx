@@ -76,7 +76,7 @@ export function BoardPanel(props: {
   if (board.data === null) {
     return (
       <p className="p-4 text-sm text-muted-foreground">
-        {board.error ?? (board.isPending ? gt("Loading board…") : null)}
+        {board.error ?? (board.isPending ? gt`Loading board…` : null)}
       </p>
     );
   }
@@ -103,7 +103,7 @@ export function BoardPanel(props: {
           <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{topic.title}</h3>
           {presentation.updated ? (
             <Badge variant="info" size="sm">
-              {gt("Updated", { $context: "badge on a changed board topic" })}
+              {gt({ context: "badge on a changed board topic" })`Updated`}
             </Badge>
           ) : null}
         </div>
@@ -120,9 +120,7 @@ export function BoardPanel(props: {
             <span className="inline-flex min-w-0 max-w-56 items-center gap-1.5">
               <span
                 role="img"
-                aria-label={
-                  status ? messages(status.label) : gt("Idle", { $context: "agent status" })
-                }
+                aria-label={status ? messages(status.label) : gt({ context: "agent status" })`Idle`}
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
                   status?.dotClass ?? "bg-muted-foreground/40",
@@ -143,7 +141,7 @@ export function BoardPanel(props: {
     );
   };
   const topicLabel = (topic: (typeof board.data.topics)[number]) =>
-    gt("{title} board topic", { title: topic.title });
+    gt`${{ title: topic.title }} board topic`;
   const noteItem = (topic: (typeof board.data.topics)[number]) => (
     <li key={topic.id} className="flex flex-col gap-2 px-4 py-3" aria-label={topicLabel(topic)}>
       {renderTopic(topic, true)}
@@ -216,9 +214,9 @@ function StageHeader(props: {
 }) {
   const gt = useGT();
   const label = {
-    needs_you: gt("Waiting for you", { $context: "board stage for workers that need the user" }),
-    in_progress: gt("In progress", { $context: "board stage for workers that are working" }),
-    done: gt("Done", { $context: "board stage for finished workers" }),
+    needs_you: gt({ context: "board stage for workers that need the user" })`Waiting for you`,
+    in_progress: gt({ context: "board stage for workers that are working" })`In progress`,
+    done: gt({ context: "board stage for finished workers" })`Done`,
   }[props.stage];
   return (
     <>

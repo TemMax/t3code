@@ -22,14 +22,14 @@ export function ThreadGroupStrip(props: { environmentId: EnvironmentId; threadId
   if (!group) return null;
 
   const members = [
-    { shell: group.parent, suffix: gt("lead", { $context: "suffix on the group lead thread" }) },
+    { shell: group.parent, suffix: gt({ context: "suffix on the group lead thread" })`lead` },
     ...group.workers.map((shell) => ({ shell, suffix: null })),
   ];
 
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-3 py-1.5 sm:px-5">
       <nav
-        aria-label={gt("Thread group")}
+        aria-label={gt`Thread group`}
         className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [-webkit-mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {members.map(({ shell, suffix }) => {
@@ -55,9 +55,7 @@ export function ThreadGroupStrip(props: { environmentId: EnvironmentId; threadId
             >
               <span
                 role="img"
-                aria-label={
-                  status ? messages(status.label) : gt("Idle", { $context: "agent status" })
-                }
+                aria-label={status ? messages(status.label) : gt({ context: "agent status" })`Idle`}
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
                   status?.dotClass ?? "bg-muted-foreground/40",
@@ -68,7 +66,7 @@ export function ThreadGroupStrip(props: { environmentId: EnvironmentId; threadId
               {suffix ? <span className="shrink-0 text-muted-foreground">{suffix}</span> : null}
               {current ? (
                 <span className="shrink-0 text-muted-foreground">
-                  {gt("you", { $context: "suffix on the thread being viewed" })}
+                  {gt({ context: "suffix on the thread being viewed" })`you`}
                 </span>
               ) : null}
             </button>
@@ -89,7 +87,7 @@ export function ThreadGroupStrip(props: { environmentId: EnvironmentId; threadId
         {boardHasUpdates(group.parent) ? (
           <span
             role="img"
-            aria-label={gt("New board updates")}
+            aria-label={gt`New board updates`}
             className="size-1.5 shrink-0 rounded-full bg-info"
           />
         ) : null}

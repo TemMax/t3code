@@ -36,17 +36,17 @@ function AttachToThreadBody(props: Omit<AttachToThreadSheetProps, "thread">) {
       <SafeAreaView style={{ flex: 1 }}>
         <SheetHeader
           presentation="inline"
-          title={gt("Attach to thread")}
+          title={gt`Attach to thread`}
           onClose={onClose}
-          accessibilityLabel={gt("Close attach to thread")}
+          accessibilityLabel={gt`Close attach to thread`}
         />
         <View className="flex-row px-5 pb-3">
           <SearchField
             inputRef={inputRef}
             autoFocus={false}
-            accessibilityLabel={gt("Search threads")}
-            clearAccessibilityLabel={gt("Clear search")}
-            placeholder={gt("Search threads")}
+            accessibilityLabel={gt`Search threads`}
+            clearAccessibilityLabel={gt`Clear search`}
+            placeholder={gt`Search threads`}
             value={query}
             onChangeText={setQuery}
           />

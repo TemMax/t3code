@@ -1,6 +1,9 @@
 import {
+  worstHostPressureLevel,
   applyServerProviderDeltas,
   type PromptStashSummary,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
   type ServerConfig,
   type ServerConfigPromptStashUpdatedPayload,
   type ServerConfigStreamEvent,
@@ -15,15 +18,16 @@ export interface ServerConfigProjection {
 }
 
 /**
- * Published themes, usage-limit sources, the client profile and the prompt stash are current
- * machine state, so a cache could restore a set the machine no longer reports.
+ * Published themes, usage-limit sources, the client profile, the prompt stash and host pressure
+ * are current machine state, so a cache could restore a set the machine no longer reports.
  */
 export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
     config.environmentThemes === undefined &&
     config.usageLimitSources === undefined &&
     config.clientProfile === undefined &&
-    config.promptStash === undefined
+    config.promptStash === undefined &&
+    config.hostPressure === undefined
   ) {
     return config;
   }
@@ -32,6 +36,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
     usageLimitSources: _sources,
     clientProfile: _profile,
     promptStash: _stash,
+    hostPressure: _pressure,
     ...rest
   } = config;
   return rest;
@@ -106,6 +111,36 @@ function withHeldProviderCatalogs(
   });
 }
 
+/** Puts model option descriptors a server sent once, as profiles, back on each model. */
+export function expandServerConfigStreamEvent(
+  event: ServerConfigStreamEvent,
+): ServerConfigStreamEvent {
+  switch (event.type) {
+    case "compactSnapshot":
+      return { version: 1, type: "snapshot", config: expandCompactServerConfig(event.config) };
+    case "providerStatuses": {
+      const { providers, modelCapabilityProfiles: profiles } = event.payload;
+      return profiles === undefined
+        ? event
+        : {
+            ...event,
+            payload: { providers: expandProviderModelCapabilities(providers, profiles) },
+          };
+    }
+    case "providerStatusDeltas": {
+      const { providers, modelCapabilityProfiles: profiles } = event.payload;
+      return profiles === undefined
+        ? event
+        : {
+            ...event,
+            payload: { providers: expandProviderModelCapabilities(providers, profiles) },
+          };
+    }
+    default:
+      return event;
+  }
+}
+
 export function applyServerConfigProjection(
   current: Option.Option<ServerConfigProjection>,
   event: ServerConfigStreamEvent,
@@ -124,6 +159,12 @@ export function applyServerConfigProjection(
         ? current.value.config.clientProfile
         : undefined;
       const carriedStash = Option.isSome(current) ? current.value.config.promptStash : undefined;
+      // A server without the event would never clear carried pressure.
+      const heldPressure = Option.isSome(current) ? current.value.config.hostPressure : undefined;
+      const carriedPressure =
+        heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
+          ? heldPressure
+          : undefined;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
@@ -134,6 +175,7 @@ export function applyServerConfigProjection(
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
         ...(carriedProfile === undefined ? {} : { clientProfile: carriedProfile }),
         ...(carriedStash === undefined ? {} : { promptStash: carriedStash }),
+        ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -191,6 +233,24 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
+    case "hostPressureUpdated":
+      return Option.flatMap(current, (projection) => {
+        // The same projection, so screens do not re-render, but still Some so the
+        // session records this `none` and replays it to subscribers holding a warning.
+        const calm = worstHostPressureLevel(event.payload) === "none";
+        if (calm && projection.config.hostPressure === undefined) return current;
+        const { hostPressure: _previous, ...config } = projection.config;
+        return Option.some({
+          config: calm
+            ? config
+            : {
+                ...config,
+                hostPressure: reuseUnchanged(projection.config.hostPressure, event.payload),
+              },
+          latestEvent: event,
+          source: "live",
+        });
+      });
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {
@@ -222,6 +282,9 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
+    // Callers expand it into a `snapshot` first.
+    case "compactSnapshot":
+      return current;
   }
 }
 

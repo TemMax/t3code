@@ -53,6 +53,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const NOTES_HEADER = "Notes from other agents since your last turn";
@@ -253,6 +254,7 @@ const notesHarness = Effect.fn("notesHarness")(function* (name: string) {
       ),
     ),
     Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+    Layer.provide(HandoffTestkit.layerUnused),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 

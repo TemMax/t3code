@@ -5,11 +5,13 @@ import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
 import type { AssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import {
   htmlRenderClearSelectionMessage,
+  HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderSelection,
+  readHtmlRenderImageRequest,
   type HtmlRenderReference,
   type HtmlRenderSelection,
   type HtmlRenderTheme,
@@ -20,6 +22,7 @@ import { Platform, Pressable, View, type ColorValue } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
@@ -41,7 +44,7 @@ export function htmlRenderRowHeight(frameHeight: number) {
   return ACTION_ROW_HEIGHT + frameHeight + ROW_BOTTOM_MARGIN;
 }
 
-function useHtmlRenderTheme() {
+export function useHtmlRenderTheme() {
   const { themeId, themeAppearance, themeVariables, systemColorsActive } =
     useAppearancePreferences();
   return mobileHtmlRenderTheme({
@@ -88,6 +91,18 @@ function readOverflowMessage(message: unknown): Overflow | null {
     : null;
 }
 
+function imagePreviewSource(message: unknown): FilePreviewSource | null {
+  const request = readHtmlRenderImageRequest(message);
+  if (request === undefined) return null;
+  const gallery = request.images.map((image) => ({
+    kind: "image" as const,
+    uri: image.src,
+    name: image.name,
+  }));
+  const selected = gallery[request.index];
+  return selected ? { ...selected, gallery } : null;
+}
+
 const withoutFragment = (url: string) => url.split("#", 1)[0];
 
 export function HtmlRenderWebView(props: {
@@ -104,6 +119,7 @@ export function HtmlRenderWebView(props: {
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
+  const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
@@ -172,28 +188,35 @@ export function HtmlRenderWebView(props: {
         onHttpError={props.onLoadError}
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
-        {...(props.nested
-          ? {
-              injectedJavaScript: OVERFLOW_SCRIPT,
-              onMessage: (event: WebViewMessageEvent) => {
-                const message = parseMessage(event.nativeEvent.data);
-                const next = readOverflowMessage(message);
-                if (next !== null) {
-                  setOverflow(next);
-                  return;
-                }
-                const selection = readHtmlRenderSelection(message);
-                if (selection !== undefined) {
-                  props.onSelection?.(selection, () =>
-                    webView.current?.injectJavaScript(
-                      `window.postMessage(${JSON.stringify(htmlRenderClearSelectionMessage())}, "*"); true;`,
-                    ),
-                  );
-                }
-              },
-            }
-          : {})}
+        injectedJavaScript={
+          props.nested
+            ? OVERFLOW_SCRIPT + HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
+            : HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
+        }
+        onMessage={(event: WebViewMessageEvent) => {
+          const message = parseMessage(event.nativeEvent.data);
+          const image = imagePreviewSource(message);
+          if (image !== null) {
+            setPreview(image);
+            return;
+          }
+          if (!props.nested) return;
+          const next = readOverflowMessage(message);
+          if (next !== null) {
+            setOverflow(next);
+            return;
+          }
+          const selection = readHtmlRenderSelection(message);
+          if (selection !== undefined) {
+            props.onSelection?.(selection, () =>
+              webView.current?.injectJavaScript(
+                `window.postMessage(${JSON.stringify(htmlRenderClearSelectionMessage())}, "*"); true;`,
+              ),
+            );
+          }
+        }}
       />
+      <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
       {loaded ? null : (
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
           <AppActivityIndicator />
@@ -270,7 +293,7 @@ export function ThreadHtmlRender(props: {
         {uri !== null && !failed ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Open {title}", { title })}
+            accessibilityLabel={gt`Open ${{ title }}`}
             hitSlop={8}
             className="h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-card/80"
             onPress={() =>
@@ -324,10 +347,8 @@ export function ThreadHtmlRender(props: {
                 onPress={() => {
                   if (selection.value.selector.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
                     Dialog.alert(
-                      gt("Quote is too long"),
-                      gt("Select up to {max} characters to cite.", {
-                        max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(),
-                      }),
+                      gt`Quote is too long`,
+                      gt`Select up to ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString() }} characters to cite.`,
                     );
                     return;
                   }
@@ -337,7 +358,7 @@ export function ThreadHtmlRender(props: {
                 }}
               >
                 <Text className="text-[13px] font-medium text-foreground">
-                  {gt("Cite", { $context: "verb, quote selected text" })}
+                  {gt({ context: "verb, quote selected text" })`Cite`}
                 </Text>
               </Pressable>
             ) : null}
@@ -345,7 +366,7 @@ export function ThreadHtmlRender(props: {
         ) : failed || asset._tag === "Failure" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Reload {title}", { title })}
+            accessibilityLabel={gt`Reload ${{ title }}`}
             className="flex-1 items-center justify-center"
             onPress={() => {
               retried.current = false;

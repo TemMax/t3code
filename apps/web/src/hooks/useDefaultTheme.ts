@@ -41,7 +41,7 @@ export function defaultThemeChangedAt(setAt: string): number {
 }
 
 /** A single-appearance theme sets its own mode unless a mode was set with it or after it. */
-export function themeSetsOwnMode(input: {
+function themeSetsOwnMode(input: {
   readonly defaultThemeSetAt: string;
   readonly defaultAppearance: string;
   readonly defaultAppearanceSetAt: string;
@@ -59,10 +59,13 @@ function readAppliedGeneration(storageKey: string): string | null {
   }
 }
 
-function writeAppliedGeneration(storageKey: string, generation: string): void {
+function writeAppliedGeneration(storageKey: string, generation: string): boolean {
   try {
     window.localStorage.setItem(storageKey, generation);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function adoptDefaultThemeOnce(): Promise<void> {
@@ -109,10 +112,10 @@ async function adoptDefaultThemeOnce(): Promise<void> {
 }
 
 /** Like the theme, the environment's mode applies once per set, then local choices win. */
-async function adoptDefaultAppearanceOnce(): Promise<void> {
-  if (typeof window === "undefined") return;
+async function adoptDefaultAppearanceOnce(): Promise<boolean> {
+  if (typeof window === "undefined") return true;
   const environmentId = appAtomRegistry.get(localEnvironmentIdAtom);
-  if (environmentId === null) return;
+  if (environmentId === null) return true;
   const { defaultAppearance, defaultAppearanceSetAt } =
     appAtomRegistry.get(themeServerSettingsAtom);
   const storageKey = `${APPLIED_DEFAULT_APPEARANCE_STORAGE_PREFIX}${environmentId}`;
@@ -123,15 +126,15 @@ async function adoptDefaultAppearanceOnce(): Promise<void> {
     appliedGeneration: readAppliedGeneration(storageKey),
     resolves: true,
   });
-  if (generation === null || defaultAppearance === "") return;
+  if (generation === null || defaultAppearance === "") return true;
   const result = await preferencesSync.adoptExternalChange({
     environmentId,
     values: { themeMode: defaultAppearance },
     changedAt: defaultThemeChangedAt(defaultAppearanceSetAt),
   });
-  if (result === "waiting") return;
-  if (result === "off" && !setAppearanceMode(defaultAppearance)) return;
-  writeAppliedGeneration(storageKey, generation);
+  if (result === "waiting") return false;
+  if (result === "off" && !setAppearanceMode(defaultAppearance)) return false;
+  return writeAppliedGeneration(storageKey, generation);
 }
 
 let adopting = false;
@@ -147,8 +150,9 @@ async function adoptDefaults(): Promise<void> {
     do {
       rerunQueued = false;
       try {
-        await adoptDefaultThemeOnce();
-        await adoptDefaultAppearanceOnce();
+        // Mode first, so a newer single-appearance theme can still set its own mode
+        // and the stock theme keeps the adopted mode rather than the one before it.
+        if (await adoptDefaultAppearanceOnce()) await adoptDefaultThemeOnce();
       } catch (cause) {
         console.warn("Default theme adoption failed", cause);
       }

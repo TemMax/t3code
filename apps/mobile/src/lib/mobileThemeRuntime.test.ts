@@ -1,27 +1,10 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  createMobileThemeRuntimeOperations,
-  getMobileUniwindThemeName,
-  type MobileThemeRuntimeState,
-} from "./mobileThemeRuntime";
+import { getMobileUniwindThemeName } from "./mobileThemeRuntime";
 
-const initialState: MobileThemeRuntimeState = {
-  baseFontSize: 16,
-  themeAppearance: "light",
-  themeMode: "system",
-};
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
 describe("mobileThemeRuntime", () => {
-  it("lets system appearance changes flow through the root ScopedTheme only", () => {
-    const operations = createMobileThemeRuntimeOperations(initialState, {
-      ...initialState,
-      themeAppearance: "dark",
-    });
-
-    expect(operations).toEqual([]);
-  });
-
   it("uses the base Uniwind theme for themes that are not built in", () => {
     expect(getMobileUniwindThemeName("islands-dark", "dark")).toBe("dark");
     expect(getMobileUniwindThemeName("grove", "dark")).toBe("grove-dark");

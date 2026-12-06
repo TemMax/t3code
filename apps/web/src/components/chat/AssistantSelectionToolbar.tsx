@@ -235,7 +235,7 @@ export function CiteSelectionButton({
       size="xs"
       variant="glass"
       disabled={tooLong}
-      aria-label={tooLong ? gt("Selection is too long to cite") : gt("Cite selection in composer")}
+      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
       className={className}
       style={style}
       onPointerDown={(event) => event.preventDefault()}
@@ -250,8 +250,8 @@ export function CiteSelectionButton({
     >
       <QuoteIcon aria-hidden="true" className="size-3.5" />
       {tooLong
-        ? gt("Shorten selection")
-        : gt("Cite", { $context: "verb, button that quotes the selected text" })}
+        ? gt`Shorten selection`
+        : gt({ context: "verb, button that quotes the selected text" })`Cite`}
     </Button>
   );
 }

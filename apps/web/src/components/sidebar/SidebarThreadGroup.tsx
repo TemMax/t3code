@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { useGT, part, plural } from "gt-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -120,12 +120,12 @@ export function SidebarThreadGroupOverflowRow(props: {
       onClick={showingLess ? props.onCollapse : props.onExpand}
     >
       {showingLess ? (
-        gt("Show less")
+        gt`Show less`
       ) : (
         <span data-thread-group-anchor>
           {props.kind === "settled"
-            ? gt("{count, plural, other {+{count} settled}}", { count: props.count })
-            : gt("{count, plural, other {+{count} snoozed}}", { count: props.count })}
+            ? gt`${plural({ count: props.count }, { other: part`+${{ count: props.count }} settled` })}`
+            : gt`${plural({ count: props.count }, { other: part`+${{ count: props.count }} snoozed` })}`}
         </span>
       )}
     </button>

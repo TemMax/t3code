@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -26,10 +26,7 @@ export function ThreadAgentNotesBar(props: {
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  const label = gt(
-    "{count, plural, one {Agents · {count} message} other {Agents · {count} messages}}",
-    { count: props.count },
-  );
+  const label = gt`${plural({ count: props.count }, { one: part`Agents · ${{ count: props.count }} message`, other: part`Agents · ${{ count: props.count }} messages` })}`;
   return (
     <View className="px-4 pb-2">
       <Pressable
@@ -152,7 +149,7 @@ function SenderTitle(props: {
   const linkedEnvironment = useEnvironmentPresentation(
     props.linked && props.target ? props.target.environmentId : null,
   );
-  const title = props.title?.trim() || gt("Agent");
+  const title = props.title?.trim() || gt`Agent`;
   const target = props.target;
   const text = (
     <Text numberOfLines={1} className="font-t3-medium text-xs text-foreground-secondary">
