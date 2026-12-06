@@ -5250,6 +5250,20 @@
       }
     ]
   ],
+  "3ddeb4c1cce46f5f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Removed a worker's worktree",
+        "declined": "Declined to remove a worker's worktree",
+        "failed": "Failed to remove a worker's worktree",
+        "inProgress": "Removing a worker's worktree",
+        "other": "Removing a worker's worktree",
+        "stopped": "Stopped removing a worker's worktree"
+      }
+    ]
+  ],
   "6e111c855d823bcf": [
     [
       "status",
@@ -5838,6 +5852,7 @@
   "51dba0dc3fafe4af": "Organizar uma thread",
   "aabc7679b1936396": "Atualizar os metadados da thread do T3",
   "bfe15d7f26aa7012": "Listar os branches do workspace",
+  "357fd5b5b25f6c08": "Remove a worker's worktree",
   "509b376752a0aaac": "Listar as abas de pré-visualização",
   "289a225a6b746ff3": "Fechar uma aba de pré-visualização",
   "71eba0368e8e3de1": "Ler as preferências do ambiente",

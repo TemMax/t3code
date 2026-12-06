@@ -9606,6 +9606,20 @@
       }
     ]
   ],
+  "3ddeb4c1cce46f5f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Removed a worker's worktree",
+        "declined": "Declined to remove a worker's worktree",
+        "failed": "Failed to remove a worker's worktree",
+        "inProgress": "Removing a worker's worktree",
+        "other": "Removing a worker's worktree",
+        "stopped": "Stopped removing a worker's worktree"
+      }
+    ]
+  ],
   "6e111c855d823bcf": [
     [
       "status",
@@ -10175,6 +10189,7 @@
   "51dba0dc3fafe4af": "Organiser un fil",
   "aabc7679b1936396": "Mettre à jour les métadonnées d’un fil T3",
   "bfe15d7f26aa7012": "Lister les branches de l’espace de travail",
+  "357fd5b5b25f6c08": "Remove a worker's worktree",
   "509b376752a0aaac": "Lister les onglets d’aperçu",
   "289a225a6b746ff3": "Fermer un onglet d’aperçu",
   "71eba0368e8e3de1": "Lire les préférences de l’environnement",
