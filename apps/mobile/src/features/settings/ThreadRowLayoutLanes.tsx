@@ -5,6 +5,7 @@ import {
   type SidebarRowLayout,
   type SidebarRowLine,
   type SidebarRowToken,
+  canHideSidebarRowItem,
 } from "@t3tools/client-runtime/thread-row-layout";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
@@ -110,7 +111,7 @@ export function ThreadRowLayoutLanes(props: {
     }
     if (!nearest || nearest.distance > DROP_SLOP) return null;
     const line = nearest.line;
-    if (line === "hidden" && found.token.id === "title") return null;
+    if (line === "hidden" && !canHideSidebarRowItem(found.token.id)) return null;
     const others = shown(line).filter((token) => token.key !== key);
     const index = others.filter((token) => {
       const rect = measured.chips.get(token.key);
@@ -205,7 +206,8 @@ export function ThreadRowLayoutLanes(props: {
       {LINES.map((line, lineIndex) => {
         const tokens = shown(line);
         const target = drag?.target?.line === line ? drag.target : null;
-        const refusesDrag = line === "hidden" && dragged?.id === "title";
+        const refusesDrag =
+          line === "hidden" && dragged != null && !canHideSidebarRowItem(dragged.id);
         return (
           <View
             key={line}
@@ -239,7 +241,7 @@ export function ThreadRowLayoutLanes(props: {
                 const lineMoves = (["top", "middle", "bottom"] as const).filter(
                   (other) => other !== line,
                 );
-                const canHide = line !== "hidden" && token.id !== "title";
+                const canHide = line !== "hidden" && canHideSidebarRowItem(token.id);
                 return (
                   <LaneChip
                     key={token.key}

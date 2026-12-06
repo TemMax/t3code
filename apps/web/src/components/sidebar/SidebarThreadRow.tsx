@@ -1298,7 +1298,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         aria-expanded={groupExpanded}
         onClick={handleToggleGroupClick}
         onPointerDown={(event) => event.stopPropagation()}
-        className="ms-auto inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-secondary-label tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className={cn(
+          "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-secondary-label tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          // A slim row has no layout lines, so its toggle ends the title line.
+          variant === "slim" && "ms-auto",
+        )}
       >
         {groupDot ? <GroupDotMark dot={groupDot} /> : null}
         <GroupChevron aria-hidden className="size-3 shrink-0" />
@@ -1813,6 +1817,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
+      case "group":
+        // Slim and folder rows draw the toggle themselves.
+        return variant === "card" ? groupToggle : null;
       case "pullRequest":
         return prBadge;
       case "issues":
@@ -1915,10 +1922,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
-  // A group's toggle keeps the bottom line when nothing else is on it.
-  const cardGroupToggle = variant === "card" ? groupToggle : null;
-  const bottomLineFolds = bottomFolds && cardGroupToggle === null;
-  const metaLine = bottomLineFolds ? null : (
+  const metaLine = bottomFolds ? null : (
     <div
       {...(titleLine === "bottom" ? groupAnchorProps : undefined)}
       className={cn(
@@ -1932,7 +1936,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
     >
       {renderLine("bottom", tokensFor("bottom"))}
-      {cardGroupToggle}
     </div>
   );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
@@ -1942,7 +1945,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // size like its contents do.
   const cardHeight = `${sidebarCardHeightRem({
     middleFolds,
-    bottomFolds: bottomLineFolds,
+    bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;

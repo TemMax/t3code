@@ -16,6 +16,7 @@ import {
   type SidebarRowItemForm,
   type SidebarRowLayout,
   type SidebarRowToken,
+  canHideSidebarRowItem,
 } from "@t3tools/client-runtime/thread-row-layout";
 import {
   previewThreads,
@@ -112,6 +113,18 @@ function useSampleChipContent(): ThreadRowItemContent {
       nameLabel: null,
     },
     subagents: 2,
+    group: (
+      <View className="flex-row items-center gap-1.5">
+        <SymbolView
+          name="chevron.right"
+          size={10}
+          tintColorClassName="accent-foreground-tertiary"
+          type="monochrome"
+          weight="semibold"
+        />
+        <Text className="text-foreground-tertiary text-xs tabular-nums">3</Text>
+      </View>
+    ),
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 3 * HOUR).toISOString(), SAMPLE_NOW, m),
     metrics,
     tone: {
@@ -347,6 +360,18 @@ export function SettingsThreadRowsRouteScreen() {
                   preview
                   thread={sample.thread}
                   variant="card"
+                  // The first sample leads a group, so the preview shows where its toggle sits.
+                  {...(index === 0
+                    ? {
+                        group: {
+                          role: "lead",
+                          workerCount: 3,
+                          collapsed: true,
+                          dot: null,
+                          ownState: "live",
+                        } as const,
+                      }
+                    : {})}
                   pinned={sample.pinned}
                   wokeAt={sample.wokeAt}
                   timeLabel={relativeTime(
@@ -478,8 +503,7 @@ export function SettingsThreadRowsRouteScreen() {
             edit((current) => setSidebarRowTokenForm(current, formToken.key, form))
           }
           onHide={
-            // Every row needs its title, so it cannot be hidden.
-            formItem?.line === "hidden" || formToken.id === "title"
+            formItem?.line === "hidden" || !canHideSidebarRowItem(formToken.id)
               ? null
               : () => {
                   edit((current) =>
