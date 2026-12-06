@@ -2793,6 +2793,11 @@ describe("requested worktree removal", () => {
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
       yield* fixture.command(fixture.repo, ["rev-parse", "--verify", "feature"]);
+      expect(yield* fixture.service.removeThreadWorktree(shell().id)).toMatchObject({
+        outcome: "removed",
+        reason: "The worktree is already removed",
+        retrying: false,
+      });
       const report = yield* fixture.service.runNow;
       expect(report.counts.removed).toBe(0);
     }).pipe(Effect.provide(cleanupTestLayer)),
@@ -2806,6 +2811,21 @@ describe("requested worktree removal", () => {
       const result = yield* fixture.service.removeThreadWorktree(shell().id);
       expect(result).toMatchObject({ outcome: "kept", retrying: false });
       expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe("edited\n");
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal keeps untracked files even when the setting discards them", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...rulesOff, worktreeKeepWhen: "tracked-changes" });
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/new.txt`, "new\n");
+      const result = yield* fixture.service.removeThreadWorktree(shell().id);
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "Has uncommitted changes (1 file)",
+        retrying: false,
+      });
+      expect(yield* fixture.fs.readFileString(`${fixture.worktree}/new.txt`)).toBe("new\n");
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
@@ -2850,7 +2870,7 @@ describe("requested worktree removal", () => {
       const result = yield* fixture.service.removeThreadWorktree(projectThread);
       expect(result).toEqual({
         outcome: "kept",
-        reason: "This thread has no worktree.",
+        reason: "This thread has no worktree",
         path: null,
         bytes: null,
         retrying: false,

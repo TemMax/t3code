@@ -1439,8 +1439,7 @@ const make = Effect.gen(function* () {
       entries.push({
         kind: "worktree",
         outcome: "kept",
-        reason:
-          requestedThread === undefined ? "Thread not found." : "This thread has no worktree.",
+        reason: requestedThread === undefined ? "Thread not found" : "This thread has no worktree",
         path: null,
         projectPath: null,
         threadId: requested,
@@ -1504,8 +1503,15 @@ const make = Effect.gen(function* () {
             ),
             ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
           ];
+    // A lead, not a rule the user set, decides a worker is done, so untracked files always count.
+    const rulesFor = (source: ServerSettings, projectId: ProjectId | null) => {
+      const rules = resolveWorktreeCleanup(source, projectId);
+      return requested !== undefined && rules.worktreeKeepWhen === "tracked-changes"
+        ? { ...rules, worktreeKeepWhen: "uncommitted-changes" as const }
+        : rules;
+    };
     for (const thread of candidates) {
-      const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
+      const settings = rulesFor(serverSettings, thread.projectId);
       if (requested === undefined && !worktreeCleanupEnabled(settings)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
@@ -1732,7 +1738,7 @@ const make = Effect.gen(function* () {
         });
         const settingsChangedSinceCheck = Effect.gen(function* () {
           const currentSettings = yield* settingsService.getSettings;
-          const current = resolveWorktreeCleanup(currentSettings, thread.projectId);
+          const current = rulesFor(currentSettings, thread.projectId);
           return (
             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
             currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
@@ -2083,7 +2089,7 @@ const make = Effect.gen(function* () {
         ),
       );
       if (requested !== undefined && entries.length === entriesBefore)
-        entries.push({ ...entry, outcome: "removed", reason: "The worktree is already removed." });
+        entries.push({ ...entry, outcome: "removed", reason: "The worktree is already removed" });
     }
     if (requested === undefined)
       yield* reportOrphanWorktrees(
