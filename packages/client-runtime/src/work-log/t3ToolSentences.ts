@@ -1574,7 +1574,7 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
           { status },
           {
             inProgress: "Removing a worker's worktree",
-            completed: "Removed a worker's worktree",
+            completed: "Ran a worker's worktree cleanup",
             failed: "Failed to remove a worker's worktree",
             declined: "Declined to remove a worker's worktree",
             stopped: "Stopped removing a worker's worktree",

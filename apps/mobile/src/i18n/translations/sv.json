@@ -9494,12 +9494,12 @@
       }
     ]
   ],
-  "3ddeb4c1cce46f5f": [
+  "a2b94774b868794c": [
     [
       "status",
       "select",
       {
-        "completed": "Removed a worker's worktree",
+        "completed": "Ran a worker's worktree cleanup",
         "declined": "Declined to remove a worker's worktree",
         "failed": "Failed to remove a worker's worktree",
         "inProgress": "Removing a worker's worktree",

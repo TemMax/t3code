@@ -10305,12 +10305,12 @@
       }
     ]
   ],
-  "3ddeb4c1cce46f5f": [
+  "a2b94774b868794c": [
     [
       "status",
       "select",
       {
-        "completed": "Удалил worktree подчинённого треда",
+        "completed": "Запустил очистку worktree подчинённого треда",
         "declined": "Отказался удалять worktree подчинённого треда",
         "failed": "Не удалось удалить worktree подчинённого треда",
         "inProgress": "Удаляет worktree подчинённого треда",
