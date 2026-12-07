@@ -2907,7 +2907,7 @@ const make = Effect.gen(function* () {
   const layerScope = yield* Scope.Scope;
   const activation = yield* ServerActivation;
   // A worker given new work since the lead asked is no longer done: `wanted: false` ends its
-  // retries. A new ask starts the count again: the lead was just told the removal is retried.
+  // retries. A new ask that is told the removal is retried starts the count again.
   const pendingRetries = new Map<ThreadId, { wanted: boolean; attempt: number }>();
   const removeThreadWorktree = Effect.fn("StorageCleanup.removeThreadWorktree")(function* (
     threadId: ThreadId,
@@ -2919,10 +2919,12 @@ const make = Effect.gen(function* () {
     const running = pendingRetries.get(threadId);
     const pending = running ?? { wanted: true, attempt: 0 };
     pending.wanted = true;
-    pending.attempt = 0;
     pendingRetries.set(threadId, pending);
     const result = yield* requestRemoval(ask);
-    if (running !== undefined) return result;
+    if (running !== undefined) {
+      if (result.retrying) pending.attempt = 0;
+      return { ...result, retrying: result.retrying && pending.wanted };
+    }
     if (!result.retrying || !pending.wanted) {
       pendingRetries.delete(threadId);
       return { ...result, retrying: false };
