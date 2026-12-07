@@ -3145,6 +3145,29 @@ describe("requested worktree removal", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("a new ask starts the retries again", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      fixture.setPendingSettleScripts([shell().id]);
+      yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      const fourRetries = Effect.repeat(
+        TestClock.adjust("76 seconds").pipe(Effect.andThen(fixture.service.drain)),
+        { times: 3 },
+      );
+      yield* fourRetries;
+      const again = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(again).toMatchObject({ outcome: "kept", retrying: true });
+      // More retries than the first ask had left.
+      yield* fourRetries;
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("new work for the worker ends the retries", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);

@@ -2906,8 +2906,9 @@ const make = Effect.gen(function* () {
   // Callers run without a scope or activation, so the retry forks into the layer's own.
   const layerScope = yield* Scope.Scope;
   const activation = yield* ServerActivation;
-  // A worker given new work since the lead asked is no longer done: `false` ends its retries.
-  const pendingRetries = new Map<ThreadId, boolean>();
+  // A worker given new work since the lead asked is no longer done: `wanted: false` ends its
+  // retries. A new ask starts the count again: the lead was just told the removal is retried.
+  const pendingRetries = new Map<ThreadId, { wanted: boolean; attempt: number }>();
   const removeThreadWorktree = Effect.fn("StorageCleanup.removeThreadWorktree")(function* (
     threadId: ThreadId,
     leadId: ThreadId,
@@ -2915,27 +2916,31 @@ const make = Effect.gen(function* () {
     const ask = { threadId, leadId };
     // Set before the first attempt, which can wait in the queue while a message arrives, and set
     // again on a new ask: the lead says once more that the worker is done.
-    const retriesRunning = pendingRetries.has(threadId);
-    pendingRetries.set(threadId, true);
+    const running = pendingRetries.get(threadId);
+    const pending = running ?? { wanted: true, attempt: 0 };
+    pending.wanted = true;
+    pending.attempt = 0;
+    pendingRetries.set(threadId, pending);
     const result = yield* requestRemoval(ask);
-    if (retriesRunning) return result;
-    if (!result.retrying || pendingRetries.get(threadId) !== true) {
+    if (running !== undefined) return result;
+    if (!result.retrying || !pending.wanted) {
       pendingRetries.delete(threadId);
       return { ...result, retrying: false };
     }
     // A stopped server wakes its worker for one more short turn, so the first retry can still
     // find the thread busy.
-    const retry = (attempt: number): Effect.Effect<void, ServerSettingsError> =>
-      Effect.suspend(() =>
-        pendingRetries.get(threadId) === true
+    const retry = (): Effect.Effect<void, ServerSettingsError> =>
+      Effect.suspend(() => {
+        pending.attempt += 1;
+        return pending.wanted
           ? requestRemoval(ask, true)
           : Effect.succeed({
               ...result,
               outcome: "kept" as const,
               retrying: false,
               reason: "The thread got new work since the request",
-            }),
-      ).pipe(
+            });
+      }).pipe(
         Effect.delay(SETTLE_SCRIPT_GRACE_MS + 15_000),
         Effect.tap((result) =>
           Effect.logInfo("storage cleanup retried a requested worktree removal", {
@@ -2945,11 +2950,11 @@ const make = Effect.gen(function* () {
           }),
         ),
         Effect.flatMap((result) =>
-          result.retrying && attempt < REQUESTED_REMOVAL_RETRIES ? retry(attempt + 1) : Effect.void,
+          result.retrying && pending.attempt < REQUESTED_REMOVAL_RETRIES ? retry() : Effect.void,
         ),
       );
     yield* forkParked(
-      retry(1).pipe(
+      retry().pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("storage cleanup could not retry a requested worktree removal", {
             threadId,
@@ -2994,10 +2999,11 @@ const make = Effect.gen(function* () {
         if (
           event.type === "message.updated" &&
           event.payload.role === "user" &&
-          event.payload.creationSource !== "server" &&
-          pendingRetries.has(event.payload.threadId)
-        )
-          pendingRetries.set(event.payload.threadId, false);
+          event.payload.creationSource !== "server"
+        ) {
+          const pending = pendingRetries.get(event.payload.threadId);
+          if (pending !== undefined) pending.wanted = false;
+        }
         if (event.type === "thread.deleted") deletions++;
         else if (
           event.type !== "provider-session.updated" ||
