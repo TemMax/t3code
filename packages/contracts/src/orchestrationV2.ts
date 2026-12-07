@@ -3755,12 +3755,6 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.archive"),
     commandId: CommandId,
     threadId: ThreadId,
-    /** Server-only guard for worker cleanup: archive only while owned by this lead and idle across the worker and its unarchived side chats. */
-    workerCleanupGuard: Schema.optional(
-      Schema.Struct({
-        leadThreadId: ThreadId,
-      }),
-    ),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.guest-share.close"),

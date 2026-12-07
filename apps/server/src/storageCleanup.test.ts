@@ -371,12 +371,13 @@ const cleanupFixture = (
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const archivedThreadIds: Array<ThreadId> = [];
-    const archiveCommands: Array<
-      Extract<OrchestrationV2ServerCommand, { type: "thread.archive" }>
-    > = [];
+    const archiveRequests: Array<{ readonly threadId: ThreadId; readonly leadThreadId: ThreadId }> =
+      [];
     let archiveError: Error | null = null;
     let settingsError: ServerSettingsError | null = null;
     let onGitRemove: Effect.Effect<void> = Effect.void;
+    let onArchiveLock: Effect.Effect<void> = Effect.void;
+    let onSnapshotRead: Effect.Effect<void> = Effect.void;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
@@ -422,20 +423,24 @@ const cleanupFixture = (
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         getShellSnapshot: (input?: { location?: string }) =>
-          Effect.sync(() => {
-            snapshotReads++;
-            const visible = threads.filter((thread) => thread.deletedAt === null);
-            return {
-              threads:
-                input?.location === "archive"
-                  ? []
-                  : visible.filter((thread) => thread.archivedAt === null),
-              archivedThreads:
-                input?.location === "active"
-                  ? []
-                  : visible.filter((thread) => thread.archivedAt !== null),
-            };
-          }),
+          Effect.suspend(() => onSnapshotRead).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                snapshotReads++;
+                const visible = threads.filter((thread) => thread.deletedAt === null);
+                return {
+                  threads:
+                    input?.location === "archive"
+                      ? []
+                      : visible.filter((thread) => thread.archivedAt === null),
+                  archivedThreads:
+                    input?.location === "active"
+                      ? []
+                      : visible.filter((thread) => thread.archivedAt !== null),
+                };
+              }),
+            ),
+          ),
         getThreadWorktreePaths: (input?: { includeArchived?: boolean }) =>
           Effect.sync(() =>
             threads.flatMap((thread) =>
@@ -483,19 +488,24 @@ const cleanupFixture = (
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
-        dispatch: (command: OrchestrationV2ServerCommand) =>
-          Effect.suspend(() => {
-            if (command.type === "thread.archive") {
-              archiveCommands.push(command);
-              if (archiveError !== null) return Effect.fail(archiveError);
-              archivedThreadIds.push(command.threadId);
-              threads = threads.map((entry) =>
-                entry.id === command.threadId
-                  ? { ...entry, archivedAt: DateTime.makeUnsafe(NOW_MS) }
-                  : entry,
-              );
-            }
-            return Effect.succeed({ sequence: archivedThreadIds.length });
+        archiveWorkerForCleanup: (
+          input: Parameters<Orchestrator.OrchestratorV2["Service"]["archiveWorkerForCleanup"]>[0],
+        ) =>
+          Effect.gen(function* () {
+            yield* Effect.suspend(() => onArchiveLock);
+            if (input.isStillWanted !== undefined && !input.isStillWanted()) return null;
+            archiveRequests.push({
+              threadId: input.threadId,
+              leadThreadId: input.leadThreadId,
+            });
+            if (archiveError !== null) return yield* Effect.fail(archiveError);
+            archivedThreadIds.push(input.threadId);
+            threads = threads.map((entry) =>
+              entry.id === input.threadId
+                ? { ...entry, archivedAt: DateTime.makeUnsafe(NOW_MS) }
+                : entry,
+            );
+            return { sequence: archivedThreadIds.length, storedEvents: [] };
           }),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(
@@ -605,7 +615,7 @@ const cleanupFixture = (
         pendingSettleThreadIds = threadIds;
       },
       archivedThreads: () => archivedThreadIds,
-      archiveCommands: () => archiveCommands,
+      archiveRequests: () => archiveRequests,
       setArchiveError: (error: Error | null) => {
         archiveError = error;
       },
@@ -614,6 +624,12 @@ const cleanupFixture = (
       },
       setOnGitRemove: (effect: Effect.Effect<void>) => {
         onGitRemove = effect;
+      },
+      setOnArchiveLock: (effect: Effect.Effect<void>) => {
+        onArchiveLock = effect;
+      },
+      setOnSnapshotRead: (effect: Effect.Effect<void>) => {
+        onSnapshotRead = effect;
       },
       fs,
       worktree,
@@ -3220,9 +3236,7 @@ describe("requested worktree removal", () => {
       });
       expect(idleResult.next).toBeUndefined();
       expect(fixture.archivedThreads()).toEqual([idleRoot]);
-      expect(fixture.archiveCommands()).toMatchObject([
-        { threadId: idleRoot, workerCleanupGuard: { leadThreadId: LEAD } },
-      ]);
+      expect(fixture.archiveRequests()).toEqual([{ threadId: idleRoot, leadThreadId: LEAD }]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
@@ -3452,6 +3466,142 @@ describe("requested worktree removal", () => {
       yield* fixture.service.drain;
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
       expect(fixture.archivedThreads()).toEqual([shell().id]);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "a newer archive: false arriving while an older retry waits for the archive lock prevents archiving",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(rulesOff);
+        yield* fixture.activate(Stream.empty);
+        fixture.setPendingSettleScripts([shell().id]);
+
+        const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(first).toMatchObject({ outcome: "kept", retrying: true, archived: false });
+
+        const waitingForLock = yield* Deferred.make<void>();
+        const releaseLock = yield* Deferred.make<void>();
+        fixture.setOnArchiveLock(
+          Deferred.succeed(waitingForLock, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseLock)),
+          ),
+        );
+        fixture.setPendingSettleScripts([]);
+
+        yield* TestClock.adjust("76 seconds");
+        yield* Deferred.await(waitingForLock);
+
+        // Older retry already passed finishWorkerArchive's pre-check and is waiting on the lock.
+        const overrideFiber = yield* Effect.forkChild(
+          fixture.service.removeThreadWorktree(shell().id, LEAD, { archive: false }),
+        );
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseLock, undefined);
+        const overrideResult = yield* Fiber.join(overrideFiber);
+        yield* fixture.service.drain;
+
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect(overrideResult.archived).toBe(false);
+        expect(fixture.archivedThreads()).toEqual([]);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("new work arriving while a retry waits in the cleanup queue cancels removal", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      // Age rule on so runNow enters cleanWorktrees and reads the snapshot, while the fresh worktree is not due.
+      const fixture = yield* cleanupFixture({
+        ...rulesOff,
+        worktreeAfterDays: 30,
+      });
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          createdAt: DateTime.makeUnsafe(NOW_MS),
+          updatedAt: DateTime.makeUnsafe(NOW_MS),
+          latestRunCompletedAt: DateTime.makeUnsafe(NOW_MS),
+        }),
+      ]);
+      const sendMessage = yield* Deferred.make<OrchestrationV2DomainEvent>();
+      yield* fixture.activate(Stream.fromEffect(Deferred.await(sendMessage)));
+      fixture.setPendingSettleScripts([shell().id]);
+
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+        archive: true,
+      });
+      expect(first).toMatchObject({ outcome: "kept", retrying: true, archived: false });
+
+      // Hold the serial cleanup worker inside a manual sweep while the retry enqueues behind it.
+      const sweepStarted = yield* Deferred.make<void>();
+      const releaseSweep = yield* Deferred.make<void>();
+      fixture.setOnSnapshotRead(
+        Deferred.succeed(sweepStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseSweep)),
+        ),
+      );
+      const sweepFiber = yield* Effect.forkChild(fixture.service.runNow);
+      yield* Deferred.await(sweepStarted);
+
+      fixture.setPendingSettleScripts([]);
+      // Retry wakes up and enqueues behind the active sweep.
+      yield* TestClock.adjust("76 seconds");
+      yield* Effect.yieldNow;
+
+      // New user work arrives while the retry sits in the queue, and the worker is idle again.
+      yield* Deferred.succeed(sendMessage, {
+        type: "message.updated",
+        payload: { threadId: shell().id, role: "user", creationSource: "mcp" },
+      } as unknown as OrchestrationV2DomainEvent);
+      yield* Effect.yieldNow;
+
+      fixture.setOnSnapshotRead(Effect.void);
+      yield* Deferred.succeed(releaseSweep, undefined);
+      yield* Fiber.join(sweepFiber);
+      yield* fixture.service.drain;
+
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      expect(fixture.archivedThreads()).toEqual([]);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a retry uses the latest leadId after a worker moves to another group", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      const leadB = ThreadId.make("lead-2");
+      fixture.setPendingSettleScripts([shell().id]);
+
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+        archive: true,
+      });
+      expect(first).toMatchObject({ outcome: "kept", retrying: true, archived: false });
+
+      // Worker moves to leadB while blocked; leadB also requests removal + archive.
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          groupParentThreadId: leadB,
+        }),
+      ]);
+      const second = yield* fixture.service.removeThreadWorktree(shell().id, leadB, {
+        archive: true,
+      });
+      expect(second).toMatchObject({ outcome: "kept", retrying: true, archived: false });
+
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(fixture.archivedThreads()).toEqual([shell().id]);
+      expect(fixture.archiveRequests()).toEqual([{ threadId: shell().id, leadThreadId: leadB }]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });

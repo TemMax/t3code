@@ -956,12 +956,12 @@ it.effect(
 );
 
 it.effect(
-  "workerCleanupGuard rejects archiving a worker with active work, detached group, or busy side chat without cancelling runs",
+  "archiveWorkerForCleanup rejects busy work, limit-recovery side chats, detached groups, and cancelled intent without cancelling runs",
   () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
-      const { instanceId, modelSelection } = forkCases[0]!;
+      const { driver, instanceId, modelSelection } = forkCases[0]!;
       const leadId = ThreadId.make("worker-guard-lead");
       const workerId = ThreadId.make("worker-guard-worker");
       const sideChatId = ThreadId.make("worker-guard-side-chat");
@@ -993,12 +993,12 @@ it.effect(
       });
       yield* forkSideChat("worker-guard-fork-side-chat", workerId, sideChatId);
 
-      const guardedArchive = (commandId: string) =>
-        orchestrator.dispatch({
-          type: "thread.archive",
+      const guardedArchive = (commandId: string, isStillWanted?: () => boolean) =>
+        orchestrator.archiveWorkerForCleanup({
           commandId: CommandId.make(commandId),
           threadId: workerId,
-          workerCleanupGuard: { leadThreadId: leadId },
+          leadThreadId: leadId,
+          ...(isStillWanted === undefined ? {} : { isStillWanted }),
         });
 
       // 1. A newly queued run on the worker blocks cleanup archive without cancelling the run.
@@ -1056,8 +1056,78 @@ it.effect(
       assert.isNull(sideChatProj.thread.archivedAt);
       assert.equal(sideChatProj.runs.find((run) => run.id === sideChatQueuedRun)?.status, "queued");
 
-      // Complete the side chat run so both worker and side chat are idle.
+      // 3. A side chat failed on a usage limit with auto-resume armed blocks cleanup archive.
+      const resetAt = "2099-01-01T00:00:00.000Z";
       const sideChatRunRecord = sideChatProj.runs.find((run) => run.id === sideChatQueuedRun)!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("worker-guard-side-chat-limit-fail"),
+            type: "run.updated",
+            threadId: sideChatId,
+            runId: sideChatQueuedRun,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...sideChatRunRecord,
+              status: "failed",
+              queuePosition: null,
+              completedAt: now,
+            },
+          },
+          {
+            id: EventId.make("worker-guard-side-chat-limit-item"),
+            type: "turn-item.updated",
+            threadId: sideChatId,
+            runId: sideChatQueuedRun,
+            driver,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("worker-guard-side-chat-limit-error"),
+              threadId: sideChatId,
+              runId: sideChatQueuedRun,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                resetAt,
+                code: "usageLimitExceeded",
+                retryable: null,
+              },
+            },
+          },
+        ],
+      });
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: CommandId.make("worker-guard-side-chat-arm-limit"),
+        threadId: sideChatId,
+        limitRecovery: {
+          runId: sideChatQueuedRun,
+          resetAt,
+          autoResume: true,
+          snooze: false,
+        },
+      });
+      const limitSideChatErr = yield* guardedArchive("worker-guard-limit-side-chat").pipe(
+        Effect.flip,
+      );
+      assert.include(String(limitSideChatErr.cause), "limit recovery");
+      assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+      assert.isNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.archivedAt);
+
+      // Complete the side chat run so both worker and side chat are idle.
       yield* eventSink.write({
         events: [
           {
@@ -1077,7 +1147,7 @@ it.effect(
         ],
       });
 
-      // 3. A detached worker is rejected by the group ownership guard.
+      // 4. A detached worker is rejected by the group ownership guard.
       yield* orchestrator.dispatch({
         type: "thread.group.detach",
         commandId: CommandId.make("worker-guard-detach"),
@@ -1087,14 +1157,20 @@ it.effect(
       assert.include(String(detachedErr.cause), "no longer an agent worker");
       assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
 
-      // 4. Once re-attached and idle across worker and side chat, guarded archive succeeds.
+      // 5. Re-attached, idle worker aborts cleanly when isStillWanted() turns false under lock.
       yield* orchestrator.dispatch({
         type: "thread.group.attach",
         commandId: CommandId.make("worker-guard-reattach"),
         parentThreadId: leadId,
         threadId: workerId,
       });
-      yield* guardedArchive("worker-guard-succeeds");
+      const cancelled = yield* guardedArchive("worker-guard-cancelled-intent", () => false);
+      assert.isNull(cancelled);
+      assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+
+      // 6. Once re-attached, idle, and still wanted, guarded archive succeeds across worker + side chat.
+      const archived = yield* guardedArchive("worker-guard-succeeds", () => true);
+      assert.isNotNull(archived);
       assert.isNotNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
       assert.isNotNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.archivedAt);
     }).pipe(Effect.provide(forkCases[0]!.layer)),

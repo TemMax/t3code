@@ -59,7 +59,6 @@ import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
-import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked, ServerActivation } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
@@ -203,40 +202,8 @@ function threadIdle(
     ) &&
     thread.pendingRuntimeRequest === null &&
     !threadHasQueuedTurnStart(thread, now) &&
-    !heldForLimitRecovery(thread, now, settings)
+    !Orchestrator.threadHeldForLimitRecovery(thread, now, settings)
   );
-}
-
-// A run held for its usage-limit reset has its work still ahead of it, and a
-// fresh worktree would otherwise look unchanged and be removed before it runs.
-function heldForLimitRecovery(
-  thread: OrchestrationV2ThreadShell,
-  now: number,
-  settings: LimitRecoverySettings,
-): boolean {
-  if (
-    thread.status !== "failed" ||
-    thread.lastErrorClass !== "usage_limit" ||
-    !thread.usageLimitResetAt ||
-    thread.archivedAt !== null ||
-    thread.settledOverride === "settled"
-  )
-    return false;
-  const resetMs = Date.parse(thread.usageLimitResetAt);
-  const recovery = thread.limitRecovery;
-  if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
-    // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
-  // The recovery worker arms this failure on a later tick; hold it until then.
-  // Like the worker, skip a reset that had already passed when the run ended
-  // or that is too overdue to arm.
-  if (
-    !Number.isFinite(resetMs) ||
-    resetMs <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt) ||
-    now - resetMs > MAX_OVERDUE_ARM_MS
-  )
-    return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -369,6 +336,7 @@ interface RemovalAsk {
   readonly leadId: ThreadId;
   readonly archive: boolean;
   readonly generation: number;
+  readonly cancellationReason: () => string | null;
 }
 
 interface RemovalRequest extends RemovalAsk {
@@ -1935,6 +1903,8 @@ const make = Effect.gen(function* () {
         if (settledMomentsAgo) return keep(waitForStop("settled moments ago"));
         // After the settle checks: a settle script runs in a terminal of the thread it settles.
         if (requested !== undefined) {
+          const cancelled = ask?.cancellationReason() ?? null;
+          if (cancelled !== null) return keep(cancelled);
           if (!(yield* stillAsSeen))
             return keep(waitForStop("thread activity changed since check"));
           yield* stopThreadProcesses(
@@ -1993,6 +1963,8 @@ const make = Effect.gen(function* () {
         if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
+          const cancelled = ask?.cancellationReason() ?? null;
+          if (cancelled !== null) return cancelled;
           const latestProjects = yield* projectStore.listShells();
           if (yield* containsProjectRoot(guardedPaths, [project, ...latestProjects]))
             return "contains a project checkout";
@@ -2831,11 +2803,12 @@ const make = Effect.gen(function* () {
   });
   let nextAskGeneration = 0;
   // A worker given new work since the lead asked is no longer done: `wanted: false` ends its
-  // retries. `generation` drops superseded archive flags; `owner` / `inFlight` track the retry fiber.
+  // retries. `generation` drops superseded asks; `owner` / `inFlight` track the retry fiber.
   const pendingRetries = new Map<
     ThreadId,
     {
       wanted: boolean;
+      leadId: ThreadId;
       archive: boolean;
       attempt: number;
       generation: number;
@@ -2843,6 +2816,23 @@ const make = Effect.gen(function* () {
       inFlight: number;
     }
   >();
+  const makeRemovalAsk = (
+    threadId: ThreadId,
+    leadId: ThreadId,
+    archive: boolean,
+    generation: number,
+  ): RemovalAsk => ({
+    threadId,
+    leadId,
+    archive,
+    generation,
+    cancellationReason: () => {
+      const live = pendingRetries.get(threadId);
+      if (live === undefined || !live.wanted) return "The thread got new work since the request";
+      if (live.generation !== generation) return "A newer removal request superseded this request";
+      return null;
+    },
+  });
   const ARCHIVE_NEXT_HINT =
     'Thread is still active in your group. Call t3_worktree_remove with archive: true or t3_thread_organize(action: "archive") if you will not need this worker again.';
   const finishWorkerArchive = Effect.fnUntraced(function* (input: {
@@ -2888,10 +2878,7 @@ const make = Effect.gen(function* () {
             : `Worktree was kept (${input.reason}), so the thread was not archived. Resolve it, or archive the thread with t3_thread_organize if you still want it out of your group.`,
       };
     }
-    if (
-      livePending !== undefined &&
-      (!livePending.wanted || livePending.generation !== input.ask.generation)
-    ) {
+    if (input.ask.cancellationReason() !== null) {
       return { archived: false };
     }
     // A worker with no worktree (or whose worktree is already gone) skips cleanWorktrees' idle check.
@@ -2903,14 +2890,14 @@ const make = Effect.gen(function* () {
     }
     const uuid = yield* random.uuidV4();
     const archived = yield* engine
-      .dispatch({
-        type: "thread.archive",
+      .archiveWorkerForCleanup({
         commandId: CommandId.make(`server:worktree-remove-archive:${input.ask.threadId}:${uuid}`),
         threadId: input.ask.threadId,
-        workerCleanupGuard: { leadThreadId: input.ask.leadId },
+        leadThreadId: input.ask.leadId,
+        isStillWanted: () => input.ask.cancellationReason() === null,
       })
       .pipe(Effect.result);
-    if (archived._tag === "Success") return { archived: true };
+    if (archived._tag === "Success") return { archived: archived.success !== null };
     const refreshed = yield* projections
       .getThreadShell(input.ask.threadId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -2935,6 +2922,19 @@ const make = Effect.gen(function* () {
     retry: boolean,
   ) {
     const threadId = ask.threadId;
+    const cancelledBeforeRun = ask.cancellationReason();
+    if (cancelledBeforeRun !== null) {
+      return {
+        outcome: "kept",
+        reason: cancelledBeforeRun,
+        path: null,
+        bytes: null,
+        retrying: false,
+        cleaned: [],
+        left: [],
+        archived: false,
+      } satisfies RequestedWorktreeRemoval;
+    }
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
     const entries: StorageCleanupReportEntry[] = [];
@@ -3059,11 +3059,12 @@ const make = Effect.gen(function* () {
   ) {
     const archive = options?.archive === true;
     const generation = ++nextAskGeneration;
-    const ask: RemovalAsk = { threadId, leadId, archive, generation };
+    const ask = makeRemovalAsk(threadId, leadId, archive, generation);
     // Set before the first attempt, which can wait in the queue while a message arrives, and set
     // again on a new ask: the lead says once more that the worker is done.
     const pending = pendingRetries.get(threadId) ?? {
       wanted: true,
+      leadId,
       archive,
       attempt: 0,
       generation,
@@ -3071,6 +3072,7 @@ const make = Effect.gen(function* () {
       inFlight: 0,
     };
     pending.wanted = true;
+    pending.leadId = leadId;
     pending.archive = archive;
     pending.generation = generation;
     pending.inFlight += 1;
@@ -3093,12 +3095,7 @@ const make = Effect.gen(function* () {
           pending.attempt += 1;
           return pending.wanted
             ? requestRemoval(
-                {
-                  threadId,
-                  leadId,
-                  archive: pending.archive,
-                  generation: pending.generation,
-                },
+                makeRemovalAsk(threadId, pending.leadId, pending.archive, pending.generation),
                 true,
               )
             : Effect.succeed({
