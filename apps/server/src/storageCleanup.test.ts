@@ -3604,4 +3604,36 @@ describe("requested worktree removal", () => {
       expect(fixture.archiveRequests()).toEqual([{ threadId: shell().id, leadThreadId: leadB }]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
+
+  it.effect(
+    "a newer terminal kept result prevents an earlier sleeping retry from removing or archiving",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(rulesOff);
+        yield* fixture.activate(Stream.empty);
+        fixture.setPendingSettleScripts([shell().id]);
+
+        const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(first).toMatchObject({ outcome: "kept", retrying: true, archived: false });
+
+        // Settle script ends, but local changes make the newer request terminal (retrying: false).
+        fixture.setPendingSettleScripts([]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edited\n");
+        const second = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(second).toMatchObject({ outcome: "kept", retrying: false, archived: false });
+
+        // Even if the checkout later becomes clean, the earlier sleeping retry must not act.
+        yield* fixture.command(fixture.worktree, ["checkout", "--", "tracked.txt"]);
+        yield* TestClock.adjust("10 minutes");
+        yield* fixture.service.drain;
+
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        expect(fixture.archivedThreads()).toEqual([]);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
 });

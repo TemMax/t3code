@@ -1127,7 +1127,8 @@ it.effect(
       assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
       assert.isNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.archivedAt);
 
-      // Complete the side chat run so both worker and side chat are idle.
+      // Complete the side chat run, then attach a still-running background command turn item.
+      const bgCmdItemId = TurnItemId.make("worker-guard-side-chat-bg-cmd");
       yield* eventSink.write({
         events: [
           {
@@ -1144,6 +1145,69 @@ it.effect(
               completedAt: now,
             },
           },
+          {
+            id: EventId.make("worker-guard-side-chat-bg-cmd-running"),
+            type: "turn-item.updated",
+            threadId: sideChatId,
+            runId: sideChatQueuedRun,
+            occurredAt: now,
+            payload: {
+              id: bgCmdItemId,
+              threadId: sideChatId,
+              runId: sideChatQueuedRun,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "running",
+              title: "Dev server",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "command_execution",
+              input: "pnpm dev",
+              output: "",
+            },
+          },
+        ],
+      });
+      const bgCmdErr = yield* guardedArchive("worker-guard-bg-cmd-side-chat").pipe(Effect.flip);
+      assert.include(String(bgCmdErr.cause), "active or pending work");
+      assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+      assert.isNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.archivedAt);
+
+      // Finish the background command so both worker and side chat are truly idle.
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("worker-guard-side-chat-bg-cmd-done"),
+            type: "turn-item.updated",
+            threadId: sideChatId,
+            runId: sideChatQueuedRun,
+            occurredAt: now,
+            payload: {
+              id: bgCmdItemId,
+              threadId: sideChatId,
+              runId: sideChatQueuedRun,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: "Dev server",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "command_execution",
+              input: "pnpm dev",
+              output: "",
+              exitCode: 0,
+            },
+          },
         ],
       });
 
@@ -1157,15 +1221,21 @@ it.effect(
       assert.include(String(detachedErr.cause), "no longer an agent worker");
       assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
 
-      // 5. Re-attached, idle worker aborts cleanly when isStillWanted() turns false under lock.
+      // 5. Re-attached, idle worker aborts cleanly when isStillWanted() flips false at commit gate.
       yield* orchestrator.dispatch({
         type: "thread.group.attach",
         commandId: CommandId.make("worker-guard-reattach"),
         parentThreadId: leadId,
         threadId: workerId,
       });
-      const cancelled = yield* guardedArchive("worker-guard-cancelled-intent", () => false);
-      assert.isNull(cancelled);
+      let checks = 0;
+      // Passes entry + pre-dispatch checks, then flips false inside EventSink.commitCommand.
+      const cancelledAtCommit = yield* guardedArchive("worker-guard-cancelled-intent", () => {
+        checks += 1;
+        return checks <= 2;
+      });
+      assert.isNull(cancelledAtCommit);
+      assert.isAtLeast(checks, 3);
       assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
 
       // 6. Once re-attached, idle, and still wanted, guarded archive succeeds across worker + side chat.

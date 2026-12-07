@@ -18902,7 +18902,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cascadeIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
-  ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    beforeCommit?: () => boolean,
+  ): Effect.fn.Return<
+    OrchestratorV2DispatchResult & { readonly aborted?: true },
+    OrchestratorV2Error
+  > {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
       "orchestration_v2.command_type": command.type,
@@ -19094,6 +19098,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    if (beforeCommit !== undefined && !beforeCommit()) {
+      return {
+        sequence: 0,
+        storedEvents: [],
+        aborted: true as const,
+      };
+    }
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -19120,6 +19131,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(beforeCommit === undefined ? {} : { beforeCommit }),
       })
       .pipe(
         Effect.mapError(
@@ -19131,6 +19143,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    if (committed.aborted === true) {
+      return {
+        sequence: 0,
+        storedEvents: [],
+        aborted: true as const,
+      };
+    }
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
@@ -20084,7 +20103,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     });
                   }
                   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-                  const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+                  const settings = yield* serverSettings.getSettings.pipe(
+                    mapDispatchError(command),
+                  );
                   const checkIdleForWorkerCleanup = Effect.fnUntraced(function* (
                     targetId: ThreadId,
                     label: string,
@@ -20114,6 +20135,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     const shell = yield* projectionStore
                       .getThreadShell(targetId)
                       .pipe(mapDispatchError(command));
+                    if (shell !== null && (shell.pendingBackgroundTasks?.length ?? 0) > 0) {
+                      return yield* new OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: `${label} has active or pending work and cannot be archived by worker cleanup.`,
+                      });
+                    }
                     if (
                       shell !== null &&
                       (threadHeldForLimitRecovery(shell, nowMs, settings) ||
@@ -20139,7 +20167,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 if (input.isStillWanted !== undefined && !input.isStillWanted()) {
                   return null;
                 }
-                return yield* dispatchWithReceiptEffect(command, cascadeIds);
+                const dispatched = yield* dispatchWithReceiptEffect(
+                  command,
+                  cascadeIds,
+                  undefined,
+                  undefined,
+                  input.isStillWanted,
+                );
+                return dispatched.aborted === true ? null : dispatched;
               }),
             ),
           ),

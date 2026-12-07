@@ -2089,6 +2089,8 @@ const make = Effect.gen(function* () {
                 (yield* blockedSinceCheck());
               if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
               if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+              const cancelledBeforeScratchRemove = ask?.cancellationReason() ?? null;
+              if (cancelledBeforeScratchRemove !== null) return keep(cancelledBeforeScratchRemove);
               yield* fs.remove(worktreePath, { recursive: true });
               entries.push({
                 ...entry,
@@ -2155,6 +2157,11 @@ const make = Effect.gen(function* () {
                     Effect.tap(({ bytes }) =>
                       Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
                     ),
+                    Effect.map((verdict) => {
+                      if (verdict.keep !== null) return verdict;
+                      const cancelled = ask?.cancellationReason() ?? null;
+                      return cancelled === null ? verdict : { ...verdict, keep: cancelled };
+                    }),
                     Effect.provideService(FileSystem.FileSystem, fs),
                     Effect.provideService(Path.Path, path),
                   ),
@@ -2392,10 +2399,14 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            const cancelledBeforeGitClean = ask?.cancellationReason() ?? null;
+            if (cancelledBeforeGitClean !== null) return keep(cancelledBeforeGitClean);
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force)
               yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            const cancelledBeforeRemove = ask?.cancellationReason() ?? null;
+            if (cancelledBeforeRemove !== null) return keep(cancelledBeforeRemove);
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
@@ -2812,6 +2823,7 @@ const make = Effect.gen(function* () {
       archive: boolean;
       attempt: number;
       generation: number;
+      retryGeneration: number | null;
       owner: boolean;
       inFlight: number;
     }
@@ -3068,6 +3080,7 @@ const make = Effect.gen(function* () {
       archive,
       attempt: 0,
       generation,
+      retryGeneration: null,
       owner: false,
       inFlight: 0,
     };
@@ -3079,10 +3092,12 @@ const make = Effect.gen(function* () {
     pendingRetries.set(threadId, pending);
     return yield* Effect.gen(function* () {
       const result = yield* requestRemoval(ask);
-      const keepRetrying = result.retrying && pending.wanted;
+      const keepRetrying = result.retrying && pending.wanted && pending.generation === generation;
       if (!keepRetrying) {
+        if (pending.generation === generation) pending.retryGeneration = null;
         return clearCancelledRetry(result, false);
       }
+      pending.retryGeneration = generation;
       if (pending.owner) {
         pending.attempt = 0;
         return result;
@@ -3093,7 +3108,7 @@ const make = Effect.gen(function* () {
       const retry = (): Effect.Effect<void, ServerSettingsError> =>
         Effect.suspend(() => {
           pending.attempt += 1;
-          return pending.wanted
+          return pending.wanted && pending.retryGeneration === pending.generation
             ? requestRemoval(
                 makeRemovalAsk(threadId, pending.leadId, pending.archive, pending.generation),
                 true,
@@ -3102,7 +3117,9 @@ const make = Effect.gen(function* () {
                 ...result,
                 outcome: "kept" as const,
                 retrying: false,
-                reason: "The thread got new work since the request",
+                reason: pending.wanted
+                  ? "The latest removal request does not need retrying"
+                  : "The thread got new work since the request",
                 archived: false,
               });
         }).pipe(
@@ -3116,7 +3133,10 @@ const make = Effect.gen(function* () {
             }),
           ),
           Effect.flatMap((retryResult) =>
-            retryResult.retrying && pending.wanted && pending.attempt < REQUESTED_REMOVAL_RETRIES
+            retryResult.retrying &&
+            pending.wanted &&
+            pending.retryGeneration === pending.generation &&
+            pending.attempt < REQUESTED_REMOVAL_RETRIES
               ? retry()
               : Effect.void,
           ),
