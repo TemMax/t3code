@@ -586,7 +586,7 @@ export const make = Effect.gen(function* () {
             worktreePath: input.worktreePath,
             env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
           },
-          { closeOnInterrupt: true },
+          { closeOnInterrupt: true, byServer: true },
         )
         .pipe(
           Effect.flatMap((snapshot) =>

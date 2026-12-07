@@ -36,6 +36,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -69,7 +70,9 @@ import {
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { threadTempDirectory } from "../threadTempDirectory.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -505,6 +508,9 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const path = yield* Effect.serviceOption(Path.Path);
+      const hostPlatform = yield* HostProcess.Platform;
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -539,6 +545,34 @@ export const layerWithOptions = (
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      /**
+       * The thread's temp folder, or none on Windows and when it cannot be made. Only a thread
+       * with a worktree gets one: storage cleanup removes the folder with that worktree, and
+       * nothing else would ever empty it.
+       */
+      const ensureThreadTempDirectory = Effect.fn(
+        "ProviderSessionManagerV2.ensureThreadTempDirectory",
+      )(function* (threadId: ThreadId) {
+        if (hostPlatform === "win32" || Option.isNone(serverConfig) || Option.isNone(path)) {
+          return undefined;
+        }
+        const hasWorktree = yield* projectionStore.getThreadShell(threadId).pipe(
+          Effect.map((shell) => shell !== null && shell.worktreePath !== null),
+          Effect.orElseSucceed(() => false),
+        );
+        if (!hasWorktree) return undefined;
+        const directory = threadTempDirectory(serverConfig.value.stateDir, path.value, threadId);
+        return yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(
+          Effect.as(directory),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not create the thread's temp folder.", {
+              threadId,
+              directory,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+      });
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const agentScope = yield* AgentScope;
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
@@ -3719,6 +3753,7 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const tempDirectory = yield* ensureThreadTempDirectory(input.threadId);
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3728,6 +3763,7 @@ export const layerWithOptions = (
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
+                    ...(tempDirectory === undefined ? {} : { tempDirectory }),
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

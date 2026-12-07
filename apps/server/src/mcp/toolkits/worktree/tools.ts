@@ -12,6 +12,7 @@ import {
 import * as Schema from "effect/Schema";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as StorageCleanup from "../../../storageCleanup.ts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -84,8 +85,38 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+
+const WorktreeRemoveTool = Tool.make("t3_worktree_remove", {
+  description:
+    "Remove the worktree of a worker in your group to free disk. Also stops the servers and terminals it left running; its temp folder goes with the worktree. Its thread and branch stay; its next turn recreates the checkout. Kept if it has uncommitted changes or is still running. `retrying`: T3 tries again by itself for a few minutes. `left`: what the worker left that is still there; report it, never call it clean.",
+  parameters: Schema.Struct({ threadId: ThreadId }),
+  success: Schema.Struct({
+    outcome: Schema.Literals(["removed", "kept", "failed"]),
+    reason: Schema.String,
+    path: Schema.NullOr(Schema.String),
+    bytes: Schema.NullOr(Schema.Number),
+    retrying: Schema.Boolean,
+    cleaned: Schema.Array(Schema.String),
+    left: Schema.Array(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    StorageCleanup.StorageCleanup,
+  ],
+})
+  .annotate(Tool.Title, "Remove a worker's worktree")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
+  WorktreeRemoveTool,
 );

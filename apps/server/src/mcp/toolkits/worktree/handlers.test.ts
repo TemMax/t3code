@@ -26,6 +26,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as StorageCleanup from "../../../storageCleanup.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
@@ -322,4 +323,106 @@ it.live("t3_worktree_handoff neither runs nor approves a layout command nobody a
         assert.isFalse(yield* layoutRan);
       }),
   ),
+);
+
+it.effect("only the group lead removes a worker's worktree", () =>
+  Effect.gen(function* () {
+    const lead = ThreadId.make("thread:lead");
+    const worker = ThreadId.make("thread:worker");
+    const stranger = ThreadId.make("thread:stranger");
+    const outsider = ThreadId.make("thread:outsider");
+    // In the lead's group, but a person's own thread attached to it.
+    const attached = ThreadId.make("thread:attached");
+    const groupParents = new Map([
+      [worker, lead],
+      [attached, lead],
+      [outsider, ThreadId.make("thread:other-lead")],
+    ]);
+    const shellOf = (id: ThreadId) => ({
+      ...McpToolAccessTestkit.liveThreadShell(id),
+      groupParentThreadId: groupParents.get(id) ?? null,
+      createdBy: id === attached ? ("user" as const) : ("agent" as const),
+    });
+    const removed = {
+      outcome: "removed" as const,
+      reason: "Requested by the group lead",
+      path: "/worktrees/worker",
+      bytes: 42,
+      retrying: false,
+      cleaned: ["stopped server http://127.0.0.1:5173"],
+      left: [] as ReadonlyArray<string>,
+    };
+    const removals: Array<ThreadId> = [];
+    const remove = (
+      caller: ThreadId,
+      target: ThreadId,
+      capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = [
+        "orchestration",
+        "worktree",
+      ],
+    ) =>
+      WorktreeToolkit.pipe(
+        Effect.flatMap((toolkit) =>
+          toolkit.handle("t3_worktree_remove", { threadId: target }).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((results) => results.at(-1)?.result),
+          ),
+        ),
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(
+                Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                  environmentId: EnvironmentId.make("environment:remove"),
+                  requestNamespace: `provider-session:${caller}`,
+                  thread: {
+                    threadId: caller,
+                    providerSessionId: `provider-session:${caller}`,
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                  },
+                  client: undefined,
+                  capabilities: new Set(capabilities),
+                  issuedAt: 0,
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadShell: (id) => Effect.succeed(shellOf(id)),
+                  getProjectThreadRecords: (input) =>
+                    Effect.succeed(
+                      McpToolAccessTestkit.idleThreadProjection(shellOf(input.threadId)),
+                    ),
+                }),
+                Layer.mock(StorageCleanup.StorageCleanup)({
+                  removeThreadWorktree: (threadId) =>
+                    Effect.sync(() => {
+                      removals.push(threadId);
+                      return removed;
+                    }),
+                }),
+                Layer.mock(WorktreeMcpService.WorktreeMcpService)({}),
+                Layer.mock(ProjectService.ProjectService)({}),
+              ),
+            ),
+          ),
+        ),
+        Effect.orDie,
+      );
+    const denied = { code: "capability_denied" } as const;
+
+    assert.deepEqual(yield* remove(lead, worker), removed);
+    assert.deepEqual(removals, [worker]);
+
+    assert.deepInclude(yield* remove(worker, worker), {
+      ...denied,
+      message: "Only a group lead can remove the worktree of a worker an agent launched.",
+    });
+    assert.deepInclude(yield* remove(lead, attached), denied);
+    assert.deepInclude(yield* remove(stranger, worker), denied);
+    assert.deepInclude(yield* remove(lead, outsider), denied);
+    assert.deepInclude(yield* remove(lead, worker, ["orchestration"]), {
+      ...denied,
+      message: "This credential cannot remove worktrees.",
+    });
+    assert.deepEqual(removals, [worker]);
+  }),
 );

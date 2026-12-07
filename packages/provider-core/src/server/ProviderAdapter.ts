@@ -576,6 +576,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** The thread's own temp folder; its processes get it as TMPDIR. Absent on Windows. */
+  readonly tempDirectory?: string;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {

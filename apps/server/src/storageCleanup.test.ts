@@ -39,6 +39,8 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as PortScanner from "./preview/PortScanner.ts";
+import { threadTempDirectory } from "./threadTempDirectory.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
@@ -53,6 +55,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  type DiscoveredLocalServer,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
@@ -67,6 +70,8 @@ function at(offsetMs: number): DateTime.Utc {
   return DateTime.makeUnsafe(NOW_MS + offsetMs);
 }
 
+const LEAD = ThreadId.make("thread-lead");
+
 function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
   return {
     id: ThreadId.make("thread-1"),
@@ -77,6 +82,7 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     runtimeMode: "full-access",
     interactionMode: "default",
     worktreePath: null,
+    groupParentThreadId: LEAD,
     activeProviderThreadId: null,
     lineage: {
       rootThreadId: ThreadId.make("thread-1"),
@@ -84,8 +90,8 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
       relationshipToParent: null,
     },
     forkedFrom: null,
-    createdBy: "user",
-    creationSource: "web",
+    createdBy: "agent",
+    creationSource: "mcp",
     activeRunId: null,
     latestVisibleMessage: null,
     hasActionableProposedPlan: false,
@@ -352,6 +358,11 @@ const cleanupFixture = (
     const worktreeListCalls: Array<string> = [];
     let snapshotReads = 0;
     let terminals: TerminalSummary[] = [];
+    let servers: DiscoveredLocalServer[] = [];
+    // One run still open: a worktree made at any time counts as made while the thread ran.
+    let runs: ReadonlyArray<{ startedAt: string; completedAt: string | null }> = [
+      { startedAt: "2000-01-01T00:00:00.000Z", completedAt: null },
+    ];
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
       find: () => Effect.succeed(null),
       remove: () => Effect.succeed({ removed: [], kept: [] }),
@@ -486,22 +497,24 @@ const cleanupFixture = (
                         }),
                       },
                     ]
-                  : outboxStatus !== null &&
-                      strings.join("").includes("orchestration_v2_effect_outbox")
-                    ? [{ status: outboxStatus }]
-                    : strings.join("").includes("deleted_at IS NOT NULL")
-                      ? deletedThreads.map((thread) => ({
-                          payload_json: JSON.stringify(thread),
-                          workspaceRoot: repo,
-                        }))
-                      : strings.join("").includes('AS "worktreePath"')
-                        ? [
-                            ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                            ...storedWorktreePaths,
-                          ].map((worktreePath) => ({ worktreePath }))
-                        : strings.join("").includes("scheduled_tasks")
-                          ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                          : [],
+                  : strings.join("").includes("orchestration_v2_projection_runs")
+                    ? runs
+                    : outboxStatus !== null &&
+                        strings.join("").includes("orchestration_v2_effect_outbox")
+                      ? [{ status: outboxStatus }]
+                      : strings.join("").includes("deleted_at IS NOT NULL")
+                        ? deletedThreads.map((thread) => ({
+                            payload_json: JSON.stringify(thread),
+                            workspaceRoot: repo,
+                          }))
+                        : strings.join("").includes('AS "worktreePath"')
+                          ? [
+                              ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                              ...storedWorktreePaths,
+                            ].map((worktreePath) => ({ worktreePath }))
+                          : strings.join("").includes("scheduled_tasks")
+                            ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                            : [],
             )) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
@@ -511,7 +524,22 @@ const cleanupFixture = (
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         listMetadata: Effect.sync(() => terminals),
+        close: (input: { threadId: string; terminalId?: string }) =>
+          Effect.sync(() => {
+            terminals = terminals.filter(
+              (terminal) =>
+                terminal.threadId !== input.threadId || terminal.terminalId !== input.terminalId,
+            );
+          }),
       } as unknown as TerminalManager.TerminalManager["Service"]),
+      Effect.provideService(PortScanner.PortDiscovery, {
+        scan: () => Effect.sync(() => servers),
+        isWebServer: (url: string) => Effect.sync(() => !url.includes("raw-socket")),
+        stopServer: (input: { pid: number }) =>
+          Effect.sync(() => {
+            servers = servers.filter((server) => server.pid !== input.pid);
+          }),
+      } as unknown as PortScanner.PortDiscovery["Service"]),
       Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
         has: (threadId) => pendingSettleThreadIds.includes(threadId),
         track: () => (effect) => effect,
@@ -532,12 +560,20 @@ const cleanupFixture = (
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
       },
+      setServers: (next: DiscoveredLocalServer[]) => {
+        servers = next;
+      },
+      servers: () => servers,
+      terminals: () => terminals,
       setTerminals: (next: TerminalSummary[]) =>
         Effect.sync(() => {
           terminals = next;
         }),
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
+      },
+      setRuns: (next: typeof runs) => {
+        runs = next;
       },
       setPendingSettleScripts: (threadIds: ReadonlyArray<string>) => {
         pendingSettleThreadIds = threadIds;
@@ -606,7 +642,11 @@ const cleanupFixture = (
       setOpenSessionCwd: (cwd: string | null) => {
         openSessionCwd = cwd;
       },
-      openTerminal: (paths: { cwd: string; worktreePath: string | null }) =>
+      openTerminal: (paths: {
+        cwd: string;
+        worktreePath: string | null;
+        openedByServer?: boolean;
+      }) =>
         Effect.sync(() => {
           const terminal: TerminalSummary = {
             threadId: "thread-1",
@@ -2774,5 +2814,378 @@ describe("settled worktree rechecks", () => {
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
         }),
       ),
+  );
+});
+
+describe("requested worktree removal", () => {
+  const rulesOff = DEFAULT_SERVER_SETTINGS.storageCleanup;
+
+  it.effect("a requested removal works with every cleanup rule off", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result).toMatchObject({
+        outcome: "removed",
+        reason: "Requested by the group lead",
+        retrying: false,
+        path: fixture.worktree,
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      yield* fixture.command(fixture.repo, ["rev-parse", "--verify", "feature"]);
+      expect(yield* fixture.service.removeThreadWorktree(shell().id, LEAD)).toMatchObject({
+        outcome: "removed",
+        reason: "The worktree is already removed",
+        retrying: false,
+      });
+      const report = yield* fixture.service.runNow;
+      expect(report.counts.removed).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal stops what the worker left running and removes its temp", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const path = yield* Path.Path;
+      const temp = threadTempDirectory(fixture.config.stateDir, path, shell().id);
+      yield* fixture.fs.makeDirectory(temp, { recursive: true });
+      yield* fixture.fs.writeFileString(`${temp}/cache.bin`, "cache");
+      yield* fixture.openTerminal({
+        cwd: fixture.worktree,
+        worktreePath: fixture.worktree,
+        openedByServer: true,
+      });
+      const server = (threadId: string, pid: number): DiscoveredLocalServer => ({
+        host: "127.0.0.1",
+        port: 5000 + pid,
+        url: `http://127.0.0.1:${5000 + pid}`,
+        processName: "node",
+        pid,
+        terminal: null,
+        agent: { threadId: ThreadId.make(threadId) },
+      });
+      fixture.setServers([server(shell().id, 1), server("thread-other", 2)]);
+      yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
+
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+
+      expect(result).toMatchObject({ outcome: "removed", left: [] });
+      expect(result.cleaned).toEqual([
+        "stopped server http://127.0.0.1:5001",
+        "closed terminal Terminal",
+        expect.stringMatching(/^removed worktree .*\/nested$/u),
+      ]);
+      expect(fixture.servers().map((entry) => entry.pid)).toEqual([2]);
+      expect(fixture.terminals()).toEqual([]);
+      expect(yield* fixture.fs.exists(temp)).toBe(false);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal reports what a kept worktree leaves behind", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const path = yield* Path.Path;
+      const temp = threadTempDirectory(fixture.config.stateDir, path, shell().id);
+      yield* fixture.fs.makeDirectory(temp, { recursive: true });
+      yield* fixture.fs.writeFileString(`${temp}/cache.bin`, "cache");
+      yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/nested/new.txt`, "new\n");
+      // A worktree no thread owns may be the user's own, so the lead is not shown its path.
+      yield* fixture.command(fixture.repo, [
+        "worktree",
+        "add",
+        "-b",
+        "by-hand",
+        `${fixture.config.worktreesDir}/by-hand`,
+      ]);
+
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+
+      expect(result).toMatchObject({ outcome: "kept", cleaned: [] });
+      expect(result.left).toEqual([
+        expect.stringMatching(/^worktree .*\/nested has uncommitted changes \(1 file\)$/u),
+        expect.stringMatching(/^temp folder .*, removed with the worktree$/u),
+      ]);
+      expect(yield* fixture.fs.exists(`${fixture.worktree}/nested/new.txt`)).toBe(true);
+      expect(yield* fixture.fs.exists(temp)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal leaves what a person or another thread may be using", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      // A terminal a person opened, and a daemon on a raw socket the worker happened to start.
+      yield* fixture.openTerminal({ cwd: fixture.worktree, worktreePath: fixture.worktree });
+      const daemon: DiscoveredLocalServer = {
+        host: "127.0.0.1",
+        port: 5037,
+        url: "http://raw-socket:5037",
+        processName: "adb",
+        pid: 7,
+        terminal: null,
+        agent: { threadId: shell().id },
+      };
+      fixture.setServers([daemon]);
+
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "Open terminal",
+        retrying: true,
+        cleaned: [],
+        left: ["server http://raw-socket:5037 is still running (pid 7)"],
+      });
+      expect(fixture.servers()).toEqual([daemon]);
+      expect(fixture.terminals()).toHaveLength(1);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal keeps a nested worktree it cannot call the worker's", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...rulesOff, worktreeKeepWhen: "any-local-files" });
+      yield* fixture.command(fixture.worktree, ["worktree", "add", "-b", "nested", "nested"]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/nested/.gitignore`, ".env\n");
+      yield* fixture.command(`${fixture.worktree}/nested`, ["add", ".gitignore"]);
+      yield* fixture.command(`${fixture.worktree}/nested`, ["commit", "-m", "ignore"]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/nested/.env`, "SECRET=1\n");
+
+      // Git would remove it, ignored file and all; the user's rule keeps ignored files.
+      const ignored = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(ignored).toMatchObject({ outcome: "kept", cleaned: [] });
+      expect(ignored.left).toEqual([
+        expect.stringMatching(/^worktree .*\/nested has ignored files \(\.env\)$/u),
+      ]);
+
+      // Clean now, but made while no thread of this worktree was running.
+      yield* fixture.fs.remove(`${fixture.worktree}/nested/.env`);
+      fixture.setRuns([]);
+      const unowned = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(unowned).toMatchObject({ outcome: "kept", cleaned: [], left: [] });
+      expect(yield* fixture.fs.exists(`${fixture.worktree}/nested/.gitignore`)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal is refused for a person's thread attached to the group", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      // A person's own thread attached to the group.
+      fixture.setThreads([
+        shell({ branch: "feature", worktreePath: fixture.worktree, createdBy: "user" }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "This thread is not a worker an agent launched for this lead",
+        retrying: false,
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal keeps a worktree with local changes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edited\n");
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result).toMatchObject({ outcome: "kept", retrying: false });
+      expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe("edited\n");
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal keeps untracked files even when the setting discards them", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...rulesOff, worktreeKeepWhen: "tracked-changes" });
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/new.txt`, "new\n");
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "Has uncommitted changes (1 file)",
+        retrying: false,
+      });
+      expect(yield* fixture.fs.readFileString(`${fixture.worktree}/new.txt`)).toBe("new\n");
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal waits for a running thread", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          activeRunId: RunId.make("run"),
+          status: "running",
+        }),
+      ]);
+      const server: DiscoveredLocalServer = {
+        host: "127.0.0.1",
+        port: 5001,
+        url: "http://127.0.0.1:5001",
+        processName: "node",
+        pid: 1,
+        terminal: null,
+        agent: { threadId: shell().id },
+      };
+      fixture.setServers([server]);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result).toMatchObject({
+        outcome: "kept",
+        reason: "Thread is running or has pending work",
+        retrying: true,
+        cleaned: [],
+      });
+      expect(fixture.servers()).toEqual([server]);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+      // A finished worker whose only pending work is the server it left running.
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }],
+        }),
+      ]);
+      expect(yield* fixture.service.removeThreadWorktree(shell().id, LEAD)).toMatchObject({
+        outcome: "kept",
+        retrying: true,
+        cleaned: ["stopped server http://127.0.0.1:5001"],
+      });
+      expect(fixture.servers()).toEqual([]);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal of a thread without a worktree does nothing", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const projectThread = ThreadId.make("thread-2");
+      fixture.setThreads([
+        shell({ branch: "feature", worktreePath: fixture.worktree }),
+        shell({
+          id: projectThread,
+          lineage: {
+            rootThreadId: projectThread,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(projectThread, LEAD);
+      expect(result).toEqual({
+        outcome: "kept",
+        reason: "This thread has no worktree",
+        path: null,
+        bytes: null,
+        retrying: false,
+        cleaned: [],
+        left: [],
+      });
+      expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a requested removal leaves other threads' worktrees alone", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      // The age rule is on, so a sweep would remove both worktrees.
+      const fixture = yield* cleanupFixture();
+      const second = `${fixture.config.worktreesDir}/second`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      const secondThread = ThreadId.make("thread-2");
+      fixture.setThreads([
+        shell({ branch: "feature", worktreePath: fixture.worktree }),
+        shell({
+          id: secondThread,
+          lineage: { rootThreadId: secondThread, parentThreadId: null, relationshipToParent: null },
+          branch: "second",
+          worktreePath: second,
+        }),
+      ]);
+      const result = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(result.outcome).toBe("removed");
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(yield* fixture.fs.exists(second)).toBe(true);
+      expect(yield* fixture.service.latestReport).toBeNull();
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a kept removal is retried once", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      fixture.setPendingSettleScripts([shell().id]);
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(first).toMatchObject({
+        outcome: "kept",
+        reason: "Settle script is queued",
+        retrying: true,
+      });
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+
+      // The retries ended with the removal: nothing removes the checkout made again here.
+      yield* fixture.command(fixture.repo, ["worktree", "add", fixture.worktree, "feature"]);
+      yield* TestClock.adjust("10 minutes");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("a new ask starts the retries again", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      fixture.setPendingSettleScripts([shell().id]);
+      yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      const fourRetries = Effect.repeat(
+        TestClock.adjust("76 seconds").pipe(Effect.andThen(fixture.service.drain)),
+        { times: 3 },
+      );
+      yield* fourRetries;
+      const again = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(again).toMatchObject({ outcome: "kept", retrying: true });
+      // More retries than the first ask had left.
+      yield* fourRetries;
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("new work for the worker ends the retries", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const message = {
+        type: "message.updated",
+        payload: { threadId: shell().id, role: "user", creationSource: "mcp" },
+      } as unknown as OrchestrationV2DomainEvent;
+      yield* fixture.activate(
+        Stream.fromEffect(Effect.sleep("10 seconds").pipe(Effect.as(message))),
+      );
+      fixture.setPendingSettleScripts([shell().id]);
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+      expect(first).toMatchObject({ outcome: "kept", retrying: true });
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("10 minutes");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });

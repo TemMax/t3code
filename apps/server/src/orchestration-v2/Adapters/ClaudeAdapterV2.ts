@@ -6759,6 +6759,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
+        // Claude Code's macOS build ignores TMPDIR, and the task output tail must look where the
+        // CLI writes, so both read this one environment. A user's CLAUDE_CODE_TMPDIR stays.
+        const sessionEnvironment =
+          input.tempDirectory === undefined || adapterOptions.environment.CLAUDE_CODE_TMPDIR?.trim()
+            ? adapterOptions.environment
+            : {
+                ...adapterOptions.environment,
+                TMPDIR: input.tempDirectory,
+                CLAUDE_CODE_TMPDIR: input.tempDirectory,
+              };
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
         const session = providerSession({
@@ -14755,7 +14765,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              adapterOptions.environment,
+              sessionEnvironment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
@@ -14874,7 +14884,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
             modelLedger: shouldResume ? modelLedgers.get(nativeThreadId) : new Map(),
             taskOutputRoot: claudeTaskOutputRoot(
-              adapterOptions.environment,
+              sessionEnvironment,
               path,
               resolvedTurnCwd,
               hostPlatform,
