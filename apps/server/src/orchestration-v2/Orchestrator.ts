@@ -484,6 +484,13 @@ export interface OrchestratorV2Shape {
     readonly threadId: ThreadId;
     readonly limitRecovery: OrchestrationV2LimitRecoveryUpdate;
   }) => Effect.Effect<void, OrchestratorV2Error>;
+  /** Archives an agent worker under its thread and side-chat locks only while still owned, idle, and wanted. */
+  readonly archiveWorkerForCleanup: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly leadThreadId: ThreadId;
+    readonly isStillWanted?: () => boolean;
+  }) => Effect.Effect<OrchestratorV2DispatchResult | null, OrchestratorV2Error>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
@@ -717,6 +724,54 @@ function wakeWorkStartedAt(
 }
 
 const threadPullRequestLinksEqual = Schema.toEquivalence(Schema.NullOr(ThreadLinkedPullRequest));
+
+export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A run held for its usage-limit reset has its work still ahead of it, so cleanup
+ * must not remove its worktree or archive the thread (or a parent cascading to it).
+ */
+export function threadHeldForLimitRecovery(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "status"
+    | "lastErrorClass"
+    | "usageLimitResetAt"
+    | "archivedAt"
+    | "settledOverride"
+    | "limitRecovery"
+    | "latestRunId"
+    | "latestRunCompletedAt"
+    | "updatedAt"
+  >,
+  nowMs: number,
+  settings: {
+    readonly autoResumeLimitedThreads: boolean;
+    readonly snoozeLimitedThreads: boolean;
+  },
+): boolean {
+  if (
+    thread.status !== "failed" ||
+    thread.lastErrorClass !== "usage_limit" ||
+    !thread.usageLimitResetAt ||
+    thread.archivedAt !== null ||
+    thread.settledOverride === "settled"
+  )
+    return false;
+  const resetMs = Date.parse(thread.usageLimitResetAt);
+  const recovery = thread.limitRecovery;
+  if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
+    // An auto-resume holds until its continuation replaces the failed run.
+    return recovery.autoResume || (recovery.snooze === true && resetMs > nowMs);
+  // The recovery worker arms this failure on a later tick; hold it until then.
+  if (
+    !Number.isFinite(resetMs) ||
+    resetMs <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt) ||
+    nowMs - resetMs > MAX_OVERDUE_ARM_MS
+  )
+    return false;
+  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > nowMs);
+}
 
 /** Unfinished runs (including queued) or open requests block moving a thread to another project. */
 export function threadHasUnfinishedWork(records: {
@@ -18847,7 +18902,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cascadeIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
-  ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    beforeCommit?: () => boolean,
+  ): Effect.fn.Return<
+    OrchestratorV2DispatchResult & { readonly aborted?: true },
+    OrchestratorV2Error
+  > {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
       "orchestration_v2.command_type": command.type,
@@ -19039,6 +19098,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    if (beforeCommit !== undefined && !beforeCommit()) {
+      return {
+        sequence: 0,
+        storedEvents: [],
+        aborted: true as const,
+      };
+    }
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -19065,6 +19131,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(beforeCommit === undefined ? {} : { beforeCommit }),
       })
       .pipe(
         Effect.mapError(
@@ -19076,6 +19143,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    if (committed.aborted === true) {
+      return {
+        sequence: 0,
+        storedEvents: [],
+        aborted: true as const,
+      };
+    }
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
@@ -19993,6 +20067,118 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : command,
           );
         }),
+      );
+    }),
+    archiveWorkerForCleanup: Effect.fn("OrchestratorV2.archiveWorkerForCleanup")(function (input) {
+      const command = {
+        type: "thread.archive",
+        commandId: input.commandId,
+        threadId: input.threadId,
+      } as const;
+      return threadDispatch.withLock(
+        input.threadId,
+        liveSideChatIds(input.threadId).pipe(
+          Effect.flatMap((cascadeIds) =>
+            // reduceRight takes the first id's lock first, matching thread.archive lock order.
+            cascadeIds.reduceRight(
+              (locked, cascadeId) => threadDispatch.withLock(cascadeId, locked),
+              Effect.gen(function* () {
+                if (input.isStillWanted !== undefined && !input.isStillWanted()) {
+                  return null;
+                }
+                const parentThread = yield* findThread(input.threadId);
+                if (
+                  parentThread !== null &&
+                  parentThread.deletedAt === null &&
+                  parentThread.archivedAt === null
+                ) {
+                  if (
+                    parentThread.groupParentThreadId !== input.leadThreadId ||
+                    parentThread.createdBy !== "agent"
+                  ) {
+                    return yield* new OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: `Thread ${input.threadId} is no longer an agent worker in group ${input.leadThreadId}.`,
+                    });
+                  }
+                  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                  const settings = yield* serverSettings.getSettings.pipe(
+                    mapDispatchError(command),
+                  );
+                  const checkIdleForWorkerCleanup = Effect.fnUntraced(function* (
+                    targetId: ThreadId,
+                    label: string,
+                  ) {
+                    const records = yield* projectionStore
+                      .getThreadRecords(targetId, [
+                        "runs",
+                        "runtimeRequests",
+                        "providerThreads",
+                        "subagents",
+                      ])
+                      .pipe(mapDispatchError(command));
+                    if (
+                      threadHasUnfinishedWork(records) ||
+                      records.providerThreads.some(
+                        (providerThread) =>
+                          (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+                      ) ||
+                      hasRunningDelegatedTasks(records.subagents)
+                    ) {
+                      return yield* new OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: `${label} has active or pending work and cannot be archived by worker cleanup.`,
+                      });
+                    }
+                    const shell = yield* projectionStore
+                      .getThreadShell(targetId)
+                      .pipe(mapDispatchError(command));
+                    if (shell !== null && (shell.pendingBackgroundTasks?.length ?? 0) > 0) {
+                      return yield* new OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: `${label} has active or pending work and cannot be archived by worker cleanup.`,
+                      });
+                    }
+                    if (
+                      shell !== null &&
+                      (threadHeldForLimitRecovery(shell, nowMs, settings) ||
+                        shell.pendingRuntimeRequest !== null)
+                    ) {
+                      return yield* new OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: `${label} is waiting for limit recovery or pending input and cannot be archived by worker cleanup.`,
+                      });
+                    }
+                  });
+                  yield* checkIdleForWorkerCleanup(input.threadId, `Thread ${input.threadId}`);
+                  for (const sideChatId of cascadeIds) {
+                    const sideChat = yield* findThread(sideChatId);
+                    if (sideChat === null || sideChat.archivedAt !== null) continue;
+                    yield* checkIdleForWorkerCleanup(
+                      sideChatId,
+                      `Side chat ${sideChatId} of thread ${input.threadId}`,
+                    );
+                  }
+                }
+                if (input.isStillWanted !== undefined && !input.isStillWanted()) {
+                  return null;
+                }
+                const dispatched = yield* dispatchWithReceiptEffect(
+                  command,
+                  cascadeIds,
+                  undefined,
+                  undefined,
+                  input.isStillWanted,
+                );
+                return dispatched.aborted === true ? null : dispatched;
+              }),
+            ),
+          ),
+        ),
       );
     }),
     searchThreadStream: (input) =>

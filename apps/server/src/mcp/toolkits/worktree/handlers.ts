@@ -80,7 +80,9 @@ const handlers = {
           });
         const storageCleanup = yield* StorageCleanup.StorageCleanup;
         return yield* storageCleanup
-          .removeThreadWorktree(target.id, caller.thread.threadId)
+          .removeThreadWorktree(target.id, caller.thread.threadId, {
+            archive: input.archive === true,
+          })
           .pipe(Effect.mapError(unavailable));
       }),
   ),

@@ -221,11 +221,14 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Checked inside the commit barrier before writing a receipt or events; false aborts cleanly. */
+    readonly beforeCommit?: () => boolean;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
       readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
       readonly committed: boolean;
+      readonly aborted?: true;
       readonly cancelledEffectCount: number;
     },
     EventSinkV2Error
@@ -806,6 +809,23 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          if (input.beforeCommit !== undefined && !input.beforeCommit()) {
+            return {
+              receipt: {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: 0,
+                status: "accepted" as const,
+                error: null,
+              },
+              storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+              committed: false as const,
+              aborted: true as const,
+              cancelledEffectIds: [] as ReadonlyArray<string>,
+            };
+          }
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,
@@ -907,6 +927,7 @@ const layerBase: Layer.Layer<
         receipt: result.receipt,
         storedEvents: result.storedEvents,
         committed: result.committed,
+        ...("aborted" in result && result.aborted ? { aborted: true as const } : {}),
         cancelledEffectCount: result.cancelledEffectIds.length,
       };
     });

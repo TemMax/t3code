@@ -2,12 +2,14 @@
 import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
+  CommandId,
   GitCommandError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -57,7 +59,6 @@ import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
-import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked, ServerActivation } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
@@ -201,40 +202,8 @@ function threadIdle(
     ) &&
     thread.pendingRuntimeRequest === null &&
     !threadHasQueuedTurnStart(thread, now) &&
-    !heldForLimitRecovery(thread, now, settings)
+    !Orchestrator.threadHeldForLimitRecovery(thread, now, settings)
   );
-}
-
-// A run held for its usage-limit reset has its work still ahead of it, and a
-// fresh worktree would otherwise look unchanged and be removed before it runs.
-function heldForLimitRecovery(
-  thread: OrchestrationV2ThreadShell,
-  now: number,
-  settings: LimitRecoverySettings,
-): boolean {
-  if (
-    thread.status !== "failed" ||
-    thread.lastErrorClass !== "usage_limit" ||
-    !thread.usageLimitResetAt ||
-    thread.archivedAt !== null ||
-    thread.settledOverride === "settled"
-  )
-    return false;
-  const resetMs = Date.parse(thread.usageLimitResetAt);
-  const recovery = thread.limitRecovery;
-  if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
-    // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
-  // The recovery worker arms this failure on a later tick; hold it until then.
-  // Like the worker, skip a reset that had already passed when the run ended
-  // or that is too overdue to arm.
-  if (
-    !Number.isFinite(resetMs) ||
-    resetMs <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt) ||
-    now - resetMs > MAX_OVERDUE_ARM_MS
-  )
-    return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -341,6 +310,14 @@ interface RequestedWorktreeRemoval {
   readonly cleaned: ReadonlyArray<string>;
   /** What the thread left behind that is still there, as the server sees it now. */
   readonly left: ReadonlyArray<string>;
+  /** Whether the worker thread is now archived. */
+  readonly archived: boolean;
+  /** Actionable guidance when cleanup is incomplete or archiving was skipped. */
+  readonly next?: string;
+}
+
+export interface RemoveThreadWorktreeOptions {
+  readonly archive?: boolean;
 }
 
 /** What a requested removal did and found besides the worktree itself. */
@@ -357,6 +334,9 @@ interface RemovalFindings {
 interface RemovalAsk {
   readonly threadId: ThreadId;
   readonly leadId: ThreadId;
+  readonly archive: boolean;
+  readonly generation: number;
+  readonly cancellationReason: () => string | null;
 }
 
 interface RemovalRequest extends RemovalAsk {
@@ -371,6 +351,7 @@ export class StorageCleanup extends Context.Service<
     readonly removeThreadWorktree: (
       threadId: ThreadId,
       leadId: ThreadId,
+      options?: RemoveThreadWorktreeOptions,
     ) => Effect.Effect<RequestedWorktreeRemoval, ServerSettingsError>;
     readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
@@ -380,6 +361,7 @@ export class StorageCleanup extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const random = yield* SecureRandom.SecureRandom;
   const settingsService = yield* Settings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -1921,6 +1903,8 @@ const make = Effect.gen(function* () {
         if (settledMomentsAgo) return keep(waitForStop("settled moments ago"));
         // After the settle checks: a settle script runs in a terminal of the thread it settles.
         if (requested !== undefined) {
+          const cancelled = ask?.cancellationReason() ?? null;
+          if (cancelled !== null) return keep(cancelled);
           if (!(yield* stillAsSeen))
             return keep(waitForStop("thread activity changed since check"));
           yield* stopThreadProcesses(
@@ -1979,6 +1963,8 @@ const make = Effect.gen(function* () {
         if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
+          const cancelled = ask?.cancellationReason() ?? null;
+          if (cancelled !== null) return cancelled;
           const latestProjects = yield* projectStore.listShells();
           if (yield* containsProjectRoot(guardedPaths, [project, ...latestProjects]))
             return "contains a project checkout";
@@ -2103,6 +2089,8 @@ const make = Effect.gen(function* () {
                 (yield* blockedSinceCheck());
               if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
               if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+              const cancelledBeforeScratchRemove = ask?.cancellationReason() ?? null;
+              if (cancelledBeforeScratchRemove !== null) return keep(cancelledBeforeScratchRemove);
               yield* fs.remove(worktreePath, { recursive: true });
               entries.push({
                 ...entry,
@@ -2169,6 +2157,11 @@ const make = Effect.gen(function* () {
                     Effect.tap(({ bytes }) =>
                       Effect.sync(() => checkoutBytes.set(checkout.worktreePath, bytes)),
                     ),
+                    Effect.map((verdict) => {
+                      if (verdict.keep !== null) return verdict;
+                      const cancelled = ask?.cancellationReason() ?? null;
+                      return cancelled === null ? verdict : { ...verdict, keep: cancelled };
+                    }),
                     Effect.provideService(FileSystem.FileSystem, fs),
                     Effect.provideService(Path.Path, path),
                   ),
@@ -2406,10 +2399,14 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            const cancelledBeforeGitClean = ask?.cancellationReason() ?? null;
+            if (cancelledBeforeGitClean !== null) return keep(cancelledBeforeGitClean);
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force)
               yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            const cancelledBeforeRemove = ask?.cancellationReason() ?? null;
+            if (cancelledBeforeRemove !== null) return keep(cancelledBeforeRemove);
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
@@ -2815,11 +2812,141 @@ const make = Effect.gen(function* () {
       );
     }
   });
+  let nextAskGeneration = 0;
+  // A worker given new work since the lead asked is no longer done: `wanted: false` ends its
+  // retries. `generation` drops superseded asks; `owner` / `inFlight` track the retry fiber.
+  const pendingRetries = new Map<
+    ThreadId,
+    {
+      wanted: boolean;
+      leadId: ThreadId;
+      archive: boolean;
+      attempt: number;
+      generation: number;
+      retryGeneration: number | null;
+      owner: boolean;
+      inFlight: number;
+    }
+  >();
+  const makeRemovalAsk = (
+    threadId: ThreadId,
+    leadId: ThreadId,
+    archive: boolean,
+    generation: number,
+  ): RemovalAsk => ({
+    threadId,
+    leadId,
+    archive,
+    generation,
+    cancellationReason: () => {
+      const live = pendingRetries.get(threadId);
+      if (live === undefined || !live.wanted) return "The thread got new work since the request";
+      if (live.generation !== generation) return "A newer removal request superseded this request";
+      return null;
+    },
+  });
+  const ARCHIVE_NEXT_HINT =
+    'Thread is still active in your group. Call t3_worktree_remove with archive: true or t3_thread_organize(action: "archive") if you will not need this worker again.';
+  const finishWorkerArchive = Effect.fnUntraced(function* (input: {
+    readonly ask: RemovalAsk;
+    readonly retry: boolean;
+    readonly now: number;
+    readonly serverSettings: ServerSettings;
+    readonly outcome: RequestedWorktreeRemoval["outcome"];
+    readonly reason: string;
+    readonly retrying: boolean;
+  }): Effect.fn.Return<{ readonly archived: boolean; readonly next?: string }> {
+    const shell = yield* projections
+      .getThreadShell(input.ask.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell === null || shell.deletedAt !== null) return { archived: false };
+    const ownedWorker =
+      shell.groupParentThreadId === input.ask.leadId && shell.createdBy === "agent";
+    if (!ownedWorker) return { archived: shell.archivedAt !== null };
+    if (shell.archivedAt !== null) return { archived: true };
+    const livePending = pendingRetries.get(input.ask.threadId);
+    const noWorktree = input.outcome === "kept" && shell.worktreePath === null;
+    const canArchiveNow = input.outcome === "removed" || noWorktree;
+    const idle = threadIdle(shell, input.now, input.serverSettings);
+    if (!input.ask.archive) {
+      return canArchiveNow && !input.retrying && idle && livePending?.wanted !== false
+        ? { archived: false, next: ARCHIVE_NEXT_HINT }
+        : { archived: false };
+    }
+    if (input.retrying) {
+      return livePending?.wanted === false || livePending?.archive === false
+        ? { archived: false }
+        : {
+            archived: false,
+            next: "Worktree removal is retrying automatically; T3 will archive the thread once removal succeeds.",
+          };
+    }
+    if (!canArchiveNow) {
+      return {
+        archived: false,
+        next:
+          input.outcome === "failed"
+            ? `Worktree removal failed (${input.reason}), so the thread was not archived.`
+            : `Worktree was kept (${input.reason}), so the thread was not archived. Resolve it, or archive the thread with t3_thread_organize if you still want it out of your group.`,
+      };
+    }
+    if (input.ask.cancellationReason() !== null) {
+      return { archived: false };
+    }
+    // A worker with no worktree (or whose worktree is already gone) skips cleanWorktrees' idle check.
+    if (!idle) {
+      return {
+        archived: false,
+        next: "Worker is still running or has pending work, so the thread was not archived.",
+      };
+    }
+    const uuid = yield* random.uuidV4();
+    const archived = yield* engine
+      .archiveWorkerForCleanup({
+        commandId: CommandId.make(`server:worktree-remove-archive:${input.ask.threadId}:${uuid}`),
+        threadId: input.ask.threadId,
+        leadThreadId: input.ask.leadId,
+        isStillWanted: () => input.ask.cancellationReason() === null,
+      })
+      .pipe(Effect.result);
+    if (archived._tag === "Success") return { archived: archived.success !== null };
+    const refreshed = yield* projections
+      .getThreadShell(input.ask.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (refreshed !== null && refreshed.archivedAt !== null) return { archived: true };
+    const cause =
+      archived.failure._tag === "OrchestratorDispatchError" && archived.failure.cause !== undefined
+        ? archived.failure.cause
+        : archived.failure;
+    const detail =
+      typeof cause === "string" ? cause : cause instanceof Error ? cause.message : String(cause);
+    yield* Effect.logWarning("archiving worker after worktree removal failed", {
+      threadId: input.ask.threadId,
+      error: detail,
+    });
+    return {
+      archived: false,
+      next: `Worktree cleanup finished, but archiving the thread failed: ${detail}`,
+    };
+  });
   const removeRequested = Effect.fn("StorageCleanup.removeRequested")(function* (
     ask: RemovalAsk,
     retry: boolean,
   ) {
     const threadId = ask.threadId;
+    const cancelledBeforeRun = ask.cancellationReason();
+    if (cancelledBeforeRun !== null) {
+      return {
+        outcome: "kept",
+        reason: cancelledBeforeRun,
+        path: null,
+        bytes: null,
+        retrying: false,
+        cleaned: [],
+        left: [],
+        archived: false,
+      } satisfies RequestedWorktreeRemoval;
+    }
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
     const entries: StorageCleanupReportEntry[] = [];
@@ -2833,18 +2960,39 @@ const make = Effect.gen(function* () {
         threadId,
         error: run.failure,
       });
+      const reason = cleanupFailureReason(run.failure);
+      const archiveState = yield* finishWorkerArchive({
+        ask,
+        retry,
+        now,
+        serverSettings,
+        outcome: "failed",
+        reason,
+        retrying: false,
+      });
       return {
         outcome: "failed",
-        reason: cleanupFailureReason(run.failure),
+        reason,
         path: null,
         bytes: null,
         retrying: false,
         cleaned: findings.cleaned,
         left: findings.left,
+        archived: archiveState.archived,
+        ...(archiveState.next === undefined ? {} : { next: archiveState.next }),
       } satisfies RequestedWorktreeRemoval;
     }
     const own = entries.filter((entry) => entry.threadId === threadId);
     const entry = own.find((candidate) => candidate.outcome !== "removed") ?? own[0]!;
+    const archiveState = yield* finishWorkerArchive({
+      ask,
+      retry,
+      now,
+      serverSettings,
+      outcome: entry.outcome,
+      reason: entry.reason,
+      retrying: run.success.retrying,
+    });
     return {
       outcome: entry.outcome,
       reason: entry.reason,
@@ -2853,6 +3001,8 @@ const make = Effect.gen(function* () {
       retrying: run.success.retrying,
       cleaned: findings.cleaned,
       left: findings.left,
+      archived: archiveState.archived,
+      ...(archiveState.next === undefined ? {} : { next: archiveState.next }),
     } satisfies RequestedWorktreeRemoval;
   });
   const automaticSweepQueued = yield* Ref.make(false);
@@ -2906,70 +3056,132 @@ const make = Effect.gen(function* () {
   // Callers run without a scope or activation, so the retry forks into the layer's own.
   const layerScope = yield* Scope.Scope;
   const activation = yield* ServerActivation;
-  // A worker given new work since the lead asked is no longer done: `wanted: false` ends its
-  // retries. A new ask that is told the removal is retried starts the count again.
-  const pendingRetries = new Map<ThreadId, { wanted: boolean; attempt: number }>();
+  const clearCancelledRetry = (
+    current: RequestedWorktreeRemoval,
+    wanted: boolean,
+  ): RequestedWorktreeRemoval => {
+    if (!current.retrying || wanted) return current;
+    const { next: _staleRetryHint, ...rest } = current;
+    return { ...rest, retrying: false };
+  };
   const removeThreadWorktree = Effect.fn("StorageCleanup.removeThreadWorktree")(function* (
     threadId: ThreadId,
     leadId: ThreadId,
+    options?: RemoveThreadWorktreeOptions,
   ) {
-    const ask = { threadId, leadId };
+    const archive = options?.archive === true;
+    const generation = ++nextAskGeneration;
+    const ask = makeRemovalAsk(threadId, leadId, archive, generation);
     // Set before the first attempt, which can wait in the queue while a message arrives, and set
     // again on a new ask: the lead says once more that the worker is done.
-    const running = pendingRetries.get(threadId);
-    const pending = running ?? { wanted: true, attempt: 0 };
+    const pending = pendingRetries.get(threadId) ?? {
+      wanted: true,
+      leadId,
+      archive,
+      attempt: 0,
+      generation,
+      retryGeneration: null,
+      owner: false,
+      inFlight: 0,
+    };
     pending.wanted = true;
+    pending.leadId = leadId;
+    pending.archive = archive;
+    pending.generation = generation;
+    pending.inFlight += 1;
     pendingRetries.set(threadId, pending);
-    const result = yield* requestRemoval(ask);
-    if (running !== undefined) {
-      if (result.retrying) pending.attempt = 0;
-      return { ...result, retrying: result.retrying && pending.wanted };
-    }
-    if (!result.retrying || !pending.wanted) {
-      pendingRetries.delete(threadId);
-      return { ...result, retrying: false };
-    }
-    // A stopped server wakes its worker for one more short turn, so the first retry can still
-    // find the thread busy.
-    const retry = (): Effect.Effect<void, ServerSettingsError> =>
-      Effect.suspend(() => {
-        pending.attempt += 1;
-        return pending.wanted
-          ? requestRemoval(ask, true)
-          : Effect.succeed({
-              ...result,
-              outcome: "kept" as const,
-              retrying: false,
-              reason: "The thread got new work since the request",
-            });
-      }).pipe(
-        Effect.delay(SETTLE_SCRIPT_GRACE_MS + 15_000),
-        Effect.tap((result) =>
-          Effect.logInfo("storage cleanup retried a requested worktree removal", {
-            threadId,
-            outcome: result.outcome,
-            reason: result.reason,
-          }),
+    return yield* Effect.gen(function* () {
+      const result = yield* requestRemoval(ask);
+      const keepRetrying = result.retrying && pending.wanted && pending.generation === generation;
+      if (!keepRetrying) {
+        if (pending.generation === generation) pending.retryGeneration = null;
+        return clearCancelledRetry(result, false);
+      }
+      pending.retryGeneration = generation;
+      if (pending.owner) {
+        pending.attempt = 0;
+        return result;
+      }
+      pending.owner = true;
+      // A stopped server wakes its worker for one more short turn, so the first retry can still
+      // find the thread busy.
+      const retry = (): Effect.Effect<void, ServerSettingsError> =>
+        Effect.suspend(() => {
+          pending.attempt += 1;
+          return pending.wanted && pending.retryGeneration === pending.generation
+            ? requestRemoval(
+                makeRemovalAsk(threadId, pending.leadId, pending.archive, pending.generation),
+                true,
+              )
+            : Effect.succeed({
+                ...result,
+                outcome: "kept" as const,
+                retrying: false,
+                reason: pending.wanted
+                  ? "The latest removal request does not need retrying"
+                  : "The thread got new work since the request",
+                archived: false,
+              });
+        }).pipe(
+          Effect.delay(SETTLE_SCRIPT_GRACE_MS + 15_000),
+          Effect.tap((retryResult) =>
+            Effect.logInfo("storage cleanup retried a requested worktree removal", {
+              threadId,
+              outcome: retryResult.outcome,
+              reason: retryResult.reason,
+              archived: retryResult.archived,
+            }),
+          ),
+          Effect.flatMap((retryResult) =>
+            retryResult.retrying &&
+            pending.wanted &&
+            pending.retryGeneration === pending.generation &&
+            pending.attempt < REQUESTED_REMOVAL_RETRIES
+              ? retry()
+              : Effect.void,
+          ),
+        );
+      yield* forkParked(
+        retry().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("storage cleanup could not retry a requested worktree removal", {
+              threadId,
+              cause,
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              pending.owner = false;
+              if (pending.inFlight === 0 && pendingRetries.get(threadId) === pending) {
+                pendingRetries.delete(threadId);
+              }
+            }),
+          ),
         ),
-        Effect.flatMap((result) =>
-          result.retrying && pending.attempt < REQUESTED_REMOVAL_RETRIES ? retry() : Effect.void,
+      ).pipe(
+        Effect.provideService(Scope.Scope, layerScope),
+        Effect.provideService(ServerActivation, activation),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            pending.owner = false;
+          }),
         ),
       );
-    yield* forkParked(
-      retry().pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("storage cleanup could not retry a requested worktree removal", {
-            threadId,
-            cause,
-          }),
-        ),
-        Effect.ensuring(Effect.sync(() => pendingRetries.delete(threadId))),
+      return result;
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pending.inFlight -= 1;
+          if (
+            !pending.owner &&
+            pending.inFlight === 0 &&
+            pendingRetries.get(threadId) === pending
+          ) {
+            pendingRetries.delete(threadId);
+          }
+        }),
       ),
-    ).pipe(
-      Effect.provideService(Scope.Scope, layerScope),
-      Effect.provideService(ServerActivation, activation),
     );
-    return result;
   });
 
   const start = Effect.fn("StorageCleanup.start")(function* () {

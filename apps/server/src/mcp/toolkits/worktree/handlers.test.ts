@@ -351,8 +351,9 @@ it.effect("only the group lead removes a worker's worktree", () =>
       retrying: false,
       cleaned: ["stopped server http://127.0.0.1:5173"],
       left: [] as ReadonlyArray<string>,
+      archived: false,
     };
-    const removals: Array<ThreadId> = [];
+    const removals: Array<{ readonly threadId: ThreadId; readonly archive: boolean }> = [];
     const remove = (
       caller: ThreadId,
       target: ThreadId,
@@ -360,14 +361,20 @@ it.effect("only the group lead removes a worker's worktree", () =>
         "orchestration",
         "worktree",
       ],
+      archive?: boolean,
     ) =>
       WorktreeToolkit.pipe(
         Effect.flatMap((toolkit) =>
-          toolkit.handle("t3_worktree_remove", { threadId: target }).pipe(
-            Stream.unwrap,
-            Stream.runCollect,
-            Effect.map((results) => results.at(-1)?.result),
-          ),
+          toolkit
+            .handle("t3_worktree_remove", {
+              threadId: target,
+              ...(archive === undefined ? {} : { archive }),
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((results) => results.at(-1)?.result),
+            ),
         ),
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer).pipe(
@@ -393,10 +400,11 @@ it.effect("only the group lead removes a worker's worktree", () =>
                     ),
                 }),
                 Layer.mock(StorageCleanup.StorageCleanup)({
-                  removeThreadWorktree: (threadId) =>
+                  removeThreadWorktree: (threadId, _leadId, options) =>
                     Effect.sync(() => {
-                      removals.push(threadId);
-                      return removed;
+                      const shouldArchive = options?.archive === true;
+                      removals.push({ threadId, archive: shouldArchive });
+                      return { ...removed, archived: shouldArchive };
                     }),
                 }),
                 Layer.mock(WorktreeMcpService.WorktreeMcpService)({}),
@@ -410,7 +418,11 @@ it.effect("only the group lead removes a worker's worktree", () =>
     const denied = { code: "capability_denied" } as const;
 
     assert.deepEqual(yield* remove(lead, worker), removed);
-    assert.deepEqual(removals, [worker]);
+    assert.deepEqual(yield* remove(lead, worker, undefined, true), { ...removed, archived: true });
+    assert.deepEqual(removals, [
+      { threadId: worker, archive: false },
+      { threadId: worker, archive: true },
+    ]);
 
     assert.deepInclude(yield* remove(worker, worker), {
       ...denied,
@@ -423,6 +435,9 @@ it.effect("only the group lead removes a worker's worktree", () =>
       ...denied,
       message: "This credential cannot remove worktrees.",
     });
-    assert.deepEqual(removals, [worker]);
+    assert.deepEqual(removals, [
+      { threadId: worker, archive: false },
+      { threadId: worker, archive: true },
+    ]);
   }),
 );
