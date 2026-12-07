@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -368,6 +369,8 @@ const cleanupFixture = (
       remove: () => Effect.succeed({ removed: [], kept: [] }),
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
+    const archivedThreadIds: Array<ThreadId> = [];
+    let archiveError: Error | null = null;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
@@ -471,6 +474,19 @@ const cleanupFixture = (
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
+        dispatch: (command: { readonly type: string; readonly threadId?: ThreadId }) =>
+          Effect.suspend(() => {
+            if (command.type === "thread.archive" && command.threadId !== undefined) {
+              if (archiveError !== null) return Effect.fail(archiveError);
+              archivedThreadIds.push(command.threadId);
+              threads = threads.map((entry) =>
+                entry.id === command.threadId
+                  ? { ...entry, archivedAt: DateTime.makeUnsafe(NOW_MS) }
+                  : entry,
+              );
+            }
+            return Effect.succeed({ sequence: archivedThreadIds.length });
+          }),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(
         SqlClient.SqlClient,
@@ -577,6 +593,10 @@ const cleanupFixture = (
       },
       setPendingSettleScripts: (threadIds: ReadonlyArray<string>) => {
         pendingSettleThreadIds = threadIds;
+      },
+      archivedThreads: () => archivedThreadIds,
+      setArchiveError: (error: Error | null) => {
+        archiveError = error;
       },
       fs,
       worktree,
@@ -721,6 +741,7 @@ const runCleanupTest = <A, E>(
     E,
     | FileSystem.FileSystem
     | Digest.Digest
+    | SecureRandom.SecureRandom
     | ServerConfig.ServerConfig
     | GitVcsDriver.GitVcsDriver
     | Path.Path
@@ -3089,9 +3110,150 @@ describe("requested worktree removal", () => {
         retrying: false,
         cleaned: [],
         left: [],
+        archived: false,
+        next: 'Thread is still active in your group. Call t3_worktree_remove with archive: true or t3_thread_organize(action: "archive") if you will not need this worker again.',
       });
       expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "archive: true removes and archives in one call, and omitting it returns a next hint",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(rulesOff);
+
+        const withoutArchive = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
+        expect(withoutArchive).toMatchObject({
+          outcome: "removed",
+          archived: false,
+          next: expect.stringContaining("archive: true"),
+        });
+        expect(fixture.archivedThreads()).toEqual([]);
+
+        // Calling again with archive: true archives the worker even though its worktree is gone.
+        const withArchive = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(withArchive).toMatchObject({
+          outcome: "removed",
+          reason: "The worktree is already removed",
+          archived: true,
+        });
+        expect(withArchive.next).toBeUndefined();
+        expect(fixture.archivedThreads()).toEqual([shell().id]);
+
+        // Repeating archive: true on an already-archived worker is idempotent.
+        const repeat = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(repeat).toMatchObject({ outcome: "removed", archived: true });
+        expect(repeat.next).toBeUndefined();
+        expect(fixture.archivedThreads()).toEqual([shell().id]);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("archive: true archives an idle worker with no worktree, but not a running one", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      const idleRoot = ThreadId.make("thread-root-idle");
+      const busyRoot = ThreadId.make("thread-root-busy");
+      fixture.setThreads([
+        shell({
+          id: idleRoot,
+          lineage: { rootThreadId: idleRoot, parentThreadId: null, relationshipToParent: null },
+        }),
+        shell({
+          id: busyRoot,
+          lineage: { rootThreadId: busyRoot, parentThreadId: null, relationshipToParent: null },
+          activeRunId: RunId.make("run-busy"),
+          status: "running",
+        }),
+      ]);
+
+      const busyResult = yield* fixture.service.removeThreadWorktree(busyRoot, LEAD, {
+        archive: true,
+      });
+      expect(busyResult).toMatchObject({
+        outcome: "kept",
+        reason: "This thread has no worktree",
+        archived: false,
+        next: expect.stringContaining("still running"),
+      });
+      expect(fixture.archivedThreads()).toEqual([]);
+
+      const idleResult = yield* fixture.service.removeThreadWorktree(idleRoot, LEAD, {
+        archive: true,
+      });
+      expect(idleResult).toMatchObject({
+        outcome: "kept",
+        reason: "This thread has no worktree",
+        archived: true,
+      });
+      expect(idleResult.next).toBeUndefined();
+      expect(fixture.archivedThreads()).toEqual([idleRoot]);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "archive: true leaves the thread unarchived when a worktree is kept or archiving fails",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(rulesOff);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "edited\n");
+
+        const kept = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(kept).toMatchObject({
+          outcome: "kept",
+          archived: false,
+          next: expect.stringContaining("not archived"),
+        });
+        expect(fixture.archivedThreads()).toEqual([]);
+
+        // Restore the file and simulate an archive rejection (e.g. running delegated subagents).
+        yield* fixture.command(fixture.worktree, ["checkout", "--", "tracked.txt"]);
+        fixture.setArchiveError(new Error("Thread has running delegated tasks."));
+        const failedArchive = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+          archive: true,
+        });
+        expect(failedArchive).toMatchObject({
+          outcome: "removed",
+          archived: false,
+          next: expect.stringContaining("running delegated tasks"),
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("archive: true archives after a retried removal succeeds", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(rulesOff);
+      yield* fixture.activate(Stream.empty);
+      fixture.setPendingSettleScripts([shell().id]);
+
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+        archive: true,
+      });
+      expect(first).toMatchObject({
+        outcome: "kept",
+        retrying: true,
+        archived: false,
+        next: expect.stringContaining("will archive"),
+      });
+      expect(fixture.archivedThreads()).toEqual([]);
+
+      fixture.setPendingSettleScripts([]);
+      yield* TestClock.adjust("76 seconds");
+      yield* fixture.service.drain;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(fixture.archivedThreads()).toEqual([shell().id]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
@@ -3180,12 +3342,15 @@ describe("requested worktree removal", () => {
         Stream.fromEffect(Effect.sleep("10 seconds").pipe(Effect.as(message))),
       );
       fixture.setPendingSettleScripts([shell().id]);
-      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD);
-      expect(first).toMatchObject({ outcome: "kept", retrying: true });
+      const first = yield* fixture.service.removeThreadWorktree(shell().id, LEAD, {
+        archive: true,
+      });
+      expect(first).toMatchObject({ outcome: "kept", retrying: true, archived: false });
       fixture.setPendingSettleScripts([]);
       yield* TestClock.adjust("10 minutes");
       yield* fixture.service.drain;
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      expect(fixture.archivedThreads()).toEqual([]);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });

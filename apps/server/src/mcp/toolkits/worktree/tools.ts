@@ -88,8 +88,11 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
 
 const WorktreeRemoveTool = Tool.make("t3_worktree_remove", {
   description:
-    "Remove the worktree of a worker in your group to free disk. Also stops the servers and terminals it left running; its temp folder goes with the worktree. Its thread and branch stay; its next turn recreates the checkout. Kept if it has uncommitted changes or is still running. `retrying`: T3 tries again by itself for a few minutes. `left`: what the worker left that is still there; report it, never call it clean.",
-  parameters: Schema.Struct({ threadId: ThreadId }),
+    "Remove a group worker's worktree, stop its leftover servers/terminals, and delete its temp folder. Pass `archive: true` to archive the worker too (runs once removed, or if it has no worktree; `unarchive` restores it). Its thread and branch stay; a later turn recreates the checkout. Kept if uncommitted changes or active work remain. `retrying`: T3 retries for a few minutes. `left`: what is still there; report it, never call it clean.",
+  parameters: Schema.Struct({
+    threadId: ThreadId,
+    archive: Schema.optional(Schema.Boolean),
+  }),
   success: Schema.Struct({
     outcome: Schema.Literals(["removed", "kept", "failed"]),
     reason: Schema.String,
@@ -98,6 +101,8 @@ const WorktreeRemoveTool = Tool.make("t3_worktree_remove", {
     retrying: Schema.Boolean,
     cleaned: Schema.Array(Schema.String),
     left: Schema.Array(Schema.String),
+    archived: Schema.Boolean,
+    next: Schema.optional(Schema.String),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

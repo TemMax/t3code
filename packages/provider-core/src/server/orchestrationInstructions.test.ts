@@ -80,6 +80,7 @@ describe("T3 device instructions", () => {
 describe("T3 orchestration instructions", () => {
   it("tells a lead to clean up finished workers", () => {
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "t3_worktree_remove");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "archive: true");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "unarchive");
     for (const section of [
       ...t3CodeOrchestrationSections(),
