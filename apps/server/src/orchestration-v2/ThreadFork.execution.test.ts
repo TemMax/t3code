@@ -955,6 +955,151 @@ it.effect(
     }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
+it.effect(
+  "workerCleanupGuard rejects archiving a worker with active work, detached group, or busy side chat without cancelling runs",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { instanceId, modelSelection } = forkCases[0]!;
+      const leadId = ThreadId.make("worker-guard-lead");
+      const workerId = ThreadId.make("worker-guard-worker");
+      const sideChatId = ThreadId.make("worker-guard-side-chat");
+
+      yield* createParent(leadId);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("worker-guard-create-worker"),
+        threadId: workerId,
+        projectId: ProjectId.make("side-chat-project"),
+        title: "Worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "mcp",
+        groupParentThreadId: leadId,
+      });
+      const workerDoneRun = RunId.make("worker-guard-done-run");
+      yield* writeParentRun({
+        threadId: workerId,
+        runId: workerDoneRun,
+        ordinal: 1,
+        status: "completed",
+        text: "Finished worker task",
+        stable: true,
+      });
+      yield* forkSideChat("worker-guard-fork-side-chat", workerId, sideChatId);
+
+      const guardedArchive = (commandId: string) =>
+        orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(commandId),
+          threadId: workerId,
+          workerCleanupGuard: { leadThreadId: leadId },
+        });
+
+      // 1. A newly queued run on the worker blocks cleanup archive without cancelling the run.
+      const workerQueuedRun = RunId.make("worker-guard-queued-run");
+      yield* writeParentRun({
+        threadId: workerId,
+        runId: workerQueuedRun,
+        ordinal: 2,
+        status: "queued",
+        text: "Follow-up for worker",
+      });
+      const busyWorkerErr = yield* guardedArchive("worker-guard-busy-worker").pipe(Effect.flip);
+      assert.include(String(busyWorkerErr.cause), "active or pending work");
+      const workerProj = yield* orchestrator.getThreadProjection(workerId);
+      assert.isNull(workerProj.thread.archivedAt);
+      assert.equal(workerProj.runs.find((run) => run.id === workerQueuedRun)?.status, "queued");
+
+      // Mark the worker run completed so the worker itself is idle.
+      const now = yield* DateTime.now;
+      const queuedRunRecord = workerProj.runs.find((run) => run.id === workerQueuedRun)!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("worker-guard-queued-complete"),
+            type: "run.updated",
+            threadId: workerId,
+            runId: workerQueuedRun,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...queuedRunRecord,
+              status: "completed",
+              queuePosition: null,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+
+      // 2. An unarchived side chat with a queued run blocks cleanup archive without cancelling it.
+      const sideChatQueuedRun = RunId.make("worker-guard-side-chat-queued");
+      yield* writeParentRun({
+        threadId: sideChatId,
+        runId: sideChatQueuedRun,
+        ordinal: 1,
+        status: "queued",
+        text: "User question in side chat",
+      });
+      const busySideChatErr = yield* guardedArchive("worker-guard-busy-side-chat").pipe(
+        Effect.flip,
+      );
+      assert.include(String(busySideChatErr.cause), "Side chat");
+      assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+      const sideChatProj = yield* orchestrator.getThreadProjection(sideChatId);
+      assert.isNull(sideChatProj.thread.archivedAt);
+      assert.equal(sideChatProj.runs.find((run) => run.id === sideChatQueuedRun)?.status, "queued");
+
+      // Complete the side chat run so both worker and side chat are idle.
+      const sideChatRunRecord = sideChatProj.runs.find((run) => run.id === sideChatQueuedRun)!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("worker-guard-side-chat-complete"),
+            type: "run.updated",
+            threadId: sideChatId,
+            runId: sideChatQueuedRun,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...sideChatRunRecord,
+              status: "completed",
+              queuePosition: null,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+
+      // 3. A detached worker is rejected by the group ownership guard.
+      yield* orchestrator.dispatch({
+        type: "thread.group.detach",
+        commandId: CommandId.make("worker-guard-detach"),
+        threadId: workerId,
+      });
+      const detachedErr = yield* guardedArchive("worker-guard-detached").pipe(Effect.flip);
+      assert.include(String(detachedErr.cause), "no longer an agent worker");
+      assert.isNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+
+      // 4. Once re-attached and idle across worker and side chat, guarded archive succeeds.
+      yield* orchestrator.dispatch({
+        type: "thread.group.attach",
+        commandId: CommandId.make("worker-guard-reattach"),
+        parentThreadId: leadId,
+        threadId: workerId,
+      });
+      yield* guardedArchive("worker-guard-succeeds");
+      assert.isNotNull((yield* orchestrator.getThreadProjection(workerId)).thread.archivedAt);
+      assert.isNotNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.archivedAt);
+    }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
 it.effect("a side chat opened during the parent's first turn starts from a digest", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

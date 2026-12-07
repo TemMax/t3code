@@ -18383,7 +18383,62 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "thread.archive":
       case "thread.unarchive": {
-        const parentArchivedAt = (yield* findThread(command.threadId))?.archivedAt ?? null;
+        const parentThread = yield* findThread(command.threadId);
+        const parentArchivedAt = parentThread?.archivedAt ?? null;
+        if (
+          command.type === "thread.archive" &&
+          command.workerCleanupGuard !== undefined &&
+          parentThread !== null &&
+          parentThread.deletedAt === null &&
+          parentThread.archivedAt === null
+        ) {
+          const guard = command.workerCleanupGuard;
+          if (
+            parentThread.groupParentThreadId !== guard.leadThreadId ||
+            parentThread.createdBy !== "agent"
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} is no longer an agent worker in group ${guard.leadThreadId}.`,
+            });
+          }
+          const checkIdleForWorkerCleanup = Effect.fnUntraced(function* (
+            targetId: ThreadId,
+            label: string,
+          ) {
+            const records = yield* projectionStore
+              .getThreadRecords(targetId, [
+                "runs",
+                "runtimeRequests",
+                "providerThreads",
+                "subagents",
+              ])
+              .pipe(mapDispatchError(command));
+            if (
+              threadHasUnfinishedWork(records) ||
+              records.providerThreads.some(
+                (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+              ) ||
+              hasRunningDelegatedTasks(records.subagents)
+            ) {
+              return yield* new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: `${label} has active or pending work and cannot be archived by worker cleanup.`,
+              });
+            }
+          });
+          yield* checkIdleForWorkerCleanup(command.threadId, `Thread ${command.threadId}`);
+          for (const threadId of cascadeIds) {
+            const sideChat = yield* findThread(threadId);
+            if (sideChat === null || sideChat.archivedAt !== null) continue;
+            yield* checkIdleForWorkerCleanup(
+              threadId,
+              `Side chat ${threadId} of thread ${command.threadId}`,
+            );
+          }
+        }
         yield* dispatchThreadMutation(command, events, effects);
         // Unarchive restores the side chats this parent's archive took, not ones archived before it.
         for (const threadId of cascadeIds) {
@@ -18404,11 +18459,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             if (hasRunningDelegatedTasks(subagents)) continue;
           }
           yield* dispatchThreadMutation(
-            {
-              ...command,
-              commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
-              threadId,
-            },
+            command.type === "thread.archive"
+              ? {
+                  type: "thread.archive",
+                  commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
+                  threadId,
+                }
+              : {
+                  ...command,
+                  commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
+                  threadId,
+                },
             events,
             effects,
           );
