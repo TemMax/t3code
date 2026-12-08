@@ -49,7 +49,7 @@ class T3ApkUpdaterModule : Module() {
       try {
         activity.startActivity(intent)
         true
-      } catch (e: ActivityNotFoundException) {
+      } catch (e: RuntimeException) {
         false
       }
     }

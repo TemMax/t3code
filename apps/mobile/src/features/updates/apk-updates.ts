@@ -171,10 +171,9 @@ async function requestInstallPermission(native: ApkUpdaterNative): Promise<boole
       { cancelable: true, onDismiss: () => resolve(false) },
     );
   });
-  if (!open) return false;
-  const returned = whenAppReturns();
-  if (!native.openInstallPermissionSettings()) return false;
-  await returned;
+  if (!open || !native.openInstallPermissionSettings()) return false;
+  // AppState events reach JS after this tick, so subscribing after the start misses none.
+  await whenAppReturns();
   return true;
 }
 
