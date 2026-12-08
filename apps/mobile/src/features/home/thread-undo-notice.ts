@@ -1,20 +1,26 @@
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { useSyncExternalStore } from "react";
 
+export interface ThreadUndoClaim {
+  readonly isCurrent: () => boolean;
+  readonly finish: () => void;
+}
+
 type UndoNotice = {
   readonly action: "Settled" | "Snoozed" | "Unpinned";
-  readonly claim: ReturnType<typeof ThreadUndo.begin>;
+  readonly count?: number;
+  readonly sequence?: number;
+  readonly claim: ThreadUndoClaim;
   readonly undo: () => Promise<void>;
-  /** Threads the undo would restore; a group action counts every member. */
-  readonly count?: () => number;
 };
 
 export function threadUndoNoticeMessage(notice: UndoNotice): string {
-  const count = notice.count?.() ?? 1;
+  const count = notice.count ?? 1;
   return count > 1 ? `${notice.action} ${count} threads` : `${notice.action} thread`;
 }
 
 let notice: UndoNotice | null = null;
+let latestPublishedSequence = 0;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 
@@ -39,10 +45,16 @@ ThreadUndo.subscribe(() => {
 });
 
 export function showThreadUndoNotice(options: UndoNotice) {
-  if (!options.claim.isCurrent()) return;
+  const sequence = options.sequence ?? ThreadUndo.nextSequence();
+  if (!options.claim.isCurrent() || sequence < latestPublishedSequence) {
+    options.claim.finish();
+    return;
+  }
+  latestPublishedSequence = sequence;
   dismissThreadUndoNotice();
   notice = {
     ...options,
+    sequence,
     undo: async () => {
       if (notice?.claim !== options.claim || !options.claim.isCurrent()) return;
       dismissThreadUndoNotice();

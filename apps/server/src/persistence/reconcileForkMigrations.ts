@@ -4,12 +4,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 type MigrationRow = { readonly id: number; readonly name: string };
 
 // Earlier fork builds recorded the fork's migrations under ids upstream took later: GroupBoard as
-// 97, 103, 116, 118, then 120, ThreadNotes as 121 and GroupParentIndex as 122. Dropping those rows
-// lets upstream's migrations run; the fork's are idempotent and rerun as 131, 132 and 133.
+// 97, 103, 116, 118, 120, then 131, ThreadNotes as 121, then 132, and GroupParentIndex as 122, then
+// 133. Dropping those rows lets upstream's migrations run; the fork's are idempotent and rerun as
+// 134, 135 and 136.
 const FORK_MIGRATION_IDS: Record<string, ReadonlyArray<number>> = {
-  GroupBoard: [97, 103, 116, 118, 120],
-  ThreadNotes: [121],
-  GroupParentIndex: [122],
+  GroupBoard: [97, 103, 116, 118, 120, 131],
+  ThreadNotes: [121, 132],
+  GroupParentIndex: [122, 133],
 };
 
 const isSupersededForkRow = (row: MigrationRow) =>
@@ -29,8 +30,8 @@ export const reconcileForkMigrations = Effect.fn("reconcileForkMigrations")(func
   if (tables.length === 0) return;
   yield* sql`
     DELETE FROM effect_sql_migrations
-    WHERE (migration_id IN (97, 103, 116, 118, 120) AND name = 'GroupBoard')
-       OR (migration_id = 121 AND name = 'ThreadNotes')
-       OR (migration_id = 122 AND name = 'GroupParentIndex')
+    WHERE (migration_id IN (97, 103, 116, 118, 120, 131) AND name = 'GroupBoard')
+       OR (migration_id IN (121, 132) AND name = 'ThreadNotes')
+       OR (migration_id IN (122, 133) AND name = 'GroupParentIndex')
   `;
 });

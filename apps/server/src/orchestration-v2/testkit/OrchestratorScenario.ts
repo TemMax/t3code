@@ -247,15 +247,10 @@ const scenarioWaitDeadline = () => performance.now() + SCENARIO_WAIT_DEADLINE_MS
 const scenarioWaitExhausted = (attemptsRemaining: number, deadlineAt: number) =>
   attemptsRemaining <= 0 && performance.now() >= deadlineAt;
 
-const yieldToRuntime = Effect.yieldNow.pipe(
-  Effect.andThen(
-    Effect.promise(
-      () =>
-        new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        }),
-    ),
-  ),
+// A real-clock timer, not a poll on every loop turn: each poll decodes the whole projection, so
+// back-to-back polls starve the orchestrator and a long replay runs out of heap before it settles.
+const yieldToRuntime = Effect.sleep("1 millis").pipe(
+  Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
 );
 
 function collectProjectionThreadIds(scenario: OrchestratorV2Scenario): ReadonlyArray<ThreadId> {
@@ -741,6 +736,22 @@ export function runOrchestratorV2Scenario(
             break;
           case "respond_to_next_runtime_request": {
             const request = yield* waitForPendingRuntimeRequest(step.threadId);
+            // Fixture inputs are shared across providers, so they carry every provider's question ids.
+            const questionIds = new Set(
+              (yield* orchestrator.getThreadProjection(step.threadId)).turnItems.flatMap((item) =>
+                item.type === "user_input_request" && item.requestId === request.id
+                  ? item.questions.map((question) => question.id)
+                  : [],
+              ),
+            );
+            const answers =
+              step.answers === undefined || questionIds.size === 0
+                ? step.answers
+                : Object.fromEntries(
+                    Object.entries(step.answers).filter(([questionId]) =>
+                      questionIds.has(questionId),
+                    ),
+                  );
             if (step.shellSnapshotKeyWhilePending !== undefined) {
               capturedShellSnapshots.set(
                 step.shellSnapshotKeyWhilePending,
@@ -753,7 +764,7 @@ export function runOrchestratorV2Scenario(
               threadId: step.threadId,
               requestId: request.id,
               ...(step.decision === undefined ? {} : { decision: step.decision }),
-              ...(step.answers === undefined ? {} : { answers: step.answers }),
+              ...(answers === undefined ? {} : { answers }),
             });
             storedEventGroups.push(result.storedEvents);
             break;
