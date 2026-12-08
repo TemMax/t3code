@@ -48,7 +48,9 @@ On web and desktop, drag a thread in **Active** to change its position. When a t
 
 ### Group threads by project (beta)
 
-Enable **Settings → Labs → Boring sidebar (group by project)** on web/desktop to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and sidebar drag-reordering are disabled (dragging a thread onto the composer still works). Folders follow **Settings → General → Project order**; with **Manual**, drag a folder onto another to take its place (pinned folders move only among pinned ones). The manual order and the folder choice sync through your servers, so the mobile app groups the same way; on mobile the switch is under **Settings → Labs → Project folders**, and long-pressing a folder moves it up or down.
+Enable **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. A [group](#thread-groups) stays together in its lead's project folder. In this mode, the Working section and active thread reordering are disabled (dragging a thread onto the composer on web/desktop still works).
+
+On web and desktop, folders follow **Settings → General → Project order**; with **Manual**, drag a folder onto another to take its place (pinned folders move only among pinned ones). The manual order and the folder choice sync through your servers, so the mobile app groups the same way; on mobile the synced switch is under **Settings → Labs → Project folders**, and long-pressing a folder moves it up or down. The mobile **Boring sidebar** switch applies to that device only: its folders follow recent activity and project pins stay with your other pins. When both mobile switches are on, the synced folders win.
 
 ## Thread groups
 
