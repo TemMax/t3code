@@ -162,6 +162,20 @@ function resolveLeadGroup(thread: EnvironmentThreadShell) {
   return group !== null && group.parent.id === thread.id ? group : null;
 }
 
+/** Workers the selection would leave without their lead: selected leads' workers that are not selected too. */
+function countWorkersLeftByLeads(threads: ReadonlyArray<EnvironmentThreadShell>): number {
+  const selected = new Set(
+    threads.map((thread) => scopedThreadKey(thread.environmentId, thread.id)),
+  );
+  let count = 0;
+  for (const thread of threads) {
+    for (const worker of resolveLeadGroup(thread)?.workers ?? []) {
+      if (!selected.has(scopedThreadKey(worker.environmentId, worker.id))) count += 1;
+    }
+  }
+  return count;
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -557,13 +571,18 @@ export function useThreadListActions(): {
       },
     });
   };
-  const offerGroupUndo = (action: "Settled" | "Snoozed", restores: ReadonlyArray<UndoRestore>) => {
+  const offerGroupUndo = (
+    action: "Settled" | "Snoozed",
+    restores: ReadonlyArray<UndoRestore>,
+    sequence: number | undefined,
+  ) => {
     if (restores.length === 0) return;
     const claim = combineUndoClaims(restores.map((restore) => restore.claim));
     showThreadUndoNotice({
       action,
       claim,
       count: claim.restorableIndexes().length,
+      ...(sequence === undefined ? {} : { sequence }),
       undo: async () => {
         try {
           await Promise.all(
@@ -625,6 +644,7 @@ export function useThreadListActions(): {
     offerGroupUndo(
       "Settled",
       outcomes.flatMap(({ restore }) => (restore ? [restore] : [])),
+      outcomes[0]?.sequence,
     );
     return outcomes[0]?.succeeded ?? false;
   };
@@ -724,6 +744,7 @@ export function useThreadListActions(): {
     offerGroupUndo(
       "Snoozed",
       outcomes.flatMap(({ restore }) => (restore ? [restore] : [])),
+      outcomes.find(({ restore }) => restore !== null)?.restore?.sequence,
     );
     if (ready && plan.skipped.length > 0) {
       const count = plan.skipped.length;
@@ -1789,6 +1810,19 @@ export function useThreadListActions(): {
       }
       eligible.push(thread);
     }
+    const workersLeft = countWorkersLeftByLeads(eligible);
+    if (workersLeft > 0) {
+      const confirmed = await new Promise<boolean>((resolve) =>
+        Dialog.confirm({
+          title: m(msg("Archive thread?")),
+          message: groupLeadArchiveDetail(workersLeft),
+          confirmText: m(msg({ context: "verb, confirms archiving a thread" })`Archive`),
+          onConfirm: () => resolve(true),
+          onCancel: () => resolve(false),
+        }),
+      );
+      if (!confirmed) return 0;
+    }
     if (eligible.length > 0) selectionHaptic();
     let succeededCount = 0;
     const refreshedEnvironments = new Set<EnvironmentThreadShell["environmentId"]>();
@@ -1854,6 +1888,8 @@ export function useThreadListActions(): {
     let confirmRunning = false;
     const count = targets.length;
     const only = count === 1 ? targets[0]! : null;
+    const workersLeft = countWorkersLeftByLeads(targets);
+    const groupDetail = workersLeft > 0 ? ` ${groupLeadDeleteDetail(workersLeft)}` : "";
     Dialog.confirm({
       title:
         only !== null
@@ -1867,7 +1903,7 @@ export function useThreadListActions(): {
                 },
               )}`,
             ),
-      message:
+      message: `${
         only !== null
           ? m(
               msg`“${{ title: only.title }}” will be permanently deleted, including its terminal history.`,
@@ -1880,7 +1916,8 @@ export function useThreadListActions(): {
                   other: part`These ${{ count }} threads will be permanently deleted, including their terminal history.`,
                 },
               )}`,
-            ),
+            )
+      }${groupDetail}`,
       confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
       destructive: true,
       onCancel: () => {
