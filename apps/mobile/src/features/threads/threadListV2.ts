@@ -24,7 +24,10 @@ import {
   splitThreadGroups,
   type ThreadGroupMemberState,
 } from "@t3tools/client-runtime/state/thread-groups";
-import { withWorkingSubagents } from "@t3tools/client-runtime/state/subagent-activity";
+import {
+  ownWorkingSubagentCount,
+  withWorkingSubagents,
+} from "@t3tools/client-runtime/state/subagent-activity";
 import {
   filterSearchableThreads,
   threadSearchMatchKey,
@@ -720,7 +723,7 @@ function resolveThreadListV2ItemTimeLabel(
   if (
     variant !== "slim" &&
     (resolveThreadListV2RowStatus(thread) !== "ready" ||
-      (thread.runningSubagentCount ?? 0) > 0 ||
+      ownWorkingSubagentCount(thread) > 0 ||
       item.wokeAt !== null ||
       hasUnseenCompletion(thread))
   )
@@ -1220,7 +1223,7 @@ export function buildThreadListV2Items(input: {
   const dotRowOf = (thread: EnvironmentThreadShell) => {
     const status = withWorkingSubagents(
       resolveThreadListV2Status(thread),
-      thread.runningSubagentCount ?? 0,
+      ownWorkingSubagentCount(thread),
     );
     return { status, unread: status === "ready" && hasUnseenCompletion(thread) };
   };

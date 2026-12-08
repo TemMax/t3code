@@ -30,7 +30,10 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { ProjectFolderDot } from "@t3tools/client-runtime/state/project-folders";
-import { withWorkingSubagents } from "@t3tools/client-runtime/state/subagent-activity";
+import {
+  ownWorkingSubagentCount,
+  withWorkingSubagents,
+} from "@t3tools/client-runtime/state/subagent-activity";
 import {
   formatThreadActivity,
   resolveThreadActivityForDisplay,
@@ -1595,7 +1598,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selected = props.selected === true;
   const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, selected);
 
-  const runningSubagents = thread.runningSubagentCount ?? 0;
+  const runningSubagents = ownWorkingSubagentCount(thread);
   const rawStatus = resolveThreadListV2Status(thread);
   const status = withWorkingSubagents(resolveThreadListV2RowStatus(thread), runningSubagents);
   const activity = resolveThreadActivityForDisplay({ activity: thread.activity, status });
@@ -2347,7 +2350,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           earlier: providerStack.slice(0, -1),
         }
       : null,
-    subagents: thread.runningSubagentCount ?? 0,
+    subagents: ownWorkingSubagentCount(thread),
     timeLabel,
     metrics,
     tone: {
