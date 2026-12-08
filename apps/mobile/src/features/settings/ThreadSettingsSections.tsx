@@ -38,6 +38,10 @@ import {
 export function SettingsLabsRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const boringSidebarEnabled =
+    AsyncResult.isSuccess(preferences) && preferences.value.boringSidebarEnabled === true;
 
   return (
     <SettingsScreen title={gt`Labs`}>

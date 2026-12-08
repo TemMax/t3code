@@ -1,16 +1,20 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state/threads";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type ServerConfig } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
+import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { olderSettledThreads } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
-import { useThreadListV2 } from "./useThreadListV2";
+import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
+import { buildThreadListV2ListItems, threadListV2ListItemsAreEqual } from "./threadListV2";
+import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
+import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2";
 
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: { shelfAtom: vi.fn() },

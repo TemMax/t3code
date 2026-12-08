@@ -3,6 +3,7 @@ import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
+  deriveRunningSubagentCount,
   monitorHoldsWakeCompletion,
   runningSubagentCount,
 } from "./orchestrationV2PendingBackgroundWork.ts";

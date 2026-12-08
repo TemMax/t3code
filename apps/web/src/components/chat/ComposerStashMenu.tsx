@@ -290,7 +290,12 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
       onRestore(highlightedEntry);
       return;
     }
-    if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
+    if (
+      event.key === "Backspace" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
