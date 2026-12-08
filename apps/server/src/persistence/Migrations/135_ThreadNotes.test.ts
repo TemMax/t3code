@@ -9,11 +9,11 @@ import { runMigrations } from "../Migrations.ts";
 const layer = it.layer(NodeSqliteClient.layer({ filename: ":memory:" }));
 const createdAt = "2026-12-03T10:00:00.000Z";
 
-layer("132_ThreadNotes", (it) => {
+layer("135_ThreadNotes", (it) => {
   it.effect("creates the notes table with an index for each receiver's pending notes", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 131 });
+      yield* runMigrations({ toMigrationInclusive: 134 });
       const tables = sql`
         SELECT name FROM sqlite_master
         WHERE tbl_name = 'orchestration_v2_projection_thread_notes'
@@ -21,7 +21,7 @@ layer("132_ThreadNotes", (it) => {
       `;
       assert.deepStrictEqual(yield* tables, []);
 
-      yield* runMigrations({ toMigrationInclusive: 132 });
+      yield* runMigrations({ toMigrationInclusive: 135 });
       assert.deepStrictEqual(
         (yield* tables).map((row) => row.name),
         [
