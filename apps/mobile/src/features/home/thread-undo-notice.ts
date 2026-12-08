@@ -12,12 +12,10 @@ type UndoNotice = {
   readonly sequence?: number;
   readonly claim: ThreadUndoClaim;
   readonly undo: () => Promise<void>;
-  /** Threads the undo would restore; a group action counts every member. */
-  readonly count?: () => number;
 };
 
 export function threadUndoNoticeMessage(notice: UndoNotice): string {
-  const count = notice.count?.() ?? 1;
+  const count = notice.count ?? 1;
   return count > 1 ? `${notice.action} ${count} threads` : `${notice.action} thread`;
 }
 

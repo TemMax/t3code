@@ -131,7 +131,7 @@ export function HomeRouteScreen() {
     attachThread,
     detachThread,
     settleGroup,
-  } = useThreadListActions();
+  } = threadListActions;
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
@@ -227,62 +227,59 @@ export function HomeRouteScreen() {
         }}
       />
 
-        <HomeScreen
-          catalogState={catalogState}
-          environments={environments}
-          onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
-          onArchiveThread={archiveThread}
-          onDeleteThread={confirmDeleteThread}
-          onSettleThread={settleThread}
-          onSnoozeThread={snoozeThread}
-          onUnsnoozeThread={unsnoozeThread}
-          onUnsettleThread={unsettleThread}
-          onPinThread={pinThread}
-          onUnpinThread={unpinThread}
-          onSetThreadAutoSettle={setThreadAutoSettle}
-          onMoveThread={moveThread}
-          onRenameThread={renameThread}
-          onRegenerateThreadTitle={regenerateThreadTitle}
-          onAttachThread={attachThread}
-          onDetachThread={detachThread}
-          onSettleGroup={settleGroup}
-          onEnvironmentChange={setSelectedEnvironmentId}
-          onProjectChange={setSelectedProjectKey}
-          onOpenSettings={() => selectTab("settings")}
-          onSearchQueryChange={setSearchQuery}
-          onSelectThread={handleSelectThread}
-          onSelectPendingTask={openPendingTask}
-          onDeletePendingTask={confirmDeletePendingTask}
-          onNewThreadOnBranch={handleNewThreadOnBranch}
-          onNewThreadInProject={(project) => {
-            selectThreadRoute({
-              draft: {
-                requestId: uuidv4(),
-                environmentId: String(project.environmentId),
-                projectId: String(project.id),
-                title: project.title,
-              },
-            });
-          }}
-          onStartNewTask={startNewTask}
-          pendingTasks={pendingTasks}
-          projectGroupingMode={listOptions.projectGroupingMode}
-          projects={projects}
-          projectSortOrder={listOptions.projectSortOrder}
-          savedConnectionsById={savedConnectionsById}
-          searchQuery={searchQuery}
-          selectedEnvironmentId={selectedEnvironmentId}
-          selectedProjectKey={selectedProjectKey}
-          threads={threads}
-          visible={visible}
-          noticeClearance={noticeClearance}
-        />
-        <ThreadUndoNotice
-          visible={visible}
-          onOpenThread={selectThreadRoute}
-          onClearanceChange={setNoticeClearance}
-        />
-      </>
-    </AndroidHomeFabLayout>
+      <HomeScreen
+        bulkActions={threadListActions}
+        catalogState={catalogState}
+        environments={environments}
+        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onArchiveThread={archiveThread}
+        onDeleteThread={confirmDeleteThread}
+        onSettleThread={settleThread}
+        onSnoozeThread={snoozeThread}
+        onUnsnoozeThread={unsnoozeThread}
+        onUnsettleThread={unsettleThread}
+        onPinThread={pinThread}
+        onUnpinThread={unpinThread}
+        onSetThreadAutoSettle={setThreadAutoSettle}
+        onMoveThread={moveThread}
+        onRenameThread={renameThread}
+        onRegenerateThreadTitle={regenerateThreadTitle}
+        onAttachThread={attachThread}
+        onDetachThread={detachThread}
+        onSettleGroup={settleGroup}
+        onEnvironmentChange={setSelectedEnvironmentId}
+        onProjectChange={setSelectedProjectKey}
+        onOpenSettings={() => selectTab("settings")}
+        onOpenThread={selectThreadRoute}
+        onSearchQueryChange={setSearchQuery}
+        onSelectThread={handleSelectThread}
+        onSelectPendingTask={openPendingTask}
+        onDeletePendingTask={confirmDeletePendingTask}
+        onNewThreadOnBranch={handleNewThreadOnBranch}
+        onNewThreadInProject={(project) => {
+          selectThreadRoute({
+            draft: {
+              requestId: uuidv4(),
+              environmentId: String(project.environmentId),
+              projectId: String(project.id),
+              title: project.title,
+            },
+          });
+        }}
+        onSelectionChange={setSelection}
+        onHasSelectableThreadsChange={setHasSelectableThreads}
+        onStartNewTask={startNewTask}
+        pendingTasks={pendingTasks}
+        projectGroupingMode={listOptions.projectGroupingMode}
+        projects={projects}
+        projectSortOrder={listOptions.projectSortOrder}
+        searchQuery={searchQuery}
+        selectedEnvironmentId={selectedEnvironmentId}
+        selectedProjectKey={selectedProjectKey}
+        selection={effectiveSelection}
+        threads={threads}
+        visible={visible}
+      />
+    </>
   );
 }
