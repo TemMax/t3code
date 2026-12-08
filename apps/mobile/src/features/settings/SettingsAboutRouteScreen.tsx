@@ -14,6 +14,7 @@ import { useDeadlinePassed } from "../../lib/clock";
 import {
   type AppUpdateCheckState,
   isAppUpdateCheckAvailable,
+  isAppUpdateCheckVisible,
   registerHiddenUpdateTap,
   runAppUpdateCheck,
 } from "../updates/app-updates";
@@ -149,6 +150,23 @@ function AppSettingsSection() {
       ) : (
         versionRow
       )}
+      {isAppUpdateCheckVisible() ? (
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void checkForUpdate()}>
+          <View className="flex-row items-center gap-4 p-4">
+            <SymbolView
+              name="arrow.down.circle"
+              size={22}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+              weight="regular"
+            />
+            <Text className="flex-1 text-lg text-foreground">{gt`Check for updates`}</Text>
+            {statusLabel ? (
+              <Text className="text-lg text-foreground-muted">{statusLabel}</Text>
+            ) : null}
+          </View>
+        </Pressable>
+      ) : null}
     </SettingsSection>
   );
 }

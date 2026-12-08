@@ -13,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 
 import { m } from "../../i18n/messages";
+import { resolveApkUpdateClient } from "./apk-updates";
 
 export type AppUpdateCheckState =
   | "idle"
@@ -87,12 +88,26 @@ const HIDDEN_UPDATE_TAP_COUNT = 5;
 const UPDATE_CHECK_UNAVAILABLE_ERROR_CODES = new Set([
   "ERR_NOT_AVAILABLE_IN_DEV_CLIENT",
   "ERR_UPDATES_DISABLED",
+  // The user cancelled the system install dialog.
+  "ERR_APK_INSTALL_ABORTED",
 ]);
 let appUpdateCheckInFlight: AppUpdateCheckInFlight | undefined;
 
+function defaultAppUpdateClient(): AppUpdateClient {
+  return resolveApkUpdateClient() ?? Updates;
+}
+
 /** Expo's development launcher reports updates as enabled even though its OTA APIs reject. */
-export function isAppUpdateCheckAvailable(client: Pick<AppUpdateClient, "isEnabled"> = Updates) {
+export function isAppUpdateCheckAvailable(
+  client: Pick<AppUpdateClient, "isEnabled"> = defaultAppUpdateClient(),
+) {
   return client.isEnabled && !(typeof __DEV__ !== "undefined" && __DEV__);
+}
+
+/** APK builds also get a visible check in Settings, not only the hidden five-tap one. */
+export function isAppUpdateCheckVisible(): boolean {
+  const client = resolveApkUpdateClient();
+  return client !== null && isAppUpdateCheckAvailable(client);
 }
 
 export function registerHiddenUpdateTap(count: number): {
@@ -113,7 +128,7 @@ export function registerHiddenUpdateTap(count: number): {
 }
 
 export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Promise<void> {
-  const client = options.client ?? Updates;
+  const client = options.client ?? defaultAppUpdateClient();
   if (!isAppUpdateCheckAvailable(client)) return;
 
   if (appUpdateCheckInFlight) {
@@ -497,7 +512,7 @@ function shouldRecheckAppUpdateOnForeground(
  * from a long stay in the background.
  */
 export function installAppUpdateChecks(
-  client: AppUpdateClient = Updates,
+  client: AppUpdateClient = defaultAppUpdateClient(),
   deferral: AppUpdateDeferral = appUpdateDeferral,
 ): () => void {
   if (!isAppUpdateCheckAvailable(client)) return () => undefined;
