@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import java.io.File
-import java.io.IOException
 
 internal object ApkInstaller {
   fun install(context: Context, path: String) {
@@ -32,7 +31,8 @@ internal object ApkInstaller {
         }
         session.commit(resultIntent(context, id).intentSender)
       }
-    } catch (e: IOException) {
+    } catch (e: Exception) {
+      // createSession, openSession and commit also throw SecurityException and IllegalStateException.
       sessionId?.let { runCatching { installer.abandonSession(it) } }
       throw ApkUpdaterException(ApkUpdaterException.INSTALL, "APK install session failed: ${e.message}", e)
     }
