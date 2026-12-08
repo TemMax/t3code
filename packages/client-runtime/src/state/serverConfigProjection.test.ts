@@ -1,8 +1,16 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
+  compactProviderModelCapabilities,
+  diffServerSettingsWire,
+  encodeSparseServerSettings,
   type PromptStashSummary,
   type ServerConfig,
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
+import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  compileResolvedKeybindingsConfig,
+} from "@t3tools/shared/keybindings";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -67,6 +75,41 @@ describe("applyServerConfigProjection clientProfile", () => {
 
     const cleared = applyServerConfigProjection(current, update({}, true));
     expect(configOf(cleared).clientProfile).toEqual({});
+  });
+
+  it("keeps the client profile across a compact config update", () => {
+    const profile = { theme: { value: "night", changedAt: 1, by: "device" } };
+    const held = Option.some({
+      config: {
+        settings: DEFAULT_SERVER_SETTINGS,
+        clientProfile: profile,
+      } as unknown as ServerConfig,
+      latestEvent: {} as ServerConfigStreamEvent,
+      source: "live" as const,
+    });
+
+    const snapshot = applyServerConfigProjection(held, {
+      version: 1,
+      type: "compactSnapshot",
+      config: {
+        environment: { capabilities: {} },
+        keybindings: [],
+        issues: [],
+        providers: [],
+        sparseSettings: encodeSparseServerSettings(DEFAULT_SERVER_SETTINGS),
+      },
+    } as unknown as ServerConfigStreamEvent);
+    expect(Option.getOrThrow(snapshot).config.clientProfile).toEqual(profile);
+
+    const patched = applyServerConfigProjection(snapshot, {
+      version: 1,
+      type: "settingsPatched",
+      payload: diffServerSettingsWire(DEFAULT_SERVER_SETTINGS, {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultAutoPull: true,
+      }),
+    });
+    expect(Option.getOrThrow(patched).config.clientProfile).toEqual(profile);
   });
 });
 

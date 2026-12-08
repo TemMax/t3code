@@ -1,5 +1,7 @@
 import type { ThreadPinScope } from "@t3tools/contracts";
 
+import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
+
 // Shared across hook instances so sidebar, header and menu actions invalidate each other.
 const currentActions = new Map<string, symbol>();
 const listeners = new Set<() => void>();
@@ -61,20 +63,15 @@ export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 export type ThreadUndoSource = {
   readonly pinnedAt?: string | null;
   readonly pinOrderKey?: string | null;
+  readonly pinScope?: ThreadPinScope | null;
   readonly activeOrderKey?: string | null;
   readonly unsettledAt?: string | null;
 } & Partial<ThreadSnoozeShell>;
 
 export function planThreadUndo(
   action: "settle" | "snooze" | "unpin",
-  thread?: {
-    readonly pinnedAt?: string | null;
-    readonly pinOrderKey?: string | null;
-    readonly pinScope?: ThreadPinScope | null;
-    readonly activeOrderKey?: string | null;
-    readonly unsettledAt?: string | null;
-    readonly snoozedUntil?: string | null;
-  } | null,
+  thread?: ThreadUndoSource | null,
+  options?: { readonly now?: string },
 ): ThreadUndoPlan {
   // @effect-diagnostics-next-line globalDate:off
   const now = options?.now ?? new Date().toISOString();

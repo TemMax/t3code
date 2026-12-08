@@ -810,7 +810,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       groupOrderKey: input.orderKey,
     })),
-    reorderActive: optimistic.wrap(commands.reorderActive, (thread, input) => ({
+    reorderActive: optimistic.wrap(commands.reorderActive, (thread, input, now) => ({
       ...thread,
       activeOrderKey: input.orderKey,
       activeOrderAt: now,

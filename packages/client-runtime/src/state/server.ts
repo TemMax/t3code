@@ -660,7 +660,9 @@ const cachedConfigSnapshotEvent = (config: ServerConfig): ServerConfigStreamEven
 
 export interface ServerConfigSubscriptionOptions {
   readonly omitKeybindings?: boolean;
-  readonly environmentThemes?: boolean;
+  readonly keybindingsOverridesOnly?: boolean;
+  readonly sparseSettings?: boolean;
+  readonly environmentThemes?: boolean | ((target: ConnectionTarget) => boolean);
   readonly clientProfile?: boolean;
   readonly promptStash?: boolean;
   readonly usageLimitSources?: boolean;
@@ -870,7 +872,19 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
         : subscription.environmentThemes === true;
     const configUpdates = subscribe(WS_METHODS.subscribeServerConfig, {
       ...(subscription.omitKeybindings === true ? { omitKeybindings: true } : {}),
-      ...(subscription.environmentThemes === true ? { environmentThemes: true } : {}),
+      ...(keybindingsOverridesOnly
+        ? {
+            keybindingsOverridesOnly: true,
+            keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,
+          }
+        : {}),
+      ...(subscription.sparseSettings === true
+        ? {
+            sparseSettings: true,
+            settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+          }
+        : {}),
+      ...(environmentThemes ? { environmentThemes: true } : {}),
       ...(subscription.clientProfile === true ? { clientProfile: true } : {}),
       ...(subscription.promptStash === true ? { promptStash: true } : {}),
       ...(subscription.usageLimitSources === true ? { usageLimitSources: true } : {}),
@@ -1252,7 +1266,9 @@ export function createServerEnvironmentAtoms<R, E>(
       environmentId: EnvironmentId,
     ) => Atom.Atom<ServerConfig | null>;
     readonly omitKeybindings?: boolean;
-    readonly environmentThemes?: boolean;
+    readonly keybindingsOverridesOnly?: boolean;
+    readonly sparseSettings?: boolean;
+    readonly environmentThemes?: ServerConfigSubscriptionOptions["environmentThemes"];
     readonly clientProfile?: boolean;
     readonly promptStash?: boolean;
     readonly usageLimitSources?: boolean;
@@ -1288,7 +1304,11 @@ export function createServerEnvironmentAtoms<R, E>(
           environmentId,
           {
             ...(options.omitKeybindings === true ? { omitKeybindings: true } : {}),
-            ...(options.environmentThemes === true ? { environmentThemes: true } : {}),
+            ...(requestKeybindingsOverridesOnly ? { keybindingsOverridesOnly: true } : {}),
+            ...(options.sparseSettings === true ? { sparseSettings: true } : {}),
+            ...(options.environmentThemes !== undefined
+              ? { environmentThemes: options.environmentThemes }
+              : {}),
             ...(options.clientProfile === true ? { clientProfile: true } : {}),
             ...(options.promptStash === true ? { promptStash: true } : {}),
             ...(options.usageLimitSources === true ? { usageLimitSources: true } : {}),

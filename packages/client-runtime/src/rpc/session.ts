@@ -180,7 +180,9 @@ export interface RpcSession {
 
 export interface RpcSessionOptions {
   readonly omitKeybindings?: boolean;
-  readonly environmentThemes?: boolean;
+  readonly keybindingsOverridesOnly?: boolean;
+  readonly sparseSettings?: boolean;
+  readonly environmentThemes?: boolean | ((target: ConnectionTarget) => boolean);
   readonly clientProfile?: boolean;
   readonly promptStash?: boolean;
   readonly usageLimitSources?: boolean;
@@ -331,18 +333,28 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
   options: RpcSessionOptions = {},
 ) {
   const webSocketConstructor = yield* Socket.WebSocketConstructor;
-  const serverConfigInput: ServerConfigSubscriptionInput = {
-    ...(options.omitKeybindings === true ? { omitKeybindings: true } : {}),
-    ...(options.environmentThemes === true ? { environmentThemes: true } : {}),
-    ...(options.clientProfile === true ? { clientProfile: true } : {}),
-    ...(options.promptStash === true ? { promptStash: true } : {}),
-    ...(options.usageLimitSources === true ? { usageLimitSources: true } : {}),
-    ...(options.hostPressure === true ? { hostPressure: true } : {}),
-    ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
-    ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
-    ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
-    ...(options.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
-    ...(options.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
+  const keybindingsOverridesOnly =
+    options.omitKeybindings !== true && options.keybindingsOverridesOnly === true;
+  const serverConfigInputFor = (target: ConnectionTarget): ServerConfigSubscriptionInput => {
+    const environmentThemes =
+      typeof options.environmentThemes === "function"
+        ? options.environmentThemes(target)
+        : options.environmentThemes === true;
+    return {
+      ...(options.omitKeybindings === true ? { omitKeybindings: true } : {}),
+      ...(keybindingsOverridesOnly ? { keybindingsOverridesOnly: true } : {}),
+      ...(options.sparseSettings === true ? { sparseSettings: true } : {}),
+      ...(environmentThemes ? { environmentThemes: true } : {}),
+      ...(options.clientProfile === true ? { clientProfile: true } : {}),
+      ...(options.promptStash === true ? { promptStash: true } : {}),
+      ...(options.usageLimitSources === true ? { usageLimitSources: true } : {}),
+      ...(options.hostPressure === true ? { hostPressure: true } : {}),
+      ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
+      ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
+      ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
+      ...(options.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
+      ...(options.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
+    };
   };
   // Config state merges fetched snapshots, discovery deltas, and check-stamp deltas back in,
   // so no subscriber needs them broadcast. An explicit `false` opts a subscriber out.

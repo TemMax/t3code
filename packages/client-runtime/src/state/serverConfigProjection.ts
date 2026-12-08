@@ -1,6 +1,8 @@
 import {
   applyServerProviderCheckStamps,
   applyServerProviderDeltas,
+  applyServerSettingsWirePatch,
+  applyUsageLimitSourceCheckStamps,
   type PromptStashSummary,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
@@ -316,7 +318,7 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
-    // Callers expand it into a `snapshot` first.
+    // Callers expand compact wire events first.
     case "compactSnapshot":
     case "settingsPatched":
       return current;
