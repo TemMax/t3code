@@ -44,7 +44,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   ThreadListV2Row,
+  ThreadRowStatus,
   threadRowItemNode,
+  threadRowStatusLabel,
   useThreadRowMetrics,
   type ThreadRowItemContent,
 } from "../threads/thread-list-v2-items";
@@ -54,6 +56,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { ThreadRowLayoutLanes } from "./ThreadRowLayoutLanes";
 
 const SAMPLE_ENVIRONMENT_ID = EnvironmentId.make("thread-rows-sample");
+const WORKING_SAMPLE_LABEL = threadRowStatusLabel("working", { goalActive: false, unread: false });
 const SAMPLE_NOW = Date.parse("2026-01-02T12:00:00Z");
 const HOUR = 3_600_000;
 const FALLBACK_PROVIDER_INSTANCE_ID = ProviderInstanceId.make("codex");
@@ -575,6 +578,14 @@ function ItemFormSheet(props: {
                       <View className="flex-1">
                         {threadRowItemNode({ ...props.token, form }, props.content)}
                       </View>
+                    ) : props.token.id === "time" && WORKING_SAMPLE_LABEL ? (
+                      // A time looks the same in both forms; only a status differs.
+                      <ThreadRowStatus
+                        environmentId={SAMPLE_ENVIRONMENT_ID}
+                        selected={false}
+                        iconOnly={form === "compact"}
+                        value={{ kind: "run", label: WORKING_SAMPLE_LABEL, timerStartedAt: null }}
+                      />
                     ) : (
                       threadRowItemNode({ ...props.token, form }, props.content, {
                         alignToTitleLine: false,

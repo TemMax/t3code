@@ -140,6 +140,7 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
   resolveSidebarRowLines,
+  sidebarRowStatusIconOnly,
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
@@ -274,17 +275,60 @@ export type ThreadRowStatusValue =
       readonly label: StatusLabel;
       /** When the timer after the label started, or null for no timer. */
       readonly timerStartedAt: string | null;
+      /** Subagents working for the thread, shown after the timer; 0 or absent for none. */
+      readonly subagents?: number;
     };
+
+function WorkingSubagentsBadge(props: {
+  readonly count: number;
+  readonly selected: boolean;
+  readonly label: StatusLabel;
+}) {
+  const gt = useGT();
+  const { count, selected, label } = props;
+  return (
+    <View
+      accessibilityLabel={gt`${plural(
+        { count },
+        {
+          one: part`${{ count }} subagent working`,
+          other: part`${{ count }} subagents working`,
+        },
+      )}`}
+      className="flex-row items-center gap-0.5"
+    >
+      <SymbolView
+        name="robot"
+        size={11}
+        tintColorClassName={
+          selected ? selectedThreadRowColors.iconTintClassName : label.iconTintClassName
+        }
+        type="monochrome"
+      />
+      <Text
+        className={cn(
+          "text-xs font-t3-bold tabular-nums",
+          selected ? selectedThreadRowColors.foregroundClassName : label.className,
+        )}
+      >
+        {`\u00d7${count}`}
+      </Text>
+    </View>
+  );
+}
 
 /** A thread row's run status, shared by the thread list and the Thread rows preview. */
 export function ThreadRowStatus(props: {
   readonly environmentId: EnvironmentId;
   readonly selected: boolean;
   readonly value: ThreadRowStatusValue;
+  /** Drops the status word, such as Working, and keeps the icon, timer and subagents. */
+  readonly iconOnly?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { selected, value } = props;
+  const iconOnly = props.iconOnly === true;
   if (value.kind === "woke") {
     return (
       <Pressable
@@ -304,17 +348,20 @@ export function ThreadRowStatus(props: {
           type="monochrome"
           weight="semibold"
         />
-        <Text
-          className={cn(
-            "text-xs font-t3-bold",
-            selected ? selectedThreadRowColors.foregroundClassName : "text-warning-foreground",
-          )}
-        >
-          {gt({ context: "thread came back from snooze" })`Woke`}
-        </Text>
+        {iconOnly ? null : (
+          <Text
+            className={cn(
+              "text-xs font-t3-bold",
+              selected ? selectedThreadRowColors.foregroundClassName : "text-warning-foreground",
+            )}
+          >
+            {gt({ context: "thread came back from snooze" })`Woke`}
+          </Text>
+        )}
       </Pressable>
     );
   }
+  const word = iconOnly || value.label.label === null ? null : m(value.label.label);
   const { label } = value;
   return (
     <View className="flex-row items-center gap-1">
@@ -333,15 +380,18 @@ export function ThreadRowStatus(props: {
           selected ? selectedThreadRowColors.foregroundClassName : label.className,
         )}
       >
-        {label.label === null ? null : m(label.label)}
+        {word}
         {value.timerStartedAt === null ? null : (
           <ThreadListV2Duration
             environmentId={props.environmentId}
             startedAt={value.timerStartedAt}
-            leadingSpace={label.label !== null}
+            leadingSpace={word !== null}
           />
         )}
       </Text>
+      {value.subagents ? (
+        <WorkingSubagentsBadge count={value.subagents} selected={selected} label={label} />
+      ) : null}
     </View>
   );
 }
@@ -2446,19 +2496,32 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : null;
+  const statusIconOnly = sidebarRowStatusIconOnly(rowLayout);
+  // The Running subagents row item shows the count itself wherever it is placed.
+  const statusSubagents =
+    status === "working" && rowLayout.hidden.some((token) => token.id === "subagents")
+      ? runningSubagents
+      : 0;
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}
+      iconOnly={statusIconOnly}
       value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
     />
   ) : statusEntry ? (
     <ThreadRowStatus
       environmentId={thread.environmentId}
       selected={selected}
-      value={{ kind: "run", label: statusEntry, timerStartedAt: statusTimerStartedAt }}
+      iconOnly={statusIconOnly}
+      value={{
+        kind: "run",
+        label: statusEntry,
+        timerStartedAt: statusTimerStartedAt,
+        subagents: statusSubagents,
+      }}
     />
   ) : undefined;
   const cardContent = (
@@ -2527,6 +2590,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             <ThreadRowStatus
               environmentId={thread.environmentId}
               selected={selected}
+              iconOnly={statusIconOnly}
               value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
             />
           ) : statusEntry ? (
@@ -2549,9 +2613,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 <ThreadRowStatus
                   environmentId={thread.environmentId}
                   selected={selected}
-                  value={{ kind: "run", label: statusEntry, timerStartedAt: statusTimerStartedAt }}
+                  iconOnly={statusIconOnly}
+                  value={{
+                    kind: "run",
+                    label: statusEntry,
+                    timerStartedAt: statusTimerStartedAt,
+                    subagents: statusSubagents,
+                  }}
                 />
               )}
+              {activity && statusSubagents > 0 ? (
+                <WorkingSubagentsBadge
+                  count={statusSubagents}
+                  selected={selected}
+                  label={statusEntry}
+                />
+              ) : null}
             </View>
           ) : workerGroup !== null && cardMemberState === "settled" ? (
             // A settled worker shows no time: its checkmark already says it is done.
