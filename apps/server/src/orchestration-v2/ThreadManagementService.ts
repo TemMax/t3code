@@ -935,8 +935,14 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     // A fresh send, or one that asks for a result, never joins a running turn.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
-    const mode =
+    const freshMode =
       startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
+    // A worker never interrupts its lead or a sibling; its messages wait for their turn.
+    const toOwnGroup =
+      freshMode !== "queue" && input.senderThreadId !== undefined
+        ? yield* sendsWithinGroup(input.senderThreadId, input.threadId)
+        : false;
+    const mode = toOwnGroup ? "queue" : freshMode;
     const target =
       mode === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
@@ -954,17 +960,7 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = latestSteerableRun(target);
-    // A fresh send, or one that asks for a result, never joins a running turn.
-    const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
-    const freshMode =
-      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
-    // A worker never interrupts its lead or a sibling; its messages wait for their turn.
-    const toOwnGroup =
-      freshMode !== "queue" && input.senderThreadId !== undefined
-        ? yield* sendsWithinGroup(input.senderThreadId, input.threadId)
-        : false;
-    const mode = toOwnGroup ? "queue" : freshMode;
+    const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
@@ -1036,7 +1032,11 @@ const make = Effect.gen(function* () {
     const sentProjection = yield* getProjectThreadRecords(
       input,
       ["runs", "messages", "turnItems"],
-      { messageIds: [input.messageId], turnItemTypes: ["user_message"] },
+      {
+        messageIds: [input.messageId],
+        runForMessageId: input.messageId,
+        firstUserMessageItemForMessageId: input.messageId,
+      },
     );
     const sent = sentProjection.messages.find((candidate) => candidate.id === input.messageId);
     // A question that joined a queued question turn has no message of its own. The join is read
@@ -1057,7 +1057,8 @@ const make = Effect.gen(function* () {
         ? sentProjection
         : yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
             messageIds: [joinedMessageId],
-            turnItemTypes: ["user_message"],
+            runForMessageId: joinedMessageId,
+            firstUserMessageItemForMessageId: joinedMessageId,
           });
     const message = projection.messages.find((candidate) => candidate.id === messageId);
     const run =
