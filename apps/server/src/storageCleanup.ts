@@ -116,6 +116,7 @@ const DAY_MS = 86_400_000;
 const REQUESTED_REMOVAL_RETRIES = 5;
 // As long as macOS keeps an untouched file in its own temp folder.
 const THREAD_TEMP_IDLE_MS = 3 * DAY_MS;
+const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
@@ -1837,7 +1838,11 @@ const make = Effect.gen(function* () {
     };
     for (const thread of candidates) {
       const settings = rulesFor(serverSettings, thread.projectId);
-      if (requested === undefined && !worktreeCleanupEnabled(settings)) continue;
+      if (
+        requested === undefined &&
+        (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!))
+      )
+        continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
       const worktreePaths = [worktreePath, worktreeKey];
@@ -1905,8 +1910,9 @@ const make = Effect.gen(function* () {
               ).pipe(Effect.map((nested) => nested.length));
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
-        if (members.length > 1 && worktreeOwner(members) === undefined)
-          return keep(`shared by ${members.length} threads`);
+        const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
+        if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
+          return keep(`shared by ${members.length + elsewhere} threads`);
         if (requested !== undefined && worktreeOwner(members)?.id !== thread.id)
           return keep("another thread owns this worktree");
         if (project === undefined) return keep("project is unavailable");
@@ -1991,8 +1997,8 @@ const make = Effect.gen(function* () {
             : deleted
               ? "thread was deleted"
               : old
-                ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
-                : `settled for ${settledDays} days`;
+                ? `inactive for ${formatDays(Math.floor((now - activityAt) / DAY_MS))}`
+                : `settled for ${formatDays(settledDays)}`;
         const notDueReason =
           !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${formatDays(settings.worktreeAfterDays)}`
@@ -2197,7 +2203,7 @@ const make = Effect.gen(function* () {
                   ask === undefined
                     ? TaskFolders.projectCommandsForLink(thread.linkOrigin)
                     : requestedProjectCommands(thread.linkOrigin, ask.leadId),
-                inspect: (checkout) =>
+                inspect: (checkout, phase) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
                     Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
                     Effect.ignore,

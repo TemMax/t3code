@@ -247,15 +247,10 @@ const scenarioWaitDeadline = () => performance.now() + SCENARIO_WAIT_DEADLINE_MS
 const scenarioWaitExhausted = (attemptsRemaining: number, deadlineAt: number) =>
   attemptsRemaining <= 0 && performance.now() >= deadlineAt;
 
-const yieldToRuntime = Effect.yieldNow.pipe(
-  Effect.andThen(
-    Effect.promise(
-      () =>
-        new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        }),
-    ),
-  ),
+// A real-clock timer, not a poll on every loop turn: each poll decodes the whole projection, so
+// back-to-back polls starve the orchestrator and a long replay runs out of heap before it settles.
+const yieldToRuntime = Effect.sleep("1 millis").pipe(
+  Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
 );
 
 function collectProjectionThreadIds(scenario: OrchestratorV2Scenario): ReadonlyArray<ThreadId> {

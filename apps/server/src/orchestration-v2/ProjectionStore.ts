@@ -101,7 +101,7 @@ import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchest
 import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
-  runningSubagentCount,
+  deriveRunningSubagentCount,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -2344,7 +2344,6 @@ export function threadShellFromProjection(
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
-    runningSubagentCount: runningSubagentCount(projection.turnItems, activeRun?.id ?? null),
     activityRunStatus: activityRun?.status ?? null,
     activityRunStartedAt:
       activityRun === null ? null : orchestrationV2RunWorkStartedAt(activityRun),
@@ -2505,7 +2504,6 @@ type ShellThreadState = {
   readonly latestRunBackgroundWake: boolean;
   readonly activeRunId: RunId | null;
   readonly blockedOnThreadWait: boolean;
-  readonly runningSubagentCount: number;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
   readonly lastError: string | null;
@@ -2690,7 +2688,6 @@ function shellFromState(input: {
     latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     activeRunId: input.state.activeRunId,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
-    runningSubagentCount: input.state.runningSubagentCount,
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
@@ -2964,6 +2961,74 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )
       WHERE thread_id = ${leadThreadId}
     `;
+
+    // Shared SQL predicates for turn-fold metadata so bounded snapshots and paged history agree.
+    const assistantHasAttachmentsSql = (itemAlias: Statement.Fragment) => sql`
+      CASE WHEN ${itemAlias}.type = 'assistant_message' AND (
+        (json_type(${itemAlias}.payload_json, '$.attachments') = 'array'
+          AND json_array_length(${itemAlias}.payload_json, '$.attachments') > 0)
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages AS msg
+          WHERE msg.message_id = json_extract(${itemAlias}.payload_json, '$.messageId')
+            AND msg.thread_id = ${itemAlias}.thread_id
+            AND json_type(msg.payload_json, '$.attachments') = 'array'
+            AND json_array_length(msg.payload_json, '$.attachments') > 0
+        )
+      ) THEN 1 ELSE 0 END
+    `;
+
+    const isWorkflowSubagentSql = (itemAlias: Statement.Fragment) => sql`
+      CASE WHEN ${itemAlias}.type = 'subagent' AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_subagents AS sub
+        WHERE sub.subagent_id = json_extract(${itemAlias}.payload_json, '$.subagentId')
+          AND sub.thread_id = ${itemAlias}.thread_id
+          AND json_extract(sub.payload_json, '$.workflow') IS NOT NULL
+      ) THEN 1 ELSE 0 END
+    `;
+
+    const readLatestStartedRunId = (threadId: ThreadId) =>
+      sql<{ readonly run_id: string }>`
+        SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId}
+          AND status <> 'rolled_back'
+          AND json_extract(payload_json, '$.startedAt') IS NOT NULL
+        ORDER BY ordinal DESC LIMIT 1
+      `.pipe(Effect.map((rows) => rows[0]?.run_id ?? null));
+
+    const TURN_FOLD_LONG_TEXT_SENTINEL = "x".repeat(TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS);
+    const boundAssistantFoldTextSql = (rawExpr: Statement.Fragment) => sql`
+      CASE
+        WHEN ${rawExpr} IS NULL THEN NULL
+        WHEN ${rawExpr} = '' THEN ''
+        WHEN length(${rawExpr}) <= ${TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS} THEN ${rawExpr}
+        WHEN trim(${rawExpr}, ${JAVASCRIPT_TRIM_WHITESPACE}) = '' THEN ' '
+        WHEN length(trim(${rawExpr}, ${JAVASCRIPT_TRIM_WHITESPACE})) <= ${TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS}
+          THEN trim(${rawExpr}, ${JAVASCRIPT_TRIM_WHITESPACE})
+        ELSE ${TURN_FOLD_LONG_TEXT_SENTINEL}
+      END
+    `;
+
+    type AssistantMessagePhase = Extract<
+      OrchestrationV2TurnItem,
+      { readonly type: "assistant_message" }
+    >["phase"];
+
+    const assistantPhase = (value: string | null): AssistantMessagePhase | undefined =>
+      value === "commentary" || value === "partial_answer" || value === "final_answer"
+        ? value
+        : undefined;
+
+    type TurnFoldItemMeta = {
+      readonly text?: string;
+      readonly phase?: AssistantMessagePhase;
+      readonly delivery?: "async";
+      readonly streaming?: boolean;
+      readonly hasAttachments?: boolean;
+      readonly toolName?: string | null;
+      readonly hasQuestionAnswer?: boolean;
+      readonly isWorkspacePreparation?: boolean;
+      readonly isWorkflowSubagent?: boolean;
+    };
 
     type TimelineIndexItem = Pick<
       OrchestrationV2TurnItem,
@@ -11828,10 +11893,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : { id: RunId.make(row.active_run_id), status: "running" },
             turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
           }),
-          runningSubagentCount: runningSubagentCount(
-            pendingTurnItemsByThreadId.get(thread.id) ?? [],
-            row.active_run_id,
-          ),
           activityRunStartedAt:
             row.activity_run_started_at === null
               ? null

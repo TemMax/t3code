@@ -167,14 +167,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       yield* fs.copyFile(tokenPath, usageTokenPath);
       yield* fs.chmod(usageTokenPath, 0o600);
     }
+    const env = antigravityUsageEnvironment(
+      input.environment,
+      hasTokenFile ? usageHome : undefined,
+      caBundlePath,
+    );
+    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
+      env,
+    });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
-        env: antigravityUsageEnvironment(
-          input.environment,
-          hasTokenFile ? usageHome : undefined,
-          caBundlePath,
-        ),
+        env,
         extendEnv: false,
         shell: resolved.shell,
         stdin: "ignore",

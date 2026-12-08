@@ -12671,7 +12671,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
-        status: "running",
+        status,
         result: null,
         startedAt: now,
         completedAt: null,
@@ -19483,7 +19483,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchLocked = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+  const dispatchLocked = Effect.fnUntraced(function* (command: DispatchCommand) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -19635,7 +19635,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         event.payload.status === "cancelled" &&
         event.payload.startedAt === null,
     );
-  const dispatchWithReceipt = (command: OrchestrationV2ServerCommand) =>
+  const dispatchWithReceipt = (command: DispatchCommand) =>
     dispatchLocked(command).pipe(
       Effect.tap((result) =>
         cancelledUnstarted(result)
