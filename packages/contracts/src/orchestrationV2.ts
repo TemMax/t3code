@@ -2816,8 +2816,6 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
-  /** Subagents working inside the live run. Absent from older servers. */
-  runningSubagentCount: Schema.optional(NonNegativeInt),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
@@ -2955,6 +2953,16 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
+  pinScope: OrchestrationV2ThreadShell.fields.pinScope,
+  groupParentThreadId: OrchestrationV2ThreadShell.fields.groupParentThreadId,
+  groupOrderKey: OrchestrationV2ThreadShell.fields.groupOrderKey,
+  groupLaunchedByThreadId: OrchestrationV2ThreadShell.fields.groupLaunchedByThreadId,
+  boardTopicCount: OrchestrationV2ThreadShell.fields.boardTopicCount,
+  pendingNoteCount: OrchestrationV2ThreadShell.fields.pendingNoteCount,
+  pendingNotesUpdatedAt: OrchestrationV2ThreadShell.fields.pendingNotesUpdatedAt,
+  leadQuestionOpen: OrchestrationV2ThreadShell.fields.leadQuestionOpen,
+  boardUpdatedAt: OrchestrationV2ThreadShell.fields.boardUpdatedAt,
+  boardViewedAt: OrchestrationV2ThreadShell.fields.boardViewedAt,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
@@ -2962,6 +2970,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
+  activity: OrchestrationV2ThreadShell.fields.activity,
   lastTitleRegeneration: OrchestrationV2ThreadShell.fields.lastTitleRegeneration,
   deletedAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.deletedAt),
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
@@ -4650,6 +4659,15 @@ const OrchestrationV2InternalCommand = Schema.Union([
     remoteChild: OrchestrationV2RemoteTaskChild,
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     wakeNow: Schema.optional(Schema.Literal(true)),
+    /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
+    queued: Schema.optional(Schema.Boolean),
+  }),
+  /** The queued run there of a pending remote task started: the task runs. */
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.start"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its

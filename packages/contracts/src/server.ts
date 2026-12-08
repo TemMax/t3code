@@ -28,10 +28,20 @@ import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } 
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
-import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
+import {
+  ServerProviderUsageLimits,
+  type UsageLimitSourceSnapshot,
+  UsageLimitSourceSnapshots,
+} from "./providerUsageLimits.ts";
+import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { ClientProfileEntries } from "./clientProfile.ts";
 import { PromptStashSummary } from "./promptStash.ts";
-import { ServerSettings } from "./settings.ts";
+import {
+  ServerSettings,
+  ServerSettingsWirePatch,
+  SparseServerSettings,
+  decodeSparseServerSettings,
+} from "./settings.ts";
 import { DesktopUpdateChannelSchema } from "./ipc.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
