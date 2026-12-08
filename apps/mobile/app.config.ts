@@ -12,15 +12,22 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
-// TemMax/t3code fork's TestFlight build (scripts/fork-ios-testflight.sh): own team and ids, no
-// push, Apple sign-in, Clerk links or T3 Connect.
+// TemMax/t3code fork builds (TestFlight, APK): own ids, no Clerk or T3 Connect. iOS also drops push
+// and Apple sign-in; Android drops app links and OTA updates.
 const isForkIosBuild = repoEnv.T3CODE_FORK_IOS === "1";
 const FORK_IOS = {
   appName: "T3 Code (Beta)",
   bundleIdentifier: "com.temmax.t3code.mobile",
   teamId: "93FFKDMA3D",
 } as const;
-const relayUrl = isForkIosBuild ? undefined : repoEnv.T3CODE_RELAY_URL?.trim();
+const isForkAndroidBuild = repoEnv.T3CODE_FORK_ANDROID === "1";
+const FORK_ANDROID = {
+  appName: "T3 Code (Beta)",
+  package: "com.temmax.t3code.mobile",
+  releasesUrl: "https://api.github.com/repos/TemMax/t3code/releases?per_page=30",
+} as const;
+const isForkBuild = isForkIosBuild || isForkAndroidBuild;
+const relayUrl = isForkBuild ? undefined : repoEnv.T3CODE_RELAY_URL?.trim();
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -120,7 +127,19 @@ function resolveAppVariant(value: string | undefined): AppVariant {
   }
 }
 
+function resolveAndroidVersionCode(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const versionCode = Number(value);
+  if (!/^\d+$/.test(value) || versionCode < 1 || versionCode > 2_100_000_000) {
+    throw new Error(
+      "T3CODE_ANDROID_VERSION_CODE must be a positive integer no greater than 2100000000.",
+    );
+  }
+  return versionCode;
+}
+
 const variant = VARIANT_CONFIG[APP_VARIANT];
+const androidVersionCode = resolveAndroidVersionCode(repoEnv.T3CODE_ANDROID_VERSION_CODE);
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isForkIosBuild
@@ -245,7 +264,7 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: isForkIosBuild ? FORK_IOS.appName : variant.appName,
+  name: isForkBuild ? FORK_IOS.appName : variant.appName,
   slug: "t3-code",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
@@ -258,7 +277,7 @@ const config: ExpoConfig = {
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+    enabled: !isForkAndroidBuild && repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
     url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
@@ -316,7 +335,9 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: variant.androidPackage,
+    package: isForkAndroidBuild ? FORK_ANDROID.package : variant.androidPackage,
+    ...(androidVersionCode === undefined ? {} : { versionCode: androidVersionCode }),
+    ...(isForkAndroidBuild ? { permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"] } : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
@@ -332,14 +353,16 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
-    intentFilters: [
-      {
-        action: "VIEW",
-        autoVerify: true,
-        data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
-        category: ["BROWSABLE", "DEFAULT"],
-      },
-    ],
+    intentFilters: isForkAndroidBuild
+      ? []
+      : [
+          {
+            action: "VIEW",
+            autoVerify: true,
+            data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
+            category: ["BROWSABLE", "DEFAULT"],
+          },
+        ],
   },
   web: {
     favicon: variant.assets.appIcon,
@@ -502,12 +525,15 @@ const config: ExpoConfig = {
     appVariant: APP_VARIANT,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
-      url: isForkIosBuild ? null : (repoEnv.T3CODE_RELAY_URL ?? null),
+      url: isForkBuild ? null : (repoEnv.T3CODE_RELAY_URL ?? null),
     },
     clerk: {
-      publishableKey: isForkIosBuild ? null : (repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null),
-      jwtTemplate: isForkIosBuild ? null : (repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null),
+      publishableKey: isForkBuild ? null : (repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null),
+      jwtTemplate: isForkBuild ? null : (repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null),
     },
+    forkAndroidUpdates: isForkAndroidBuild
+      ? { releasesUrl: repoEnv.T3CODE_FORK_ANDROID_RELEASES_URL ?? FORK_ANDROID.releasesUrl }
+      : null,
     // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
     EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
     EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
