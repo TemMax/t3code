@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import type { Queue as EffectQueue } from "effect/Queue";
 import { RpcClientError } from "effect/rpc";
+import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 

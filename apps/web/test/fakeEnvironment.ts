@@ -452,6 +452,16 @@ let pendingDispatches: Array<{
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
 let sequence = 1;
+const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
+  kind: "snapshot",
+  snapshot: {
+    schemaVersion: 1,
+    snapshotSequence: sequence,
+    projects,
+    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    archivedThreads: [],
+  },
+});
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -482,6 +492,13 @@ const subscribeServerConfig = () =>
   });
 const publishServerConfig = () => {
   for (const queue of serverConfigSubscribers) Queue.offerUnsafe(queue, serverConfigSnapshot());
+};
+const publishSnapshots = () => {
+  publishServerConfig();
+  if (shellSubscriber !== null) {
+    sequence += 1;
+    Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));
+  }
 };
 
 const handlers: Record<string, (input: never) => unknown> = {
@@ -662,9 +679,8 @@ export function installFakeEnvironment(
       workspaceRoot: `/workspace/${extra.title}`,
     })),
   ];
-  publishSnapshots();
   holdCommand = options?.holdCommand ?? (() => false);
-  publishServerConfig();
+  publishSnapshots();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);

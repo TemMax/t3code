@@ -1649,11 +1649,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   );
   const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
-  // Tasks delegated to other environments are not among the thread's own background tasks.
-  const runningSubagents = Math.max(
-    thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length,
-    workingSubagents,
-  );
+  // Tasks delegated to other environments are not among the thread's own subagents.
+  const runningSubagents = Math.max(thread.runningSubagentCount ?? 0, workingSubagents);
   const subagentsLabel = gt`${plural(
     { count: runningSubagents },
     {

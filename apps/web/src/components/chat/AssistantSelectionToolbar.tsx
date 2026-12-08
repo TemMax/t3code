@@ -5,16 +5,8 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { QuoteIcon } from "lucide-react";
-import {
-  use,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type Ref,
-} from "react";
+import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
+import { use, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
@@ -26,6 +18,7 @@ import {
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
+import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { BackgroundThreadContext } from "./backgroundThread";
 
@@ -58,6 +51,7 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
+  const gt = useGT();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and places it beside the selection before paint; its size follows the actions shown
   useLayoutEffect(() => {
@@ -226,47 +220,48 @@ export function AssistantSelectionToolbar({
   };
   if (!onCite && !onAskInSideChat && !readable) return null;
   return createPortal(
-    <CiteSelectionButton
-      ref={toolbarRef}
-      tooLong={tooLong}
-      className="fixed z-50 max-w-[calc(100vw-1rem)]"
-      style={{ left: selection.position.x, top: selection.position.y }}
-      onCite={cite}
-      onDismiss={dismiss}
-    />,
+    <SelectionToolbar ref={toolbarRef} className="fixed z-50" onDismiss={dismiss}>
+      {onCite ? <CiteSelectionAction tooLong={tooLong} onCite={cite} /> : null}
+      {onAskInSideChat ? (
+        <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
+          <MessagesSquareIcon aria-hidden="true" />
+          {gt`Ask in side chat`}
+        </Button>
+      ) : null}
+      {readable ? (
+        <Button type="button" size="sm" variant="ghost" onClick={read}>
+          <Volume2Icon aria-hidden="true" />
+          {gt`Read from here`}
+        </Button>
+      ) : null}
+    </SelectionToolbar>,
     document.body,
   );
 }
 
 /** Keeps the source selection on press; the caller positions it. */
-export function CiteSelectionButton({
+export function SelectionToolbar({
   ref,
-  tooLong,
   className,
-  style,
-  onCite,
   onDismiss,
+  children,
 }: {
-  ref?: Ref<HTMLButtonElement>;
-  tooLong: boolean;
+  ref?: Ref<HTMLDivElement>;
   className: string;
-  style: CSSProperties;
-  onCite: () => void;
   onDismiss: () => void;
+  children: ReactNode;
 }) {
   const gt = useGT();
   return (
-    <Button
+    <div
       ref={ref}
-      type="button"
-      size="xs"
-      variant="glass"
-      disabled={tooLong}
-      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
-      className={className}
-      style={style}
+      role="toolbar"
+      aria-label={gt`Selection actions`}
+      className={cn(
+        "flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg",
+        className,
+      )}
       onPointerDown={(event) => event.preventDefault()}
-      onClick={onCite}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -275,7 +270,23 @@ export function CiteSelectionButton({
         }
       }}
     >
-      <QuoteIcon aria-hidden="true" className="size-3.5" />
+      {children}
+    </div>
+  );
+}
+
+export function CiteSelectionAction({ tooLong, onCite }: { tooLong: boolean; onCite: () => void }) {
+  const gt = useGT();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={tooLong}
+      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+      onClick={onCite}
+    >
+      <QuoteIcon aria-hidden="true" />
       {tooLong
         ? gt`Shorten selection`
         : gt({ context: "verb, button that quotes the selected text" })`Cite`}

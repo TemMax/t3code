@@ -55,13 +55,10 @@ type ConnectionLayerSource =
 const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   Layer.provideMerge(
     Connection.layerWithOptions({
-      environmentThemes: true,
+      ...WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
       clientProfile: true,
       promptStash: true,
-      usageLimitSources: true,
-      hostPressure: true,
-      usageLimitsCommand: true,
-      modelCapabilityProfiles: true,
+      pingInterval: "10 seconds",
     }),
   ),
   Layer.provideMerge(

@@ -917,7 +917,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       };
     },
   });
-  const { draggableThreadKeys, activeReorderableThreadKeys } = resolveSidebarReorderableThreadKeys({
+  const draggableThreadKeys = resolveSidebarReorderableThreadKeys({
     threads: visible,
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
@@ -1994,6 +1994,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     coParkingKeys?: ReadonlySet<string>,
     // A group's open member counts as the parked thread.
     groupKeys?: readonly string[],
+    wrap = true,
   ): (() => void) | null => {
     const routeKey = readRouteThreadKey(router);
     const openKey = routeKey !== null && groupKeys?.includes(routeKey) ? routeKey : threadKey;
@@ -2156,7 +2157,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Send-and-next stops at the end of the list (new thread) instead of wrapping to the top.
   const planNextThreadStable = useStableCallback(
     (threadRef: ScopedThreadRef) =>
-      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ?? (() => {}),
+      planForwardNavigation(scopedThreadKey(threadRef), undefined, undefined, false) ?? (() => {}),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);

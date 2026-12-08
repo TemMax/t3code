@@ -23,15 +23,14 @@ import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { CiteSelectionButton } from "./AssistantSelectionToolbar";
+import { CiteSelectionAction, SelectionToolbar } from "./AssistantSelectionToolbar";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 import { observeResize } from "~/lib/observeResize";
+import { resolveSelectionToolbarPosition } from "~/lib/selectionActions";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
 const MAX_MEASURED_CONTENT_HEIGHTS = 200;
-
-const CITE_GAP = 4;
 
 // One page offers Cite at a time; a selection in another page takes it over.
 let dismissPageCite: (() => void) | null = null;
@@ -92,7 +91,7 @@ export function HtmlRenderFrame(props: {
     readonly value: HtmlRenderSelection;
     readonly frame: HTMLIFrameElement;
   } | null>(null);
-  const citeRef = useRef<HTMLButtonElement>(null);
+  const citeRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses Cite on a press elsewhere in the app, and hands the one Cite slot over from another page
   useEffect(() => {
     if (selection === null) return;
@@ -108,16 +107,20 @@ export function HtmlRenderFrame(props: {
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [selection]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the Cite button and keeps it inside the frame, below the selection or above it, before paint
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the Cite toolbar and places it like the chat's selection toolbar, inside the frame, before paint
   useLayoutEffect(() => {
-    const button = citeRef.current;
-    if (!button || !selection) return;
-    const { rect } = selection.value;
-    const size = button.getBoundingClientRect();
-    const below = rect.bottom + CITE_GAP;
-    const top = below + size.height <= height ? below : rect.top - CITE_GAP - size.height;
-    button.style.left = `${Math.max(0, Math.min(rect.right, width - size.width))}px`;
-    button.style.top = `${Math.max(0, top)}px`;
+    const toolbar = citeRef.current;
+    if (!toolbar || !selection) return;
+    const position = resolveSelectionToolbarPosition({
+      bounds: { left: 0, top: 0, right: width, bottom: height },
+      viewport: { width, height },
+      selection: selection.value.rect,
+      // The page's own edge, as the chat anchors at the message's edge.
+      anchorLeft: 0,
+      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
+    });
+    toolbar.style.left = `${position.x}px`;
+    toolbar.style.top = `${position.y}px`;
   }, [height, selection, width]);
   const cite = () => {
     if (!selection || !props.onCite?.(selection.value.selector)) return;
@@ -155,14 +158,16 @@ export function HtmlRenderFrame(props: {
             }
           />
           {selection !== null ? (
-            <CiteSelectionButton
+            <SelectionToolbar
               ref={citeRef}
-              tooLong={selection.value.selector.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH}
               className="absolute z-10"
-              style={{ left: selection.value.rect.right, top: selection.value.rect.bottom }}
-              onCite={cite}
               onDismiss={() => setSelection(null)}
-            />
+            >
+              <CiteSelectionAction
+                tooLong={selection.value.selector.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH}
+                onCite={cite}
+              />
+            </SelectionToolbar>
           ) : null}
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
             <SharedTooltipTrigger

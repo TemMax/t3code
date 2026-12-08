@@ -462,7 +462,7 @@ export function useComposerStash(input: {
     }
     // A summary carries no records; the taken entry is checked again below.
     if (refuseRestoreDuringQuestion({})) return;
-    setIsStashMenuOpen(false);
+    closeStashMenu();
     const cannotReach = () =>
       toastManager.add({
         type: "error",
@@ -978,7 +978,7 @@ export function useComposerStash(input: {
   const deleteStashEntry = (item: StashMenuItem) => {
     const itemId = stashMenuItemId(item);
     if (!stashItems.some((candidate) => stashMenuItemId(candidate) !== itemId)) {
-      setIsStashMenuOpen(false);
+      closeStashMenu();
     }
     if (item.kind === "server") {
       void deleteServerStashEntry(item.environmentId, item.summary.id);
@@ -1456,8 +1456,8 @@ export function useComposerStash(input: {
 
   return {
     stashItems,
-    isStashMenuOpen,
-    setIsStashMenuOpen,
+    isStashMenuOpen: openMenuAnchor !== null,
+    closeStashMenu,
     stashPulseKey,
     restoreStashEntryStable,
     deleteStashEntryStable,
