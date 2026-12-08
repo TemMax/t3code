@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <receiver android:name="expo.modules.t3apkupdater.InstallResultReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="expo.modules.t3apkupdater.INSTALL_RESULT" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>
