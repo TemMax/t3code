@@ -337,7 +337,15 @@ const config: ExpoConfig = {
     icon: variant.assets.appIcon,
     package: isForkAndroidBuild ? FORK_ANDROID.package : variant.androidPackage,
     ...(androidVersionCode === undefined ? {} : { versionCode: androidVersionCode }),
-    ...(isForkAndroidBuild ? { permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"] } : {}),
+    // Android 12+ installs a self-update without a dialog only with both permissions.
+    ...(isForkAndroidBuild
+      ? {
+          permissions: [
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+          ],
+        }
+      : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),

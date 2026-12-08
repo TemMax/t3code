@@ -61,7 +61,10 @@ it("builds the fork Android app with its own package and update source", async (
   expect(config.android?.package).toBe("com.temmax.t3code.mobile");
   expect(config.name).toBe("T3 Code (Beta)");
   expect(config.android?.versionCode).toBe(29950000);
-  expect(config.android?.permissions).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+  expect(config.android?.permissions).toEqual([
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+  ]);
   expect(config.android?.intentFilters).toEqual([]);
   expect(config.updates?.enabled).toBe(false);
   expect(config.extra?.forkAndroidUpdates).toEqual({
