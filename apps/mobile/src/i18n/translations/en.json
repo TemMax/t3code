@@ -13470,6 +13470,8 @@
   "96e3b0357ff09b65": ["Type ", ["command"], " instead."],
   "bd3eb121e41826a9": "Drafts could not be loaded.",
   "2fb50136186574af": "Triage",
+  "763cceea74587643": "Allow app updates",
+  "26a4b3b22fdb1cd3": "To install updates, T3 Code needs permission to install apps. Android opens the setting next: turn on “Allow from this source”, then come back to T3 Code.",
   "ca910cc23088a216": "Could not download the update.",
   "2c04f3c4fc32a199": "Could not save pending state.",
   "e73066565ec617af": "Downloaded, but could not restart the app.",

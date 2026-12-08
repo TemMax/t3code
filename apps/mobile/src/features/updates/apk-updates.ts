@@ -3,7 +3,7 @@ import { requireOptionalNativeModule } from "expo";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { msg } from "gt-react-native";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { m } from "../../i18n/messages";
 import type { AppUpdateClient } from "./app-updates";
@@ -18,6 +18,8 @@ export interface ApkRelease {
 export interface ApkUpdaterNative {
   download(url: string, fileName: string): Promise<string>;
   install(path: string): Promise<void>;
+  canRequestPackageInstalls(): boolean;
+  openInstallPermissionSettings(): boolean;
   addListener(
     eventName: "onInstallResult",
     listener: (event: { status: "failed" | "aborted"; message: string }) => void,
@@ -60,6 +62,8 @@ export function createApkUpdateClient(deps: {
   readonly installedVersionCode: number;
   readonly fetchReleases: (url: string) => Promise<unknown>;
   readonly native: ApkUpdaterNative;
+  /** Explains the "install unknown apps" permission and resolves once the user is back from it. */
+  readonly requestInstallPermission: () => Promise<boolean>;
 }): AppUpdateClient {
   let candidate: ApkRelease | null = null;
   let downloadedPath: string | null = null;
@@ -79,6 +83,14 @@ export function createApkUpdateClient(deps: {
     },
     reloadAsync: async () => {
       if (downloadedPath === null) throw new Error("No downloaded APK to install.");
+      if (!deps.native.canRequestPackageInstalls()) {
+        const asked = await deps.requestInstallPermission();
+        if (!asked || !deps.native.canRequestPackageInstalls()) {
+          throw Object.assign(new Error("APK install permission not granted."), {
+            code: "ERR_APK_INSTALL_ABORTED",
+          });
+        }
+      }
       let subscription: { remove(): void } | undefined;
       // Never resolves: a successful install replaces the running app.
       const failure = new Promise<never>((_resolve, reject) => {
@@ -113,6 +125,59 @@ async function fetchGitHubReleases(url: string): Promise<unknown> {
   return response.json();
 }
 
+function whenAppActive(): Promise<void> {
+  if (AppState.currentState === "active") return Promise.resolve();
+  return new Promise((resolve) => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      subscription.remove();
+      resolve();
+    });
+  });
+}
+
+function whenAppReturns(): Promise<void> {
+  return new Promise((resolve) => {
+    let left = false;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") {
+        left = true;
+        return;
+      }
+      if (!left) return;
+      subscription.remove();
+      resolve();
+    });
+  });
+}
+
+// Android's own permission prompt returns to the app instead of the install, so the app asks first
+// and continues the install itself once the user is back from the setting.
+async function requestInstallPermission(native: ApkUpdaterNative): Promise<boolean> {
+  await whenAppActive();
+  const Dialog = await import("../../components/ui/Dialog");
+  const open = await new Promise<boolean>((resolve) => {
+    Dialog.alert(
+      m(msg("Allow app updates")),
+      m(
+        msg(
+          "To install updates, T3 Code needs permission to install apps. Android opens the setting next: turn on “Allow from this source”, then come back to T3 Code.",
+        ),
+      ),
+      [
+        { onPress: () => resolve(false), style: "cancel", text: m(msg("Not now")) },
+        { onPress: () => resolve(true), text: m(msg("Open Settings")) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    );
+  });
+  if (!open) return false;
+  const returned = whenAppReturns();
+  if (!native.openInstallPermissionSettings()) return false;
+  await returned;
+  return true;
+}
+
 let apkUpdateClient: AppUpdateClient | null | undefined;
 
 /** The fork's sideloaded Android builds update from GitHub releases; everything else gets null. */
@@ -133,5 +198,6 @@ function loadApkUpdateClient(): AppUpdateClient | null {
     installedVersionCode,
     fetchReleases: fetchGitHubReleases,
     native,
+    requestInstallPermission: () => requestInstallPermission(native),
   });
 }

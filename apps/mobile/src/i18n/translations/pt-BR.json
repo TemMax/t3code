@@ -13665,6 +13665,8 @@
   "96e3b0357ff09b65": ["Digite ", ["command"], "."],
   "bd3eb121e41826a9": "Não foi possível carregar os rascunhos.",
   "2fb50136186574af": "Triagem",
+  "763cceea74587643": "Permitir atualizações",
+  "26a4b3b22fdb1cd3": "Para instalar atualizações, o T3 Code precisa de permissão para instalar apps. Em seguida, o Android abre a configuração: ative “Permitir desta fonte” e volte ao T3 Code.",
   "ca910cc23088a216": "Não foi possível baixar a atualização.",
   "2c04f3c4fc32a199": "Não foi possível salvar o estado pendente.",
   "e73066565ec617af": "Baixado, mas não foi possível reiniciar o app.",

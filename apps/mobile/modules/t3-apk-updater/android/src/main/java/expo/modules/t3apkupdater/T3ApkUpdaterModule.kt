@@ -3,6 +3,9 @@ package expo.modules.t3apkupdater
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -34,6 +37,21 @@ class T3ApkUpdaterModule : Module() {
     }
     AsyncFunction("install") Coroutine { path: String ->
       withContext(Dispatchers.IO) { ApkInstaller.install(context, path) }
+    }
+    // Before API 26 the "unknown sources" switch is global and the install dialog handles it.
+    Function("canRequestPackageInstalls") {
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+    }
+    Function("openInstallPermissionSettings") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@Function false
+      val activity = appContext.currentActivity ?: return@Function false
+      val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+      try {
+        activity.startActivity(intent)
+        true
+      } catch (e: ActivityNotFoundException) {
+        false
+      }
     }
   }
 

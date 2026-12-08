@@ -49,6 +49,8 @@ function makeNative() {
   const native: ApkUpdaterNative = {
     download: vi.fn(async (_url: string, fileName: string) => `/cache/${fileName}`),
     install: vi.fn(async () => {}),
+    canRequestPackageInstalls: vi.fn(() => true),
+    openInstallPermissionSettings: vi.fn(() => true),
     addListener: (_eventName, listener) => {
       listeners.add(listener);
       return { remove: () => void listeners.delete(listener) };
@@ -57,12 +59,17 @@ function makeNative() {
   return { listeners, native };
 }
 
-function makeClient(native: ApkUpdaterNative, fetchReleases: () => Promise<unknown>) {
+function makeClient(
+  native: ApkUpdaterNative,
+  fetchReleases: () => Promise<unknown>,
+  requestInstallPermission: () => Promise<boolean> = async () => true,
+) {
   return createApkUpdateClient({
     releasesUrl: RELEASES_URL,
     installedVersionCode: 100,
     fetchReleases,
     native,
+    requestInstallPermission,
   });
 }
 
@@ -130,6 +137,49 @@ describe("createApkUpdateClient", () => {
 
     await expect(client.reloadAsync()).rejects.toMatchObject({ code: "ERR_APK_INSTALL_ABORTED" });
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe("install permission", () => {
+  async function downloadedClient(
+    native: ApkUpdaterNative,
+    requestInstallPermission: () => Promise<boolean>,
+  ) {
+    const client = makeClient(native, async () => [release(120)], requestInstallPermission);
+    await client.checkForUpdateAsync();
+    await client.fetchUpdateAsync();
+    return client;
+  }
+
+  it("reloadAsync asks for the install permission first and installs once it is granted", async () => {
+    const { listeners, native } = makeNative();
+    let granted = false;
+    native.canRequestPackageInstalls = vi.fn(() => granted);
+    native.install = vi.fn(async () => {
+      queueMicrotask(() => {
+        for (const listener of listeners) listener({ status: "failed", message: "stop" });
+      });
+    });
+    const requestInstallPermission = vi.fn(async () => {
+      granted = true;
+      return true;
+    });
+    const client = await downloadedClient(native, requestInstallPermission);
+
+    await expect(client.reloadAsync()).rejects.toThrow("stop");
+    expect(requestInstallPermission).toHaveBeenCalledOnce();
+    expect(native.install).toHaveBeenCalledWith("/cache/t3code-android-120.apk");
+  });
+
+  it("reloadAsync aborts quietly when the user declines or leaves the permission off", async () => {
+    const { native } = makeNative();
+    native.canRequestPackageInstalls = vi.fn(() => false);
+    const declined = await downloadedClient(native, async () => false);
+    const leftOff = await downloadedClient(native, async () => true);
+
+    await expect(declined.reloadAsync()).rejects.toMatchObject({ code: "ERR_APK_INSTALL_ABORTED" });
+    await expect(leftOff.reloadAsync()).rejects.toMatchObject({ code: "ERR_APK_INSTALL_ABORTED" });
+    expect(native.install).not.toHaveBeenCalled();
   });
 });
 

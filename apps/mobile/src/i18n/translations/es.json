@@ -13676,6 +13676,8 @@
   "96e3b0357ff09b65": ["Escribe ", ["command"], " en su lugar."],
   "bd3eb121e41826a9": "No se pudieron cargar los borradores.",
   "2fb50136186574af": "Triaje",
+  "763cceea74587643": "Permitir actualizaciones",
+  "26a4b3b22fdb1cd3": "Para instalar actualizaciones, T3 Code necesita permiso para instalar apps. A continuación, Android abrirá el ajuste: activa «Permitir de esta fuente» y vuelve a T3 Code.",
   "ca910cc23088a216": "No se pudo descargar la actualización.",
   "2c04f3c4fc32a199": "No se pudo guardar el estado pendiente.",
   "e73066565ec617af": "Descargada, pero no se pudo reiniciar la app.",
