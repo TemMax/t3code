@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import type { ThreadSelectionState } from "@t3tools/client-runtime/state/thread-selection";
 import {
   type EnvironmentId,
   type SidebarProjectGroupingMode,
@@ -83,9 +84,10 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout } from "../threads/thread-row-layout";
 import {
+  renderThreadListV2ProjectFolderRow,
   ThreadListV2GroupOverflowRow,
   ThreadListV2PendingRow,
-  ThreadListV2ProjectFolderHeader,
+  ThreadListV2SyncedFolderHeader,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
@@ -457,6 +459,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleDetachThread = props.onDetachThread;
   const handleSettleGroup = props.onSettleGroup;
   const handleAttachThread = props.onAttachThread;
+  const [noticeClearance, setNoticeClearance] = useState(0);
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
@@ -513,6 +516,22 @@ export function HomeScreen(props: HomeScreenProps) {
       })),
     [projectScopes],
   );
+  // The synced project folders win when both are on.
+  const boringFoldersEnabled = boringSidebarEnabled && !projectFoldersEnabled;
+  const {
+    projectFolders,
+    scopeByKey: folderScopeByKey,
+    preferredProjectKey: preferredFolderProjectKey,
+    toggleShowAll: toggleProjectFolderShowAll,
+    resolveNewThreadProject,
+  } = useThreadListProjectFolders({
+    enabled: boringFoldersEnabled,
+    projectScopes,
+    threads: props.threads,
+    filterScope: v2ScopedProjectGroup,
+    collapsedKeys: collapsedProjectFolderKeys,
+    selectedThreadKey,
+  });
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -537,13 +556,14 @@ export function HomeScreen(props: HomeScreenProps) {
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
-    activeRowsReorderable,
   } = useThreadListV2({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
-    projectFolders: projectFoldersEnabled ? { groups: projectFolderGroups, collapsedKeys } : null,
+    syncedProjectFolders: projectFoldersEnabled
+      ? { groups: projectFolderGroups, collapsedKeys }
+      : null,
     threadGroups: threadGroupCollapseLoaded
       ? { collapsedKeys: collapsedGroupKeys, openOverflowKeys }
       : null,
@@ -618,7 +638,7 @@ export function HomeScreen(props: HomeScreenProps) {
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListV2Layout.settledCount > 0 ||
-    (boringSidebarEnabled &&
+    (boringFoldersEnabled &&
       (props.projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
         v2ScopedProjectGroup !== null ||
         (threadListV2Layout.projectFolders?.length ?? 0) > 0));
@@ -670,9 +690,9 @@ export function HomeScreen(props: HomeScreenProps) {
     if (item.type === "v2-shelf-spacer") {
       return <ThreadListV2ShelfSpacer store={shelfAnchor.store} />;
     }
-    if (item.type === "v2-project-folder") {
+    if (item.type === "v2-synced-folder") {
       return (
-        <ThreadListV2ProjectFolderHeader
+        <ThreadListV2SyncedFolderHeader
           folderKey={item.folderKey}
           title={item.title}
           project={
@@ -799,7 +819,6 @@ export function HomeScreen(props: HomeScreenProps) {
         thread={thread}
         variant={item.item.variant}
         hasQueuedMessages={item.hasQueuedMessages}
-        workingSubagents={item.workingSubagents}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
         wokeAt={item.item.wokeAt}
@@ -853,11 +872,7 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
-        reorderSupported={
-          item.item.pinned
-            ? pinReorderEnvironmentIds.has(thread.environmentId)
-            : activeRowsReorderable && activeReorderEnvironmentIds.has(thread.environmentId)
-        }
+        reorderSupported={item.reorderSupported}
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
         onSnoozeThread={handleSnoozeThread}
@@ -906,7 +921,6 @@ export function HomeScreen(props: HomeScreenProps) {
     preferredFolderProjectKey,
     folderScopeByKey,
     threadSearchMatchByKey,
-    activeRowsReorderable,
     rowLayout,
   };
 
@@ -1160,6 +1174,7 @@ export function HomeScreen(props: HomeScreenProps) {
         }}
         onClose={() => setAttachThread(null)}
       />
+      {bottomNotice}
     </View>
   );
 }

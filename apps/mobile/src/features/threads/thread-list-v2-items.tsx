@@ -68,6 +68,13 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon, useProjectTitleColorClassName } from "../../components/ProjectFavicon";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+import type {
+  ThreadListV2ProjectFolderListItem,
+  ThreadListV2ProjectFolderMoreListItem,
+  ThreadListV2Variant,
+} from "@t3tools/client-runtime/state/thread-list";
+import type { HomeProjectScope } from "../home/homeThreadList";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -592,90 +599,88 @@ const FOLDER_DOT = {
   },
 } as const;
 
-export const ThreadListV2ProjectFolderHeader = memo(
-  function ThreadListV2ProjectFolderHeader(props: {
-    readonly folderKey: string;
-    readonly title: string;
-    readonly project: EnvironmentProject | null;
-    readonly count: number;
-    readonly collapsed: boolean;
-    readonly dot: ProjectFolderDot | null;
-    readonly onToggle: (folderKey: string) => void;
-    readonly pane?: "screen" | "sidebar";
-    readonly moveUpKey?: string | null;
-    readonly moveDownKey?: string | null;
-    /** Absent when no server takes the shared project order. */
-    readonly onMove?: ((folderKey: string, targetKey: string) => void) | null;
-  }) {
-    const gt = useGT();
-    const m = useMessages();
-    const dot = props.collapsed && props.dot ? FOLDER_DOT[props.dot] : null;
-    const { folderKey, moveUpKey, moveDownKey, onMove } = props;
-    const labelClassName = useProjectTitleColorClassName(props.project);
-    const iconSize = useFolderHeaderIconSize();
-    const header = (
-      <ThreadListV2Section
-        label={
-          props.collapsed ? gt`${{ label: props.title }} (${{ count: props.count }})` : props.title
-        }
-        labelClassName={labelClassName}
-        icon={
-          props.project ? (
-            <ProjectFavicon
-              environmentId={props.project.environmentId}
-              faviconPath={props.project.faviconPath}
-              projectIcon={props.project.projectIcon}
-              size={iconSize}
-              projectTitle={props.project.title}
-              workspaceRoot={props.project.workspaceRoot}
-            />
-          ) : undefined
-        }
-        pane={props.pane}
-        accessory={
-          dot ? (
-            <View
-              accessibilityLabel={m(dot.label)}
-              className={cn("size-2 rounded-full", dot.className)}
-            />
-          ) : undefined
-        }
-        disclosure={{
-          expanded: !props.collapsed,
-          onToggle: () => props.onToggle(props.folderKey),
-          accessibilityLabel: gt`${plural({ count: props.count }, { one: part`${{ count: props.count }} thread in ${{ title: props.title }}`, other: part`${{ count: props.count }} threads in ${{ title: props.title }}` })}`,
-          accessibilityHint: props.collapsed ? gt`Expands the folder.` : gt`Collapses the folder.`,
-        }}
-      />
-    );
-    if (!onMove) return header;
-    return (
-      <Menu
-        actions={[
-          {
-            id: "move-up",
-            title: gt`Move up`,
-            image: "arrow.up",
-            attributes: { disabled: moveUpKey == null },
-          },
-          {
-            id: "move-down",
-            title: gt`Move down`,
-            image: "arrow.down",
-            attributes: { disabled: moveDownKey == null },
-          },
-        ]}
-        onPressAction={({ nativeEvent }) => {
-          const target = nativeEvent.event === "move-up" ? moveUpKey : moveDownKey;
-          if (target != null) onMove(folderKey, target);
-        }}
-        shouldOpenOnLongPress
-      >
-        {header}
-      </Menu>
-    );
-  },
-);
+export const ThreadListV2SyncedFolderHeader = memo(function ThreadListV2SyncedFolderHeader(props: {
+  readonly folderKey: string;
+  readonly title: string;
+  readonly project: EnvironmentProject | null;
+  readonly count: number;
+  readonly collapsed: boolean;
+  readonly dot: ProjectFolderDot | null;
+  readonly onToggle: (folderKey: string) => void;
+  readonly pane?: "screen" | "sidebar";
+  readonly moveUpKey?: string | null;
+  readonly moveDownKey?: string | null;
+  /** Absent when no server takes the shared project order. */
+  readonly onMove?: ((folderKey: string, targetKey: string) => void) | null;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const dot = props.collapsed && props.dot ? FOLDER_DOT[props.dot] : null;
+  const { folderKey, moveUpKey, moveDownKey, onMove } = props;
+  const labelClassName = useProjectTitleColorClassName(props.project);
+  const iconSize = useFolderHeaderIconSize();
+  const header = (
+    <ThreadListV2Section
+      label={
+        props.collapsed ? gt`${{ label: props.title }} (${{ count: props.count }})` : props.title
+      }
+      labelClassName={labelClassName}
+      icon={
+        props.project ? (
+          <ProjectFavicon
+            environmentId={props.project.environmentId}
+            faviconPath={props.project.faviconPath}
+            projectIcon={props.project.projectIcon}
+            size={iconSize}
+            projectTitle={props.project.title}
+            workspaceRoot={props.project.workspaceRoot}
+          />
+        ) : undefined
+      }
+      pane={props.pane}
+      accessory={
+        dot ? (
+          <View
+            accessibilityLabel={m(dot.label)}
+            className={cn("size-2 rounded-full", dot.className)}
+          />
+        ) : undefined
+      }
+      disclosure={{
+        expanded: !props.collapsed,
+        onToggle: () => props.onToggle(props.folderKey),
+        accessibilityLabel: gt`${plural({ count: props.count }, { one: part`${{ count: props.count }} thread in ${{ title: props.title }}`, other: part`${{ count: props.count }} threads in ${{ title: props.title }}` })}`,
+        accessibilityHint: props.collapsed ? gt`Expands the folder.` : gt`Collapses the folder.`,
+      }}
+    />
+  );
+  if (!onMove) return header;
+  return (
+    <Menu
+      actions={[
+        {
+          id: "move-up",
+          title: gt`Move up`,
+          image: "arrow.up",
+          attributes: { disabled: moveUpKey == null },
+        },
+        {
+          id: "move-down",
+          title: gt`Move down`,
+          image: "arrow.down",
+          attributes: { disabled: moveDownKey == null },
+        },
+      ]}
+      onPressAction={({ nativeEvent }) => {
+        const target = nativeEvent.event === "move-up" ? moveUpKey : moveDownKey;
+        if (target != null) onMove(folderKey, target);
+      }}
+      shouldOpenOnLongPress
+    >
+      {header}
+    </Menu>
+  );
+});
 
 export const ThreadListV2WorkingShelfHeader = memo(function ThreadListV2WorkingShelfHeader(
   props: ThreadListV2ShelfHeaderProps,
@@ -1440,7 +1445,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
   readonly wokeAt: string | null;
-  readonly workingSubagents?: number;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
   readonly snoozePresetMinute: string | undefined;
@@ -1591,9 +1595,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selected = props.selected === true;
   const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, selected);
 
-  const workingSubagents = props.workingSubagents ?? 0;
+  const runningSubagents = thread.runningSubagentCount ?? 0;
   const rawStatus = resolveThreadListV2Status(thread);
-  const status = withWorkingSubagents(resolveThreadListV2RowStatus(thread), workingSubagents);
+  const status = withWorkingSubagents(resolveThreadListV2RowStatus(thread), runningSubagents);
   const activity = resolveThreadActivityForDisplay({ activity: thread.activity, status });
   const activityPresentation = activity ? THREAD_ACTIVITY_PRESENTATION[activity.phase] : null;
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
@@ -1683,7 +1687,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       environmentId: thread.environmentId,
       input: { threadId: thread.id, visitedAt: props.wokeAt },
     });
-  }, [props.preview, props.wokeAt, thread.environmentId, thread.id, visitThread]);
+  }, [onToggleMultiSelect, props.preview, props.wokeAt, selectionMode, thread, visitThread]);
   const handleToggleGroup = useCallback(
     () => onToggleGroup?.(`${thread.environmentId}:${thread.id}`),
     [onToggleGroup, thread.environmentId, thread.id],
@@ -2398,7 +2402,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const hasTrailingDivider =
     !sidebarPane && THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false;
   const groupLineColor = theme[sidebarPane ? "--color-drawer-border" : "--color-border-subtle"];
-  const groupLeft = rowContentInset(sidebarPane) + (variant === "card" ? folderIndent : 0);
+  const groupLeft =
+    rowContentInset(sidebarPane) +
+    (variant === "card" ? folderIndent : inFolder ? (sidebarPane ? 26 : 25) : 0);
   const slimHasFavicon = Boolean(props.project) && !props.inFolder;
   const slimTitleY =
     providerNameLabel || props.searchMatch
@@ -2430,13 +2436,28 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   ) : null;
   const workingTimerStartedAt =
     resolveThreadWorkingStartedAt(thread) ??
-    (workingSubagents > 0 ? (thread.latestRun?.startedAt ?? null) : null);
+    (runningSubagents > 0 ? (thread.latestRun?.startedAt ?? null) : null);
   const statusTimerStartedAt =
     status === "preparing" || status === "working"
       ? workingTimerStartedAt
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : null;
+  const statusNode = pendingSync ? (
+    <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
+  ) : showsWoke ? (
+    <ThreadRowStatus
+      environmentId={thread.environmentId}
+      selected={selected}
+      value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
+    />
+  ) : statusEntry ? (
+    <ThreadRowStatus
+      environmentId={thread.environmentId}
+      selected={selected}
+      value={{ kind: "run", label: statusEntry, timerStartedAt: statusTimerStartedAt }}
+    />
+  ) : undefined;
   const cardContent = (
     <>
       <ThreadRowLines
@@ -2528,39 +2549,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   value={{ kind: "run", label: statusEntry, timerStartedAt: statusTimerStartedAt }}
                 />
               )}
-              {status === "working" && workingSubagents > 0 ? (
-                <View
-                  accessibilityLabel={gt`${plural(
-                    { count: workingSubagents },
-                    {
-                      one: part`${{ count: workingSubagents }} subagent working`,
-                      other: part`${{ count: workingSubagents }} subagents working`,
-                    },
-                  )}`}
-                  className="flex-row items-center gap-0.5"
-                >
-                  <SymbolView
-                    name="person.2"
-                    size={11}
-                    tintColorClassName={
-                      selected
-                        ? selectedThreadRowColors.iconTintClassName
-                        : statusEntry.iconTintClassName
-                    }
-                    type="monochrome"
-                  />
-                  <Text
-                    className={cn(
-                      "text-xs font-t3-bold tabular-nums",
-                      selected
-                        ? selectedThreadRowColors.foregroundClassName
-                        : statusEntry.className,
-                    )}
-                  >
-                    ×{workingSubagents}
-                  </Text>
-                </View>
-              ) : null}
             </View>
           ) : workerGroup !== null && cardMemberState === "settled" ? (
             // A settled worker shows no time: its checkmark already says it is done.
@@ -2700,7 +2688,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ]
         : []),
     ],
-    [gt, hostPressure, issueBadgeLabel, leadGroup, props.preview, showsSlimIssues],
+    [
+      gt,
+      hostPressure,
+      inFolder,
+      issueBadgeLabel,
+      leadGroup,
+      pendingSync,
+      props.preview,
+      showsSlimIssues,
+      showsWoke,
+    ],
   );
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
@@ -2725,10 +2723,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           selectionMode ? selectionHint : props.preview ? undefined : swipeAccessibilityHint
         }
         accessibilityLabel={rowAccessibilityLabel}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
-        accessibilityActions={rowAccessibilityActions}
-        onAccessibilityAction={handleRowAccessibilityAction}
+        accessibilityRole={selectionMode ? "checkbox" : "button"}
+        accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
+        accessibilityActions={selectionMode ? undefined : rowAccessibilityActions}
+        onAccessibilityAction={selectionMode ? undefined : handleRowAccessibilityAction}
         onPress={() => {
           close();
           if (selectionMode) onToggleMultiSelect?.(thread);
@@ -2738,12 +2736,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       >
         {sidebarPane ? (
           <>
-            {fadedCardContent}
+            {selectableCardContent}
             {treeLine}
           </>
         ) : (
           <View>
-            <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{fadedCardContent}</View>
+            <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
             {hasTrailingDivider ? (
               <View
                 className="h-px bg-border-subtle"
@@ -2771,11 +2769,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           selectionMode ? selectionHint : props.preview ? undefined : swipeAccessibilityHint
         }
         accessibilityLabel={rowAccessibilityLabel}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
-        accessibilityActions={slimAccessibilityActions}
-        onAccessibilityAction={handleRowAccessibilityAction}
-        className={rowAppearance.className}
+        accessibilityRole={selectionMode ? "checkbox" : "button"}
+        accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
+        accessibilityActions={selectionMode ? undefined : slimAccessibilityActions}
+        onAccessibilityAction={selectionMode ? undefined : handleRowAccessibilityAction}
+        className={rowBackgroundClassName}
         onPress={() => {
           close();
           if (selectionMode) onToggleMultiSelect?.(thread);
@@ -2801,7 +2799,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           )}
           style={workerGroup ? { paddingLeft: groupLeft + THREAD_GROUP_INDENT } : undefined}
         >
-          {props.project && slimHasFavicon ? (
+          {selectionCheckbox}
+          {!inFolder && props.project && slimHasFavicon ? (
             <View className={selected && snoozedRow ? undefined : "opacity-40"}>
               <ProjectFavicon
                 environmentId={thread.environmentId}

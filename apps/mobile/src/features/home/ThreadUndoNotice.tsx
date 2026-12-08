@@ -66,7 +66,7 @@ export function ThreadUndoNotice(props: {
   const pillHeight = useRef<number | null>(null);
   if (instance.notice !== notice) setInstance({ notice, key: instance.key + 1 });
   if (!props.visible) return null;
-  const undoCount = notice?.count?.() ?? 1;
+  const hasSelectionBar = props.selectionBar !== undefined && props.selectionBar !== null;
   const foldedResting =
     rootMetrics?.hasHinge &&
     rootMetrics.horizontalSizeClass === "compact" &&
@@ -163,19 +163,7 @@ export function ThreadUndoNotice(props: {
         />
       ) : (
         <Toast
-          message={
-            undoCount > 1
-              ? notice.action === "Settled"
-                ? gt`Settled ${{ count: undoCount }} threads`
-                : notice.action === "Snoozed"
-                  ? gt`Snoozed ${{ count: undoCount }} threads`
-                  : gt`Unpinned ${{ count: undoCount }} threads`
-              : notice.action === "Settled"
-                ? gt`Settled thread`
-                : notice.action === "Snoozed"
-                  ? gt`Snoozed thread`
-                  : gt`Unpinned thread`
-          }
+          message={undoMessage}
           action={{
             label: gt`Undo`,
             onPress: () => {

@@ -187,6 +187,7 @@ vi.mock("../../state/threads", () => ({
         "regenerateTitle",
         "attachToGroup",
         "detachFromGroup",
+        "markUnread",
       ].map((action) => [
         action,
         async (request: {
@@ -634,6 +635,17 @@ describe("bulk thread actions", () => {
       "snooze:t-2",
     ]);
     expect(readThreadUndoNotice()).toBeNull();
+  });
+
+  it("bulk settle leaves unselected workers alone", async () => {
+    const lead = makeThread({ id: ThreadId.make("lead") });
+    const worker = makeThread({ id: ThreadId.make("worker"), groupParentThreadId: lead.id });
+    state.shells = [lead, worker];
+
+    expect(await useThreadListActions().settleThreads([lead])).toBe(1);
+    expect(state.requests.map(({ action, input }) => [action, input.threadId])).toEqual([
+      ["settle", "lead"],
+    ]);
   });
 
   it("snoozes and unpins multiple threads with bulk undo, skipping unauthorized environments", async () => {

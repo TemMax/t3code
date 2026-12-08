@@ -94,7 +94,7 @@ import { useThreadRowLayout } from "./thread-row-layout";
 import {
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
-  ThreadListV2ProjectFolderHeader,
+  ThreadListV2SyncedFolderHeader,
   ThreadListV2GroupOverflowRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -213,7 +213,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     attachThread,
     detachThread,
     settleGroup,
-  } = useThreadListActions();
+  } = threadListActions;
+  const [selection, setSelection] = useState<ThreadSelectionState>(IDLE_THREAD_SELECTION);
   const pendingTasks = usePendingNewTasks();
   const launchingThreads = useLaunchingThreads(threads);
   const activeNewTask = useActiveNewTask();
@@ -372,6 +373,22 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       })),
     [projectScopes],
   );
+  // The synced project folders win when both are on.
+  const boringFoldersEnabled = boringSidebarEnabled && !projectFoldersEnabled;
+  const {
+    projectFolders,
+    scopeByKey: folderScopeByKey,
+    preferredProjectKey: preferredFolderProjectKey,
+    toggleShowAll: toggleProjectFolderShowAll,
+    resolveNewThreadProject,
+  } = useThreadListProjectFolders({
+    enabled: boringFoldersEnabled,
+    projectScopes,
+    threads: launchingThreads,
+    filterScope: selectedProjectScope,
+    collapsedKeys: collapsedProjectFolderKeys,
+    selectedThreadKey,
+  });
   const now = useThreadListNow(threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -396,13 +413,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
-    activeRowsReorderable,
   } = useThreadListV2({
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
-    projectFolders: projectFoldersEnabled ? { groups: projectFolderGroups, collapsedKeys } : null,
+    syncedProjectFolders: projectFoldersEnabled
+      ? { groups: projectFolderGroups, collapsedKeys }
+      : null,
     threadGroups: threadGroupCollapseLoaded
       ? { collapsedKeys: collapsedGroupKeys, openOverflowKeys }
       : null,
@@ -557,7 +575,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,
     threadSearchMatchByKey,
-    activeRowsReorderable,
     rowLayout,
   };
   useThreadJumpShortcuts(threadListV2Items, handleSelectThread, props.onOpenPendingTask);
@@ -612,9 +629,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
-      case "v2-project-folder":
+      case "v2-synced-folder":
         return (
-          <ThreadListV2ProjectFolderHeader
+          <ThreadListV2SyncedFolderHeader
             folderKey={item.folderKey}
             title={item.title}
             project={
@@ -647,7 +664,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             thread={thread}
             variant={item.item.variant}
             hasQueuedMessages={item.hasQueuedMessages}
-            workingSubagents={item.workingSubagents}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
             wokeAt={item.item.wokeAt}
@@ -707,11 +723,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
             pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
             autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
-            reorderSupported={
-              item.item.pinned
-                ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : activeRowsReorderable && activeReorderEnvironmentIds.has(thread.environmentId)
-            }
+            reorderSupported={item.reorderSupported}
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
             onSnoozeThread={snoozeThread}
@@ -737,6 +749,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         return (
           <ThreadListV2GroupOverflowRow item={item} onToggle={toggleGroupOverflow} pane="sidebar" />
         );
+      case "v2-project-folder":
+      case "v2-project-folder-more":
+        return renderThreadListV2ProjectFolderRow({
+          item,
+          scopeByKey: folderScopeByKey,
+          resolveNewThreadProject: (scope) =>
+            resolveNewThreadProject(
+              scope,
+              (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false,
+            ),
+          onNewThreadInProject,
+          onToggle: toggleProjectFolder,
+          onToggleShowAll: toggleProjectFolderShowAll,
+          pane: "sidebar",
+        });
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader

@@ -283,6 +283,8 @@ import {
   isSecretRequestActivityGroup,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
+  type WorkRowCopyCoordinator,
+  type WorkRowCopyRequest,
   isFeedJumpTarget,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
