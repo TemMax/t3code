@@ -1794,9 +1794,15 @@ export function useThreadListActions(): {
     return succeededCount;
   };
 
-  const archiveThreads = async (inputThreads: ReadonlyArray<EnvironmentThreadShell>) => {
+  const archiveThreads = async (
+    inputThreads: ReadonlyArray<EnvironmentThreadShell>,
+    onProceed?: () => void,
+  ) => {
     const threads = deduplicateLiveThreads(inputThreads);
-    if (threads.length === 0) return 0;
+    if (threads.length === 0) {
+      onProceed?.();
+      return 0;
+    }
     const failures: string[] = [];
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
@@ -1823,6 +1829,7 @@ export function useThreadListActions(): {
       );
       if (!confirmed) return 0;
     }
+    onProceed?.();
     if (eligible.length > 0) selectionHaptic();
     let succeededCount = 0;
     const refreshedEnvironments = new Set<EnvironmentThreadShell["environmentId"]>();
