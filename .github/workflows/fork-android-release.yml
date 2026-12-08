@@ -1,0 +1,110 @@
+name: Fork Android Release
+
+# TemMax/t3code only: manual signed APK release. It is a prerelease under an android-<code> tag so
+# it never becomes the "latest" release that feeds the desktop auto-updater.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Marketing version such as 2.5.1; empty keeps the app's
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and publish APK
+    if: github.repository == 'TemMax/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    concurrency: fork-android-release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare signing keystore
+        env:
+          T3CODE_ANDROID_KEYSTORE_BASE64: ${{ secrets.T3CODE_ANDROID_KEYSTORE_BASE64 }}
+          T3CODE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.T3CODE_ANDROID_KEYSTORE_PASSWORD }}
+          T3CODE_ANDROID_KEY_ALIAS: ${{ secrets.T3CODE_ANDROID_KEY_ALIAS }}
+          T3CODE_ANDROID_KEY_PASSWORD: ${{ secrets.T3CODE_ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in T3CODE_ANDROID_KEYSTORE_BASE64 T3CODE_ANDROID_KEYSTORE_PASSWORD \
+            T3CODE_ANDROID_KEY_ALIAS T3CODE_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret $name"
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          umask 077
+          printf '%s' "$T3CODE_ANDROID_KEYSTORE_BASE64" | base64 --decode >"$RUNNER_TEMP/fork-android.keystore"
+
+      - name: Validate version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Version must look like 1.2.3"
+              exit 1
+            fi
+            echo "T3CODE_MOBILE_VERSION=$VERSION" >>"$GITHUB_ENV"
+          fi
+
+      - name: Build signed APK
+        id: build
+        env:
+          T3CODE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.T3CODE_ANDROID_KEYSTORE_PASSWORD }}
+          T3CODE_ANDROID_KEY_ALIAS: ${{ secrets.T3CODE_ANDROID_KEY_ALIAS }}
+          T3CODE_ANDROID_KEY_PASSWORD: ${{ secrets.T3CODE_ANDROID_KEY_PASSWORD }}
+        run: |
+          export T3CODE_ANDROID_KEYSTORE="$RUNNER_TEMP/fork-android.keystore"
+          code=$(( $(date -u +%s) / 60 ))
+          scripts/fork-android-apk.sh --version-code "$code" --out "$RUNNER_TEMP/apk"
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.build.outputs.code }}
+        run: |
+          version="${T3CODE_MOBILE_VERSION:-$(sed -nE 's/.*T3CODE_MOBILE_VERSION \?\? "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' apps/mobile/app.config.ts)}"
+          if [ -z "$version" ]; then
+            echo "::error::No default marketing version found in apps/mobile/app.config.ts"
+            exit 1
+          fi
+          tag="android-$CODE"
+          apk="$RUNNER_TEMP/apk/t3code-android-$CODE.apk"
+          gh release create "$tag" "$apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Android $version ($CODE)" \
+            --notes "To install for the first time, open this page on your Android phone, download the APK below and open it, allowing installs from your browser if Android asks. Later updates arrive in the app."
+          {
+            echo "Release tag: $tag"
+            echo "APK: $(basename "$apk")"
+          } >>"$GITHUB_STEP_SUMMARY"
