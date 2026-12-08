@@ -107,6 +107,8 @@ function AppSettingsSection() {
               ? gt`Up to date`
               : null;
 
+  const updateCheckRowVisible = isAppUpdateCheckVisible();
+
   const versionRow = (
     <View className="flex-row items-center gap-4 p-4">
       <SymbolView
@@ -121,7 +123,7 @@ function AppSettingsSection() {
       </Text>
       <View className="items-end">
         <Text className="text-lg text-foreground-muted">{versionLabel}</Text>
-        {statusLabel ? (
+        {statusLabel && !updateCheckRowVisible ? (
           <Text className="text-xs text-foreground-muted/70">{statusLabel}</Text>
         ) : null}
       </View>
@@ -150,7 +152,7 @@ function AppSettingsSection() {
       ) : (
         versionRow
       )}
-      {isAppUpdateCheckVisible() ? (
+      {updateCheckRowVisible ? (
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => void checkForUpdate()}>
           <View className="flex-row items-center gap-4 p-4">
             <SymbolView
