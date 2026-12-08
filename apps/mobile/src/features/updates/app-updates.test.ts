@@ -17,6 +17,10 @@ vi.mock("expo-updates", () => ({
   reloadAsync: vi.fn(),
 }));
 
+vi.mock("expo", () => ({ requireOptionalNativeModule: vi.fn(() => null) }));
+vi.mock("expo-application", () => ({ nativeBuildVersion: null }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: null } }));
+
 vi.mock("react-native", () => ({
   AppState: {
     currentState: "active",
@@ -159,6 +163,29 @@ describe("runAppUpdateCheck", () => {
 
     await runAppUpdateCheck({ client });
     expect(client.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it("an aborted APK install reports no failure", async () => {
+    const client = makeAvailableUpdateClient({
+      reloadAsync: vi.fn(async () => {
+        throw Object.assign(new Error("APK install cancelled."), {
+          code: "ERR_APK_INSTALL_ABORTED",
+        });
+      }),
+    });
+    const { environment } = makeUpdateEnvironment();
+    const onFailure = vi.fn();
+
+    await runAppUpdateCheck({
+      applyMode: "immediate",
+      client,
+      environment,
+      deferral: createAppUpdateDeferral(),
+      onFailure,
+    });
+
+    expect(client.reloadAsync).toHaveBeenCalledOnce();
+    expect(onFailure).not.toHaveBeenCalled();
   });
 });
 
