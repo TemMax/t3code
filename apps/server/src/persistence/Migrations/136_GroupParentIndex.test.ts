@@ -8,7 +8,7 @@ import { runMigrations } from "../Migrations.ts";
 const layer = it.layer(NodeSqliteClient.layer({ filename: ":memory:" }));
 const at = "2026-12-05T10:00:00.000Z";
 
-layer("133_GroupParentIndex", (it) => {
+layer("136_GroupParentIndex", (it) => {
   it.effect("the group member read searches the group parent index instead of scanning", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -33,7 +33,7 @@ layer("133_GroupParentIndex", (it) => {
           (rows) => rows.map((row) => row.detail),
         );
 
-      yield* runMigrations({ toMigrationInclusive: 132 });
+      yield* runMigrations({ toMigrationInclusive: 135 });
       // A malformed live row must not fail the migration or later writes.
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads (
@@ -46,7 +46,7 @@ layer("133_GroupParentIndex", (it) => {
       `;
       assert.deepStrictEqual(yield* plan("lead"), ["SCAN orchestration_v2_projection_threads"]);
 
-      yield* runMigrations({ toMigrationInclusive: 133 });
+      yield* runMigrations({ toMigrationInclusive: 136 });
       assert.deepStrictEqual(yield* plan("lead"), [
         "SEARCH orchestration_v2_projection_threads USING INDEX orchestration_v2_projection_threads_group_parent_idx (<expr>=?)",
       ]);

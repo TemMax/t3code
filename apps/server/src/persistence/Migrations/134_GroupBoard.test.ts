@@ -5,18 +5,19 @@ import * as Exit from "effect/Exit";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
-import GroupBoard from "./131_GroupBoard.ts";
-import ThreadNotes from "./132_ThreadNotes.ts";
-import GroupParentIndex from "./133_GroupParentIndex.ts";
+import { reconciledForkHistory } from "../reconcileForkMigrations.ts";
+import GroupBoard from "./134_GroupBoard.ts";
+import ThreadNotes from "./135_ThreadNotes.ts";
+import GroupParentIndex from "./136_GroupParentIndex.ts";
 
 const layer = it.layer(NodeSqliteClient.layer({ filename: ":memory:" }));
 const updatedAt = "2026-11-18T10:00:00.000Z";
 
-layer("131_GroupBoard", (it) => {
+layer("134_GroupBoard", (it) => {
   it.effect("creates the board table with one topic per title on each lead's board", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 130 });
+      yield* runMigrations({ toMigrationInclusive: 133 });
       const tables = sql`
         SELECT name FROM sqlite_master
         WHERE tbl_name = 'orchestration_v2_projection_board_topics'
@@ -24,7 +25,7 @@ layer("131_GroupBoard", (it) => {
       `;
       assert.deepStrictEqual(yield* tables, []);
 
-      yield* runMigrations({ toMigrationInclusive: 131 });
+      yield* runMigrations({ toMigrationInclusive: 134 });
       assert.deepStrictEqual(
         (yield* tables).map((row) => row.name),
         [
@@ -71,12 +72,12 @@ it.effect.each([
         ) VALUES ('topic-1', 'lead-1', 'schema', ${updatedAt}, ${updatedAt}, '{}')
       `;
 
-      const executed = (yield* runMigrations({ toMigrationInclusive: 131 })).map(
+      const executed = (yield* runMigrations({ toMigrationInclusive: 134 })).map(
         ([id, name]) => `${id}_${name}`,
       );
       assert.equal(executed[0], firstUpstream);
-      assert.equal(executed.at(-1), "131_GroupBoard");
-      assert.equal(executed.length, 131 - recordedId + 1);
+      assert.equal(executed.at(-1), "134_GroupBoard");
+      assert.equal(executed.length, 134 - recordedId + 1);
       assert.deepStrictEqual(
         yield* sql`SELECT topic_id FROM orchestration_v2_projection_board_topics`,
         [{ topic_id: "topic-1" }],
@@ -104,9 +105,9 @@ it.effect("upgrades a fork database that recorded the fork's migrations as 120, 
     const executed = (yield* runMigrations()).map(([id, name]) => `${id}_${name}`);
     assert.equal(executed[0], "120_PeerLinkReachabilityErrors");
     assert.deepStrictEqual(executed.slice(-3), [
-      "131_GroupBoard",
-      "132_ThreadNotes",
-      "133_GroupParentIndex",
+      "134_GroupBoard",
+      "135_ThreadNotes",
+      "136_GroupParentIndex",
     ]);
     assert.deepStrictEqual(
       yield* sql`SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (120, 121, 122) ORDER BY migration_id`,
@@ -122,3 +123,24 @@ it.effect("upgrades a fork database that recorded the fork's migrations as 120, 
     );
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
+
+it("drops fork rows recorded as 131 to 133", () => {
+  assert.deepStrictEqual(
+    reconciledForkHistory([
+      { id: 130, name: "CleanMessageSearchIndex" },
+      { id: 131, name: "GroupBoard" },
+      { id: 132, name: "ThreadNotes" },
+      { id: 133, name: "GroupParentIndex" },
+    ]),
+    [{ id: 130, name: "CleanMessageSearchIndex" }],
+  );
+});
+
+it("keeps upstream rows recorded as 131 to 133", () => {
+  const history = [
+    { id: 131, name: "WorkflowRunResultPreviews" },
+    { id: 132, name: "DropCommandReceiptSequenceIndex" },
+    { id: 133, name: "StripStoredToolOutputImageBytes" },
+  ];
+  assert.deepStrictEqual(reconciledForkHistory(history), history);
+});
