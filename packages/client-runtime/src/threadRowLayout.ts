@@ -39,15 +39,16 @@ export type SidebarRowItemId = (typeof SIDEBAR_ROW_ITEMS)[number]["id"];
 export type SidebarRowItemForm = "wide" | "compact" | "truncate" | "wrap";
 
 /**
- * Items with more than one look; the first form is the default. Environment and branch show as
- * icon and name ("wide") or icon only ("compact"); the title stays on one line ("truncate") or
- * wraps onto a second ("wrap").
+ * Items with more than one look; the first form is the default. Environment, branch and a thread's
+ * status show as icon and name ("wide") or icon only ("compact"); the title stays on one line
+ * ("truncate") or wraps onto a second ("wrap").
  */
 const SIDEBAR_ROW_ITEM_FORMS: Partial<Record<SidebarRowItemId, ReadonlyArray<SidebarRowItemForm>>> =
   {
     environment: ["wide", "compact"],
     branch: ["wide", "compact"],
     title: ["truncate", "wrap"],
+    time: ["wide", "compact"],
   };
 
 // Without its title a row is nameless, and without its toggle a group cannot be opened or closed.
@@ -175,6 +176,13 @@ export function resolveSidebarRowLayout(
     }
   }
   return layout;
+}
+
+/** True when a thread's status drops its word, such as Working, and keeps its icon. */
+export function sidebarRowStatusIconOnly(layout: SidebarRowLayout): boolean {
+  return SIDEBAR_ROW_LINES.some((line) =>
+    layout[line].some((token) => token.id === "time" && token.form === "compact"),
+  );
 }
 
 export const DEFAULT_SIDEBAR_ROW_LAYOUT = resolveSidebarRowLayout({});

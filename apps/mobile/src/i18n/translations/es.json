@@ -13421,6 +13421,16 @@
   "f5457e7842e53ff4": "Whole group",
   "71f0061e440efe2d": "Only finished threads",
   "698a2d1c9776ad73": "Esperando al lead",
+  "228ab6d5b04c50ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " subagent working"],
+        "other": [["count"], " subagents working"]
+      }
+    ]
+  ],
   "4eee0e126aaba815": "Descartar notificación de reactivación",
   "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "17f78b59e349bf31": [

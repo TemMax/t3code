@@ -166,6 +166,7 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import {
   resolveSidebarRowLines,
   sidebarRowItemFlexClassName,
+  sidebarRowStatusIconOnly,
   type SidebarRowItemId,
   type SidebarRowLayout,
   type SidebarRowLine,
@@ -1318,6 +1319,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       layout[line].some((token) => token.id === "projectName"),
     );
   const subagentsItemShown = !layout.hidden.some((token) => token.id === "subagents");
+  const statusIconOnly = sidebarRowStatusIconOnly(layout);
+  // Icon only keeps the word for screen readers.
+  const statusWord = (label: ReactNode) =>
+    statusIconOnly ? <span className="sr-only">{label}</span> : label;
   const rowSurfaceClassName = cn(
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     (memberState === "settled" || memberState === "snoozed") && "opacity-60",
@@ -1693,7 +1698,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
           >
             <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
-            <span role="status">{topStatus.label}</span>
+            <span role="status" className={statusIconOnly ? "sr-only" : undefined}>
+              {topStatus.label}
+            </span>
           </button>
         }
         label={
@@ -1710,7 +1717,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {/* Not a live region: a collapsed sidebar is inert, so
                 BackgroundThreadAnnouncer and the open thread's
                 timeline speak status changes instead. */}
-            {topStatus.label}
+            {statusWord(topStatus.label)}
           </>
         )}
         {status === "working" && workingSubagents > 0 && !subagentsItemShown ? (
@@ -2125,7 +2132,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         >
                           <AlarmClockIcon aria-hidden className="size-3" />
-                          <span role="status">
+                          <span role="status" className={statusIconOnly ? "sr-only" : undefined}>
                             <T context="thread status: woke from snooze">Woke</T>
                           </span>
                         </button>
@@ -2149,7 +2156,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       ) : (
                         <>
                           <TopStatusIcon icon={topStatus.icon} className="size-3" />
-                          {topStatus.label}
+                          {statusWord(topStatus.label)}
                         </>
                       )}
                       {status === "working" && workingSubagents > 0 ? (
