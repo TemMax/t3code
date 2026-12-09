@@ -1,6 +1,7 @@
 import { ChatWidth, SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { DEFAULT_LOCALE } from "../i18n/locales";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import {
   getRegisteredMobileTheme,
@@ -50,6 +51,8 @@ export function readMobileProfileValues(preferences: Preferences): Record<string
       resolveMobileProjectGroupingSettings(preferences).sidebarProjectGroupingMode,
     sidebarWorkingShelfEnabled: preferences.workingShelfEnabled !== false,
     chatWidth: preferences.chatWidth ?? "comfortable",
+    boringSidebarEnabled: preferences.boringSidebarEnabled === true,
+    language: preferences.language ?? DEFAULT_LOCALE,
   };
 }
 
@@ -102,6 +105,13 @@ export function mobileProfilePatch(
     patch.workingShelfEnabled = values.sidebarWorkingShelfEnabled;
   }
   if (isChatWidth(values.chatWidth)) patch.chatWidth = values.chatWidth;
+  if (typeof values.boringSidebarEnabled === "boolean") {
+    patch.boringSidebarEnabled = values.boringSidebarEnabled;
+  }
+  // An unknown locale is kept: the phone shows the system language for it, like web.
+  if (typeof values.language === "string" && values.language.length > 0) {
+    patch.language = values.language;
+  }
   return patch;
 }
 
@@ -117,3 +127,75 @@ export function applyMobileProfileValues(input: {
     Object.entries(readMobileProfileValues(stored)).filter(([base]) => base in input.values),
   );
 }
+
+/** Preferences that feed the synced profile keys read above. */
+const SYNCED_MOBILE_PREFERENCES = [
+  "themeMode",
+  "themeId",
+  "lightThemeId",
+  "darkThemeId",
+  "editorThemes",
+  "toolCallVisibility",
+  "followUpBehavior",
+  "mathRenderingEnabled",
+  "projectGroupingEnabled",
+  "projectGroupingMode",
+  "workingShelfEnabled",
+  "chatWidth",
+  "boringSidebarEnabled",
+  "language",
+] as const satisfies ReadonlyArray<keyof Preferences>;
+
+/**
+ * Phone preferences that stay on the phone, each a decision already made. A new preference
+ * fails typecheck until it is added here or synced, so it gets a decision.
+ */
+export const DEVICE_ONLY_MOBILE_PREFERENCES = {
+  readAloud: "names a server and a voice installed on this phone",
+  microphones: "the microphones are this phone's hardware",
+  composerEnterBehavior: "a hardware keyboard on this phone",
+  baseFontSize: "font sizes never sync between phones and computers",
+  markdownFontSize: "font sizes never sync between phones and computers",
+  codeFontSize: "font sizes never sync between phones and computers",
+  terminalFontSize: "font sizes never sync between phones and computers",
+  fontId: "fonts never sync between phones and computers",
+  monoFontId: "fonts never sync between phones and computers",
+  codeWordBreak: "phone-only display",
+  threadRowLayout: "the phone's thread card differs from a computer's sidebar row",
+  navigationTabOrder: "the phone's own tab bar",
+  hiddenNavigationTabs: "the phone's own tab bar",
+  sharedSlotTab: "the phone's own tab bar",
+  androidNavigationStyle: "the phone's own tab bar",
+  liveActivitiesEnabled: "phone-only feature",
+  streamingHapticsEnabled: "phone-only feature",
+  crashReportsEnabled: "consent is per install",
+  connectionTracesEnabled: "consent is per install",
+  pullRequestMergeMethod: "phone-only default; computers keep one per repository",
+  pullRequestHideTestFiles: "view state",
+  pullRequestHideViewedFiles: "view state",
+  pullRequestActivityVisibility: "view state",
+  pullRequestListFilters: "view state",
+  pullRequestSavedViews: "view state",
+  issueSavedViews: "view state",
+  collapsedProjectGroups: "view state",
+  threadListSettledShelfExpanded: "view state",
+  threadListSnoozedShelfExpanded: "view state",
+  threadListWorkingShelfExpanded: "view state",
+  threadListCollapsedProjectFolders: "view state",
+  threadListFilters: "view state",
+  threadSearchHistory: "view state",
+  workspaceSelections: "view state",
+  workflowQuestionKind: "view state",
+  useLastProjectForNewThreads: "follows this phone's last project",
+  lastThreadProject: "follows this phone's last project",
+  modelFavorites: "legacy copy; model favorites live in each server's settings",
+  modelMentionOptions: "remembered per device",
+  connectOnboardingOptOutAccounts: "notices seen on this phone",
+  dismissedDatabaseStorageNotices: "notices seen on this phone",
+  connectDevicesSeenThrough: "notices seen on this phone",
+  hostPressureDismissals: "notices seen on this phone",
+  clientProfileSync: "the sync's own record for this phone",
+} as const satisfies Record<
+  Exclude<keyof Preferences, (typeof SYNCED_MOBILE_PREFERENCES)[number]>,
+  string
+>;

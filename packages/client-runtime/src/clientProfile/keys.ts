@@ -16,6 +16,8 @@ const REGISTRY = {
     "sidebarProjectGroupingMode",
     "sidebarWorkingShelfEnabled",
     "chatWidth",
+    "boringSidebarEnabled",
+    "language",
   ],
   browserAndDesktop: [
     "appearanceContrast",
@@ -37,6 +39,14 @@ const REGISTRY = {
     "proactivePanelsEnabled",
     "threadDetailsUsageEnabled",
     "threadDetailsItems",
+    "threadDetailsOrder",
+    "sidebarRowLayout",
+    "htmlPreviewWidth",
+    "sideThreadOpenTarget",
+    "confirmTerminalClose",
+    "screenReaderAnnouncements",
+    "screenReaderWindowTitle",
+    "speechStreaming",
     "sidebarProjectGroupingOverrides",
     "sidebarProjectSortOrder",
     "sidebarThreadSortOrder",
@@ -47,7 +57,6 @@ const REGISTRY = {
     "sidebarUsageBarFocus",
     "sidebarUsageBarPaceMarks",
     "sidebarUsageBarHidden",
-    "boringSidebarEnabled",
     "boringSidebarMultilineRows",
     "diffColorScheme",
     "diffLayout",
@@ -99,6 +108,25 @@ const REGISTRY = {
     "lastEditor",
   ],
   perOsDesktopOnly: ["snapShotShortcut"],
+} as const;
+
+/**
+ * Client settings that stay on the device, each a decision already made. A settings field in
+ * neither this list nor the registry fails the keys test, so a new upstream setting gets a
+ * decision instead of silently never syncing.
+ */
+export const DEVICE_ONLY_CLIENT_SETTINGS = {
+  voiceMicrophone: "the microphones are this device's hardware",
+  voiceMicrophones: "the microphones are this device's hardware",
+  snapShotEnabled: "SnapShot needs this computer's screen recording permission",
+  browserProfiles: "browser profiles hold cookies and logins",
+  browserDefaultProfileId: "names a browser profile, which stays on the device",
+  readAloud: "names a server and a voice installed on this device",
+  onboardingCompletedAt: "onboarding is per install",
+  githubStarPromptDismissed: "the server already keeps it",
+  favorites: "legacy copy; model favorites live in each server's settings",
+  providerModelPreferences:
+    "legacy copy; model order and hidden models live in each server's settings",
 } as const;
 
 const KEYS_BY_KIND = {

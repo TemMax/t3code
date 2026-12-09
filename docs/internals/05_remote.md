@@ -100,3 +100,7 @@ maintainer would get wrong:
 - Delivery is opt-in on the config stream and gated by settings write access. Profile entries are
   never in the snapshot or the cached config.
 - Limits are 128-character keys, 256 KiB values and a 1 MiB document.
+- Every client setting and phone preference is either synced or listed as device-only with its
+  reason ([keys](../../packages/client-runtime/src/clientProfile/keys.ts),
+  [phone](../../apps/mobile/src/state/client-profile.logic.ts)). A new one fails the keys test or
+  mobile typecheck until it is classified, so it never silently stays unsynced.
