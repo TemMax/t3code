@@ -13720,6 +13720,8 @@
   "96e3b0357ff09b65": ["Gib stattdessen ", ["command"], " ein."],
   "bd3eb121e41826a9": "Entwürfe konnten nicht geladen werden.",
   "2fb50136186574af": "Triage",
+  "763cceea74587643": "App-Updates erlauben",
+  "26a4b3b22fdb1cd3": "Um Updates zu installieren, braucht T3 Code die Berechtigung, Apps zu installieren. Android öffnet als Nächstes die Einstellung: Aktiviere „Dieser Quelle vertrauen“ und kehre dann zu T3 Code zurück.",
   "ca910cc23088a216": "Das Update konnte nicht heruntergeladen werden.",
   "2c04f3c4fc32a199": "Ausstehender Zustand konnte nicht gespeichert werden.",
   "e73066565ec617af": "Heruntergeladen, aber die App konnte nicht neu gestartet werden.",

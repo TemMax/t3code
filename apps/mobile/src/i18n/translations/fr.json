@@ -13726,6 +13726,8 @@
   "96e3b0357ff09b65": ["Tapez plutôt ", ["command"], "."],
   "bd3eb121e41826a9": "Les brouillons n’ont pas pu être chargés.",
   "2fb50136186574af": "Tri",
+  "763cceea74587643": "Autoriser les mises à jour",
+  "26a4b3b22fdb1cd3": "Pour installer les mises à jour, T3 Code a besoin de l’autorisation d’installer des applis. Android ouvre ensuite le réglage : activez « Autoriser cette source », puis revenez dans T3 Code.",
   "ca910cc23088a216": "Impossible de télécharger la mise à jour.",
   "2c04f3c4fc32a199": "Impossible d’enregistrer l’état en attente.",
   "e73066565ec617af": "Téléchargée, mais impossible de redémarrer l’app.",
