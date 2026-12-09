@@ -105,6 +105,12 @@ describe("client profile mapping", () => {
     expect(mobileProfilePatch({}, { chatWidth: "full" }, "light")).toEqual({ chatWidth: "full" });
   });
 
+  it("applies a synced language and boring sidebar", () => {
+    expect(mobileProfilePatch({}, { language: "ru", boringSidebarEnabled: true }, "light")).toEqual(
+      { language: "ru", boringSidebarEnabled: true },
+    );
+  });
+
   it("dual-writes the legacy grouping flag", () => {
     expect(mobileProfilePatch({}, { sidebarProjectGroupingMode: "separate" }, "light")).toEqual({
       projectGroupingMode: "separate",
@@ -123,6 +129,8 @@ describe("client profile mapping", () => {
       sidebarProjectGroupingMode: "repository",
       sidebarWorkingShelfEnabled: true,
       chatWidth: "comfortable",
+      boringSidebarEnabled: false,
+      language: "en",
     });
   });
 
@@ -135,6 +143,8 @@ describe("client profile mapping", () => {
           followUpBehavior: 3,
           mathRenderingEnabled: "yes",
           chatWidth: "huge",
+          boringSidebarEnabled: "on",
+          language: "",
         },
         "dark",
       ),

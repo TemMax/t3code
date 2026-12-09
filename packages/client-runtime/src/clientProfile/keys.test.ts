@@ -5,6 +5,7 @@ import {
   clientProfileBaseKeys,
   clientProfileBaseName,
   clientProfileKeyName,
+  DEVICE_ONLY_CLIENT_SETTINGS,
   isClientProfileBaseKey,
   type ClientProfileSurface,
 } from "./keys.ts";
@@ -30,24 +31,16 @@ describe("client profile keys", () => {
   });
 
   it("limits each surface to its keys", () => {
-    expect(clientProfileBaseKeys(M)).toHaveLength(9);
-    expect(clientProfileBaseKeys(B)).toHaveLength(67);
-    expect(clientProfileBaseKeys(D)).toHaveLength(85);
+    expect(clientProfileBaseKeys(M)).toHaveLength(11);
+    expect(clientProfileBaseKeys(B)).toHaveLength(76);
+    expect(clientProfileBaseKeys(D)).toHaveLength(94);
     expect(isClientProfileBaseKey("browserLinkTarget", D)).toBe(true);
     expect(isClientProfileBaseKey("browserLinkTarget", B)).toBe(false);
     expect(isClientProfileBaseKey("snapShotShortcut", D)).toBe(true);
     expect(isClientProfileBaseKey("snapShotShortcut", B)).toBe(false);
-    for (const key of [
-      "voiceMicrophone",
-      "snapShotEnabled",
-      "browserProfiles",
-      "browserDefaultProfileId",
-      "onboardingCompletedAt",
-      "favorites",
-      "providerModelPreferences",
-    ]) {
+    for (const key of Object.keys(DEVICE_ONLY_CLIENT_SETTINGS)) {
       for (const surface of [M, B, D]) {
-        expect(isClientProfileBaseKey(key, surface)).toBe(false);
+        expect(isClientProfileBaseKey(key, surface), key).toBe(false);
       }
     }
     expect(isClientProfileBaseKey("customTheme.x", B)).toBe(true);
@@ -59,6 +52,14 @@ describe("client profile keys", () => {
   it("accepts editor theme keys on the phone", () => {
     expect(isClientProfileBaseKey("customTheme.nord", M)).toBe(true);
     expect(clientProfileBaseName("customTheme.nord", M)).toBe("customTheme.nord");
+  });
+
+  it("every client setting is synced or decided to stay on the device", () => {
+    const synced = new Set(clientProfileBaseKeys(D));
+    const undecided = Object.keys(ClientSettingsSchema.fields).filter(
+      (key) => !synced.has(key) && !Object.hasOwn(DEVICE_ONLY_CLIENT_SETTINGS, key),
+    );
+    expect(undecided).toEqual([]);
   });
 
   it("every synced settings key is a ClientSettings field", () => {
