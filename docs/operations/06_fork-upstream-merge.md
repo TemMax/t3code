@@ -1,0 +1,52 @@
+# Fork: merging an upstream release
+
+TemMax/t3code follows upstream release tags. Fork CI is off, so nothing checks a merge unless
+these steps run. Do them before the merge PR is merged.
+
+## 1. Merge the tag
+
+Merge the upstream release tag (not `upstream/main`) on a branch and open a PR to fork `main`,
+keeping upstream history with a merge commit.
+
+## 2. Run the fork check
+
+```sh
+vp run check:changed <upstream tag>
+```
+
+Against the tag, "changed" means everything the fork adds or changes. So this runs typecheck of
+those packages and every test beside a fork-changed file, which covers fork features. It also
+runs the guards that need a decision when upstream adds something:
+
+- **A new client setting or phone preference** fails the client profile keys test or mobile
+  typecheck. Sync it, or add it to the device-only list with its reason
+  ([keys](../../packages/client-runtime/src/clientProfile/keys.ts),
+  [phone](../../apps/mobile/src/state/client-profile.logic.ts)). Settings already in either list
+  are decided and need nothing.
+
+Browser tests (`*.browser.test.*`) need Playwright's Chromium installed locally.
+
+Some upstream tests fail on a given machine regardless of the fork (for example, Windows packing
+tests when the temp folder is inside a hidden folder such as `~/.t3`). Before blaming the fork,
+run a failing file in a worktree at the plain upstream tag: a test that fails there too is not a
+fork regression.
+
+## 3. Disable new upstream workflows
+
+Upstream workflows stay disabled in the fork. After the merge lands on `main`:
+
+```sh
+gh workflow list -R TemMax/t3code --all
+```
+
+Disable anything active whose name does not start with `Fork`.
+
+## 4. Check what tests cannot
+
+On a fork build from the merged `main`:
+
+- Preferences sync: a theme change on desktop reaches the phone, and one on the phone reaches
+  desktop.
+- The phone shows a server theme (from the server's themes folder).
+- The desktop app finds and installs a fork update.
+- The Android app finds a new GitHub prerelease and updates itself.
