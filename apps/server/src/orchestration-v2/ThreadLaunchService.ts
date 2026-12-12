@@ -114,6 +114,7 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly agentTeamId?: string;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1604,6 +1605,7 @@ const make = Effect.gen(function* () {
                 commandId: input.commandId,
                 threadId: candidateThreadId,
                 expectedEmpty: true,
+                ...(input.agentTeamId === undefined ? {} : { agentTeamId: input.agentTeamId }),
               })
             : threads.dispatch({
                 type: "thread.create",
@@ -1620,6 +1622,7 @@ const make = Effect.gen(function* () {
                 ...(input.toolOverrides === undefined
                   ? {}
                   : { toolOverrides: input.toolOverrides }),
+                ...(input.agentTeamId === undefined ? {} : { agentTeamId: input.agentTeamId }),
                 ...(input.importedNativeThread === undefined
                   ? {}
                   : { importedNativeThread: input.importedNativeThread }),

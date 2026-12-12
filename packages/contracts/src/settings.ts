@@ -80,6 +80,7 @@ import {
   McpServerProjectOverrides,
   McpServers,
 } from "./agentTools.ts";
+import { AgentTeams, StoredAgentTeams } from "./agentTeam.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -1755,6 +1756,8 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Named teams a thread can pick through `agentTeamId`. */
+  agentTeams: StoredAgentTeams.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2399,6 +2402,8 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  /** Replaces the whole list. */
+  agentTeams: Schema.optionalKey(AgentTeams),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

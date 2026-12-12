@@ -504,6 +504,88 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a thread's team choice changes only that thread and leaves its session alone", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const now = yield* DateTime.now;
+    const create = Effect.fnUntraced(function* (name: string, agentTeamId?: string) {
+      const threadId = ThreadId.make(`thread:team:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create-team:${name}`),
+        threadId,
+        projectId: ProjectId.make("project:team"),
+        title: name,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        ...(agentTeamId === undefined ? {} : { agentTeamId }),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      return threadId;
+    });
+    const choices = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const { threads } = yield* projections.getShellSnapshot();
+      return [
+        (yield* projections.getThreadProjection(threadId)).thread.agentTeamId,
+        (yield* projections.getThreadShell(threadId))?.agentTeamId,
+        threads.find((thread) => thread.id === threadId)?.agentTeamId,
+      ];
+    });
+    const changed = yield* create("changed");
+    const untouched = yield* create("untouched");
+    const solo = yield* create("solo", "solo");
+    yield* projections.apply({
+      id: EventId.make("session:team"),
+      type: "provider-session.attached",
+      threadId: changed,
+      occurredAt: now,
+      payload: {
+        id: ProviderSessionId.make("session:team"),
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    const before = yield* projections.getThreadProjection(changed);
+
+    for (const agentTeamId of ["team-web", "auto"]) {
+      const commandId = CommandId.make(`set-team:${agentTeamId}`);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId,
+        threadId: changed,
+        agentTeamId,
+      });
+      assert.deepEqual(yield* choices(changed), [agentTeamId, agentTeamId, agentTeamId]);
+      assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+    }
+    // A later change of something else keeps the choice.
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename-team-thread"),
+      threadId: solo,
+      title: "Renamed",
+    });
+    assert.deepEqual(yield* choices(solo), ["solo", "solo", "solo"]);
+    assert.deepEqual(yield* choices(untouched), [undefined, undefined, undefined]);
+    const after = yield* projections.getThreadProjection(changed);
+    assert.deepEqual(after.thread.modelSelection, before.thread.modelSelection);
+    assert.deepEqual(after.providerSessions, before.providerSessions);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("marks a never-visited thread's first completion unread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1275,6 +1357,7 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId!,
       task: "Research the sources",
+      role: "research",
       completionWake: "settled_only",
       modelSelection,
       runtimeMode: "full-access",
@@ -1283,6 +1366,7 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       creationSource: "mcp",
     });
     const task = (yield* projections.getThreadProjection(parentThreadId)).subagents[0]!;
+    assert.equal(task.role, "research");
     const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"])).runs[0]!;
     const now = yield* DateTime.now;
     const requestEvent = (

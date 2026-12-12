@@ -21,7 +21,7 @@ describe("subagentThreadTitle", () => {
 });
 
 describe("makeSubagentChildThread", () => {
-  it("a subagent child does not join its parent's group", () => {
+  it("a subagent child does not join its parent's group or take its team", () => {
     const now = DateTime.makeUnsafe("2026-12-01T09:00:00.000Z");
     const providerInstanceId = ProviderInstanceId.make("codex");
     const workerId = ThreadId.make("thread:worker");
@@ -51,6 +51,7 @@ describe("makeSubagentChildThread", () => {
       groupOrderKey: "a0",
       groupLaunchedByThreadId: ThreadId.make("thread:lead"),
       leadQuestionAskedAt: "2026-12-01T09:01:00.000Z",
+      agentTeamId: "team-web",
     };
 
     const child = makeSubagentChildThread({
@@ -72,5 +73,6 @@ describe("makeSubagentChildThread", () => {
       groupLaunchedByThreadId: null,
     });
     expect(child.leadQuestionAskedAt).toBeUndefined();
+    expect(child.agentTeamId).toBeUndefined();
   });
 });

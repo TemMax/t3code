@@ -47,6 +47,7 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  createThread,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
@@ -54,6 +55,7 @@ import {
   resumeThreadQueue,
   startThreadTurn,
   stopThreadSession,
+  updateThreadMetadata,
 } from "./commands.ts";
 
 const layerTestRandom = Layer.succeed(
@@ -84,6 +86,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly advertiseAgentTeams?: boolean;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -133,6 +136,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
         capabilities: {
           repositoryIdentity: true,
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
+          ...(input.advertiseAgentTeams === true ? { agentTeams: true } : {}),
         },
       },
     } as never),
@@ -296,6 +300,82 @@ describe("V2 environment commands", () => {
         },
       });
     }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect.each([{ advertiseAgentTeams: true }, { advertiseAgentTeams: false }])(
+    "sends a thread's team only to a server that knows teams ($advertiseAgentTeams)",
+    ({ advertiseAgentTeams }) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          launches,
+          advertiseAgentTeams,
+        });
+        const newThread = {
+          projectId: ProjectId.make("project-1"),
+          title: "Thread",
+          modelSelection: v2Projection.thread.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        } as const;
+        yield* Effect.gen(function* () {
+          const reset = yield* updateThreadMetadata({
+            commandId: CommandId.make("reset-team"),
+            threadId: v2ThreadId,
+            agentTeamId: "auto",
+          });
+          expect(reset).toEqual({ sequence: advertiseAgentTeams ? 1 : 0 });
+          expect(commands).toEqual(
+            advertiseAgentTeams
+              ? [
+                  {
+                    type: "thread.metadata.update",
+                    commandId: "reset-team",
+                    threadId: v2ThreadId,
+                    agentTeamId: "auto",
+                  },
+                ]
+              : [],
+          );
+
+          yield* createThread({ ...newThread, threadId: v2ThreadId, agentTeamId: "team-web" });
+          for (const bootstrap of [
+            { createThread: { ...newThread, createdAt: "2026-12-12T00:00:00.000Z" } },
+            { prepareWorktree: { projectCwd: "/workspace/project", baseBranch: "main" } },
+          ]) {
+            yield* startThreadTurn({
+              threadId: v2ThreadId,
+              message: {
+                messageId: MessageId.make("message-team"),
+                role: "user",
+                text: "Start",
+                attachments: [],
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              bootstrap: { ...bootstrap, agentTeamId: "team-web" },
+            });
+          }
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        const sent = advertiseAgentTeams ? "team-web" : undefined;
+        expect(commands.at(-1)).toMatchObject({ type: "thread.create" });
+        expect((commands.at(-1) as { agentTeamId?: string }).agentTeamId).toBe(sent);
+        expect(
+          launches.map(({ reuseExistingThread, agentTeamId }) => [
+            reuseExistingThread,
+            agentTeamId,
+          ]),
+        ).toEqual([
+          [undefined, sent],
+          [true, sent],
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   it.effect("sends title seed and delivery intent without fetching the full projection", () =>

@@ -1023,6 +1023,39 @@ it.effect("a rejected initial message leaves no title change and no new thread",
   }),
 );
 
+it.effect("a launch sets the team on a new thread, and on an empty one it reuses", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launch = (name: string, agentTeamId: string | undefined, reuseExistingThread = false) =>
+        launches.launch({
+          ...launchInput({
+            command: `launch:team:${name}:${reuseExistingThread}`,
+            thread: `thread:team:${name}`,
+            ...(reuseExistingThread ? { message: `Start ${name}` } : {}),
+          }),
+          ...(agentTeamId === undefined ? {} : { agentTeamId }),
+          reuseExistingThread,
+        });
+      const teamOf = (name: string) =>
+        threads
+          .getThreadProjection(ThreadId.make(`thread:team:${name}`))
+          .pipe(Effect.map(({ thread }) => thread.agentTeamId));
+
+      yield* launch("plain", undefined);
+      yield* launch("picked", "team-web");
+      assert.deepEqual([yield* teamOf("plain"), yield* teamOf("picked")], [undefined, "team-web"]);
+
+      // A draft launch that names no team keeps what the thread already has.
+      yield* launch("picked", undefined, true);
+      yield* launch("plain", "solo", true);
+      assert.deepEqual([yield* teamOf("plain"), yield* teamOf("picked")], ["solo", "team-web"]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 // Stands `projectId` in for a plain folder, not a Git repository, so Git fails
 // there with the error a real one raises. It is the Scratch project unless
 // `scratch` is false.

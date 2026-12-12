@@ -550,6 +550,38 @@ describe("compact shell wire codec", () => {
     );
   });
 
+  it("carries each thread's team choice, and a patch can change it or reset it to auto", () => {
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 9,
+      projects: [makeProjectShell(projectA)],
+      threads: [
+        makeFullThreadShell("thread:team-unset"),
+        makeFullThreadShell("thread:team-web", { agentTeamId: "team-web" }),
+        makeFullThreadShell("thread:team-solo", { agentTeamId: "solo" }),
+      ],
+      archivedThreads: [],
+    };
+    const wire = JSON.parse(
+      JSON.stringify(encodeHttp({ ...snapshot, compactShell: true, idTable: true })),
+    ) as { readonly threads: ReadonlyArray<Record<string, unknown>> };
+    expect("agentTeamId" in wire.threads[0]!).toBe(false);
+    expect(decodeHttp(wire)).toEqual(snapshot);
+
+    for (const agentTeamId of ["team-web", "auto"]) {
+      const patched: OrchestrationV2ShellStreamItem = {
+        kind: "thread.patched",
+        sequence: 10,
+        location: "active",
+        threadId: snapshot.threads[1]!.id,
+        patch: { agentTeamId },
+      };
+      expect(decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(patched))))).toEqual(
+        patched,
+      );
+    }
+  });
+
   it("preserves pullRequests (omitted, explicit [], and non-empty) across compact round-trips", () => {
     const { pullRequests: _omitted, ...omitted } = makeFullThreadShell("thread:prs-omitted");
     const empty = makeFullThreadShell("thread:prs-empty", { pullRequests: [] });
