@@ -75,12 +75,45 @@ const teamsHarness = (name: string, agentTeams: ReadonlyArray<AgentTeam> = [care
       const h = yield* use;
       const lead = h.thread("lead");
       yield* h.create("lead");
-      const choose = (agentTeamId: string) =>
+      const choose = (agentTeamId: string, threadId = lead) =>
         h.orchestrator.dispatch({
           type: "thread.metadata.update",
           commandId: h.commandId("choose"),
-          threadId: lead,
+          threadId,
           agentTeamId,
+        });
+      /** Sends as the user, without starting a turn. */
+      const send = (
+        text: string,
+        type: "defer_start" | "queue_after_active",
+        threadId: ThreadId = lead,
+      ) =>
+        h.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: h.commandId("send"),
+          threadId,
+          messageId: MessageId.make(`message:waiting:${text}`),
+          text,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type },
+        });
+      /** Ends the thread's turn and returns the prompt of the queued one that starts next. */
+      const startNext = (threadId: ThreadId = lead) =>
+        Effect.gen(function* () {
+          const starting = yield* h.watch(
+            (event) =>
+              event.threadId === threadId &&
+              event.type === "run.updated" &&
+              event.payload.status === "starting",
+          );
+          const running = yield* h.providerTurnRunning(threadId);
+          yield* h.endTurn(threadId);
+          yield* Fiber.join(starting);
+          yield* h.untilRunning(threadId, running);
+          return h.prompts(threadId).at(-1);
         });
       /** Delegates as the lead's agent and starts the child's turn. */
       const delegate = (args: Record<string, unknown>, parent = lead) =>
@@ -107,16 +140,28 @@ const teamsHarness = (name: string, agentTeams: ReadonlyArray<AgentTeam> = [care
           yield* Fiber.join(woken);
           yield* h.untilRunning(lead, running);
         });
-      const warnings = h.orchestrator
-        .getThreadProjection(lead)
-        .pipe(
-          Effect.map(({ turnItems }) =>
-            turnItems.flatMap((item) =>
-              item.type === "system_notice" && item.level === "warning" ? [item.message] : [],
+      const warningsIn = (threadId: ThreadId) =>
+        h.orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.flatMap((item) =>
+                item.type === "system_notice" && item.level === "warning" ? [item.message] : [],
+              ),
             ),
-          ),
-        );
-      return { ...h, lead, choose, delegate, endChild, warnings };
+          );
+      const warnings = warningsIn(lead);
+      return {
+        ...h,
+        lead,
+        choose,
+        send,
+        startNext,
+        delegate,
+        endChild,
+        warnings,
+        warningsIn,
+      };
     });
     return { layer, scenario };
   });
@@ -323,32 +368,8 @@ describe("agent teams", () => {
       const { layer, scenario } = yield* teamsHarness("agent-teams-waiting");
       yield* Effect.gen(function* () {
         const h = yield* scenario;
-        const send = (text: string, type: "defer_start" | "queue_after_active") =>
-          h.orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: h.commandId("send"),
-            threadId: h.lead,
-            messageId: MessageId.make(`message:waiting:${text}`),
-            text,
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type },
-          });
-        const startNext = Effect.gen(function* () {
-          const starting = yield* h.watch(
-            (event) => event.type === "run.updated" && event.payload.status === "starting",
-          );
-          const running = yield* h.providerTurnRunning(h.lead);
-          yield* h.endTurn(h.lead);
-          yield* Fiber.join(starting);
-          yield* h.untilRunning(h.lead, running);
-          return h.prompts(h.lead).at(-1);
-        });
-
         // Nobody chose a team yet, so this message goes out on Auto.
-        yield* send("Look around.", "defer_start");
+        yield* h.send("Look around.", "defer_start");
         yield* h.choose("careful");
         const preparing = (yield* h.runs(h.lead))[0]!;
         assert.equal(preparing.status, "preparing");
@@ -362,15 +383,15 @@ describe("agent teams", () => {
         yield* h.untilRunning(h.lead, running);
         assert.equal(h.prompts(h.lead)[0], "Look around.");
 
-        yield* send("Fix the importer.", "queue_after_active");
-        yield* send("Fix the docs.", "queue_after_active");
+        yield* h.send("Fix the importer.", "queue_after_active");
+        yield* h.send("Fix the docs.", "queue_after_active");
         yield* h.choose("solo");
-        yield* send("Fix the exporter.", "queue_after_active");
-        assert.include(yield* startNext, "Required: `review`");
+        yield* h.send("Fix the exporter.", "queue_after_active");
+        assert.include(yield* h.startNext(), "Required: `review`");
         // A team deleted meanwhile is refused, not swapped for what the thread is set to now.
         yield* h.settings.updateSettings({ agentTeams: [] });
-        assert.include(yield* startNext, "no longer exists");
-        assert.include(yield* startNext, "to Solo");
+        assert.include(yield* h.startNext(), "no longer exists");
+        assert.include(yield* h.startNext(), "to Solo");
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -435,6 +456,141 @@ describe("agent teams", () => {
 
         yield* h.untilRunning(h.lead, running);
         yield* h.delegate({ task: "Review the diff.", role: "review" });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("the user's choice in a delegated child holds there, and goes no further", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-child-choice");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const { child } = yield* h.delegate({ task: "Review the diff.", role: "review" });
+        yield* h.endTurn(h.lead);
+        yield* h.send("Look again.", "queue_after_active", child);
+        yield* h.choose("careful", child);
+        yield* h.send("Fix what you found.", "queue_after_active", child);
+        yield* h.choose("solo", child);
+        yield* h.send("Now the docs.", "queue_after_active", child);
+        yield* h.choose("auto", child);
+        yield* h.send("And the tests.", "queue_after_active", child);
+
+        // Sent before the choice, so it stays on Auto like the delegated task itself.
+        assert.notInclude(yield* h.startNext(child), "<agent_team>");
+        const led = yield* h.startNext(child);
+        assert.include(led, "Required: `review`");
+        assert.include(led, INSTRUCTIONS);
+        assert.deepEqual(
+          (yield* h.runs(child)).slice(0, 3).map((run) => run.agentTeam?.id),
+          [undefined, undefined, "careful"],
+        );
+        const asChild = (args: Record<string, unknown>) =>
+          h.invokeAs(child, "delegate_task", { task: "Help.", mode: "async", ...args });
+        assert.include(refusedMessage(yield* asChild({ role: "design" })), "no `design` member");
+        const alone = yield* h.startNext(child);
+        assert.match((yield* h.warningsIn(child)).join(), /review \(not used\)/u);
+        assert.include(alone, "to Solo");
+        assert.include(alone, INSTRUCTIONS);
+        assert.include(refusedMessage(yield* asChild({})), "to Solo");
+        const back = yield* h.startNext(child);
+        assert.include(back, "no longer apply");
+        assert.include(back, INSTRUCTIONS);
+
+        yield* h.choose("careful", child);
+        yield* h.send("And the changelog.", "queue_after_active", child);
+        yield* h.startNext(child);
+        const { child: grandchild } = yield* h.delegate({ task: "Check it." }, child);
+        assert.deepEqual(h.latestTurn(grandchild).turn.modelSelection, reviewerModel);
+        const below = yield* h.orchestrator.getThreadProjection(grandchild);
+        assert.equal(below.thread.agentTeamId, undefined);
+        assert.equal(below.runs[0]?.agentTeamId, undefined);
+        assert.notInclude(h.prompts(grandchild)[0], "<agent_team>");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a lead's message to a running member runs as the member the user saved", () =>
+    Effect.gen(function* () {
+      const other: AgentTeam = {
+        id: "other",
+        name: "Other",
+        members: [{ role: "review", name: "Reviewer", modelSelection, required: false }],
+      };
+      const { layer, scenario } = yield* teamsHarness("agent-teams-lead-send", [careful, other]);
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const { child } = yield* h.delegate({ task: "Review the diff.", role: "review" });
+        const configure = (selection: ModelSelection) =>
+          h
+            .invokeAs(h.lead, "t3_thread_configure", { threadId: child, modelSelection: selection })
+            .pipe(Effect.map((result) => assert.notEqual(result.isError, true)));
+        const sendAsLead = (message: string, mode = "queue") =>
+          h.invokeAs(h.lead, "t3_thread_send", { threadId: child, message, mode });
+
+        yield* configure(modelSelection);
+        for (const mode of ["queue", "auto", "restart"]) {
+          const refused = yield* sendAsLead("Look again.", mode);
+          assert.include(refusedMessage(refused), "only the user can change", mode);
+        }
+        yield* configure(reviewerModel);
+        const setMode = (runtimeMode: RuntimeMode) =>
+          h.orchestrator.dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: h.commandId("mode"),
+            threadId: child,
+            runtimeMode,
+          });
+        yield* setMode("full-access");
+        assert.include(
+          refusedMessage(yield* sendAsLead("Look again.")),
+          "approval-required at most",
+        );
+        yield* setMode("approval-required");
+        assert.lengthOf(yield* h.runs(child), 1);
+
+        // What was accepted stays on the member's model, whatever the lead sets afterwards.
+        assert.notEqual((yield* sendAsLead("Look again.")).isError, true);
+        yield* configure(modelSelection);
+
+        yield* h.choose("solo");
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, "Finish alone.");
+        assert.include(refusedMessage(yield* sendAsLead("One more.")), "to Solo");
+        assert.deepEqual(
+          (yield* h.runs(child)).map((run) => run.status),
+          ["running", "queued"],
+        );
+
+        // A member at work belongs to the team that started it, not to the lead's next one.
+        yield* h.choose("other");
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, "Fix the exporter.");
+        assert.notEqual((yield* sendAsLead("And the exporter.")).isError, true);
+        yield* h.endTurn(h.lead);
+        for (const message of ["Look again.", "And the exporter."]) {
+          assert.include(yield* h.startNext(child), message);
+          assert.deepEqual(h.latestTurn(child).turn.modelSelection, reviewerModel);
+        }
+
+        // Once it is done, the next message is new work for the lead's own team, and held to it.
+        yield* h.endChild(child);
+        yield* configure(modelSelection);
+        assert.include(refusedMessage(yield* sendAsLead("Again.")), "only the user can change");
+        yield* configure(reviewerModel);
+        const running = yield* h.providerTurnRunning(child);
+        const followUp = yield* sendAsLead("Again.");
+        assert.property(followUp.structuredContent, "taskId");
+        yield* h.untilRunning(child, running);
+        yield* configure(modelSelection);
+        for (const mode of ["queue", "auto", "restart"]) {
+          const refused = yield* sendAsLead("And again.", mode);
+          assert.include(refusedMessage(refused), "only the user can change", mode);
+        }
+        assert.lengthOf(yield* h.runs(child), 4);
       }).pipe(Effect.provide(layer));
     }),
   );

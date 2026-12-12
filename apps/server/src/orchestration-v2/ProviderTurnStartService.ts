@@ -588,7 +588,7 @@ export const layer: Layer.Layer<
       message: OrchestrationV2ConversationMessage,
       input: Pick<Parameters<typeof AgentTeams.keptAgentTeam>[0], "run" | "runs">,
     ) {
-      const kept = AgentTeams.keptAgentTeam({ ...input, thread, message });
+      const kept = AgentTeams.keptAgentTeam({ ...input, message });
       if (kept !== undefined || thread.agentTeamId === undefined) return kept ?? {};
       const { agentTeams } = yield* serverSettings.getSettings;
       return AgentTeams.chosenAgentTeam(message.agentTeamId ?? thread.agentTeamId, agentTeams);

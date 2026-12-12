@@ -34,13 +34,15 @@ In a thread with a team:
 
 - A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
 - A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
+- The agent's later messages to a member are held to the same model, options and permissions, whether the member is still working or done. If the member's thread was switched to something else, they are refused.
 - Only the member sees its instructions. People watching through a guest link do not.
 - The agent is told to use every **Required** member for each message you send, and the others when useful. If the work ends without a required member finishing its part, the conversation shows an **Agent team incomplete** warning. Nothing restarts on its own: check the answer, or ask for the missing role.
 
 Good to know:
 
-- Work in progress keeps the team it started with. If you change or edit the team meanwhile, results that come back to the agent still use the old one.
+- Work in progress keeps the team it started with. If you change or edit the team meanwhile, results that come back to the agent still use the old one. After a switch to Solo, a member already at work finishes, but the agent cannot queue more for it.
 - A fork or side chat starts on **Auto**, whatever its source used. Pick the team again if you want it there.
+- A delegated subagent also starts on **Auto**. Pick Solo or a team in its own composer and it applies to that subagent's next messages, whether from you or the agent that started it, on top of any instructions it has as a member. The subagents it starts are on **Auto** again.
 - Required means the member finished a task in that role, not that T3 Code judged its work. A quick question counts as work too, so it can also end with the warning.
 - T3 Code tells the agent not to use its provider's own subagents with a team or Solo, but cannot block them.
 - Teams and Solo do not delegate to linked machines. Switch to **Auto** for that.

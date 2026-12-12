@@ -53,14 +53,12 @@ const task = (
 });
 
 describe("keptAgentTeam", () => {
-  const root = { lineage: { parentThreadId: null, relationshipToParent: null } } as never;
   const source = run(1, named);
 
   it("takes the thread's choice only for a new task", () => {
     const next = run(2, { status: "starting", startedAt: null });
-    const kept = (message: object, fields: Partial<OrchestrationV2Run> = {}, thread = root) =>
+    const kept = (message: object, fields: Partial<OrchestrationV2Run> = {}) =>
       keptAgentTeam({
-        thread,
         run: { ...next, ...fields },
         runs: [source, next],
         message: { creationSource: "web", ...message },
@@ -75,7 +73,6 @@ describe("keptAgentTeam", () => {
     ).toEqual(followed);
     // A steer that restarts the running turn leaves the run's own team in place.
     expect(kept({}, { startedAt })).toEqual({});
-    expect(kept({}, {}, { lineage: { relationshipToParent: "subagent" } } as never)).toEqual({});
   });
 });
 

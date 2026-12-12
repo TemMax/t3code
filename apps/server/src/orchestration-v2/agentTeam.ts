@@ -64,10 +64,9 @@ export function chosenAgentTeam(
 /**
  * The team a starting run already has, or undefined when it takes its message's choice. A restarted
  * turn keeps its own; a wake or a continuation keeps the one of the run it follows, so a choice
- * made meanwhile waits for the next message. A delegated child never has one.
+ * made meanwhile waits for the next message.
  */
 export function keptAgentTeam(input: {
-  readonly thread: Pick<OrchestrationV2AppThread, "lineage">;
   readonly run: OrchestrationV2Run;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly message: Pick<
@@ -76,9 +75,7 @@ export function keptAgentTeam(input: {
   >;
 }): RunAgentTeam | undefined {
   const { run, runs, message } = input;
-  if (run.startedAt !== null || input.thread.lineage.relationshipToParent === "subagent") {
-    return {};
-  }
+  if (run.startedAt !== null) return {};
   const followedRunId =
     run.restartContinuationOfRunId ??
     run.usageLimitContinuationOfRunId ??
@@ -190,7 +187,7 @@ const TEAM_UNSETTLED =
 
 /**
  * A turn takes its team as it starts, so until then its run says nothing about who may work for it.
- * Only a thread that never chose a team, as a delegated child, is known to start on Auto.
+ * Only a thread that never chose a team, as a new delegated child, is known to start on Auto.
  */
 const teamUnsettled = (
   thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
@@ -200,24 +197,27 @@ const teamUnsettled = (
 const SOLO_DELEGATION_REFUSED =
   "The user set this thread to Solo, so it starts no subagents. Do the work yourself.";
 
+/** Why `run` may start no subagent work at all, whoever would do it. */
+export function delegationRefusal(
+  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
+  run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
+): string | undefined {
+  if (teamUnsettled(thread, run)) return TEAM_UNSETTLED;
+  if (run.agentTeamId === AGENT_TEAM_SOLO) return SOLO_DELEGATION_REFUSED;
+  return usesNamedTeam(run) && run.agentTeam === undefined
+    ? "The agent team chosen for this thread no longer exists, so nothing was delegated. Ask the user to pick another team."
+    : undefined;
+}
+
 /** Who may take a task delegated from `run`. */
 export function teamDelegation(
   thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
   run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
   requestedRole: OrchestratorMcpTaskRole | undefined,
 ): TeamDelegation {
-  if (teamUnsettled(thread, run)) return { type: "refused", reason: TEAM_UNSETTLED };
-  if (run.agentTeamId === AGENT_TEAM_SOLO) {
-    return { type: "refused", reason: SOLO_DELEGATION_REFUSED };
-  }
-  if (!usesNamedTeam(run)) return { type: "unrestricted" };
-  if (run.agentTeam === undefined) {
-    return {
-      type: "refused",
-      reason:
-        "The agent team chosen for this thread no longer exists, so nothing was delegated. Ask the user to pick another team.",
-    };
-  }
+  const reason = delegationRefusal(thread, run);
+  if (reason !== undefined) return { type: "refused", reason };
+  if (run.agentTeam === undefined) return { type: "unrestricted" };
   const role = requestedRole ?? "general";
   const member = run.agentTeam.members.find((candidate) => candidate.role === role);
   return member === undefined
