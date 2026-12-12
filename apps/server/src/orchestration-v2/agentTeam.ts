@@ -258,6 +258,21 @@ export function conflictsWithMember(
 export const memberConflictRefusal = (member: AgentTeamMember) =>
   `The \`${member.role}\` member of this thread's agent team runs ${member.modelSelection.model} on ${member.modelSelection.instanceId} with its own options, which only the user can change. Call delegate_task with this role and no target.`;
 
+/** Why an agent may not set `modelSelection` on a thread still doing the work `run` gave to `role`. */
+export function memberModelChangeRefusal(
+  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
+  run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
+  role: OrchestratorMcpTaskRole | undefined,
+  modelSelection: ModelSelection,
+): string | undefined {
+  const delegation = teamDelegation(thread, run, role);
+  if (delegation.type !== "member") return undefined;
+  const { member } = delegation;
+  return modelSelectionsEqual(modelSelection, member.modelSelection)
+    ? undefined
+    : `This thread has unfinished work as the \`${member.role}\` member of an agent team. Until that ends it runs ${member.modelSelection.model} on ${member.modelSelection.instanceId} with its own options, which only the user can change.`;
+}
+
 export const narrowerRuntimeMode = (mode: RuntimeMode, limit: RuntimeMode | undefined) =>
   limit !== undefined && runtimeModeRank(limit) < runtimeModeRank(mode) ? limit : mode;
 

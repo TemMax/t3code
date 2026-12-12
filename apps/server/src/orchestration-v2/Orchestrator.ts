@@ -158,6 +158,7 @@ import {
 import {
   acceptedAgentTeamId,
   delegationRefusal,
+  memberModelChangeRefusal,
   refuseTeamMismatch,
   usesNamedTeam,
 } from "./agentTeam.ts";
@@ -12345,6 +12346,58 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  /**
+   * A model change reaches a running turn at once, so no agent may move a team's member off its
+   * saved model while the member has unfinished work. The team that work started with decides.
+   */
+  const holdMemberToSavedModel = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "thread.model-selection.set" | "provider.switch" }
+    >,
+  ) {
+    // Only a caller acting for an agent has a limit. The user's own clients have none.
+    if ((yield* DispatchModeLimit) === undefined) return;
+    const child = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    const parentThreadId = child.lineage.parentThreadId;
+    if (child.lineage.relationshipToParent !== "subagent" || parentThreadId === null) return;
+    const refusal = yield* Effect.gen(function* () {
+      const { runs } = yield* projectionStore.getThreadRecords(child.id, ["runs"], {
+        runStatuses: ["queued", "preparing", "starting", "running"],
+      });
+      // A message held in the queue outlives its task's result, so its run names the task too.
+      const originalTaskId =
+        child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined;
+      const runTaskIds = runs.flatMap((run) => run.delegatedTaskId ?? originalTaskId ?? []);
+      const parent = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentChildThreadIds: [child.id],
+        omitSettledSubagents: { except: runTaskIds },
+      });
+      for (const task of parent.subagents) {
+        const unfinished =
+          runTaskIds.includes(task.id) ||
+          (task.result === null && task.cancelledRunId === undefined);
+        if (task.origin !== "app_owned" || task.runId === null || !unfinished) continue;
+        const startedBy = yield* projectionStore.getRun(parentThreadId, task.runId);
+        const refusal =
+          startedBy === undefined
+            ? undefined
+            : memberModelChangeRefusal(parent.thread, startedBy, task.role, command.modelSelection);
+        if (refusal !== undefined) return refusal;
+      }
+      return undefined;
+    }).pipe(mapDispatchError(command));
+    if (refusal !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: refusal,
+      });
+    }
+  });
+
   const recordSubagentFollowup = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -18877,8 +18930,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.workspace.move":
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
+        yield* dispatchThreadMutation(command, events, effects);
+        break;
       case "thread.model-selection.set":
       case "provider.switch":
+        yield* holdMemberToSavedModel(command);
         yield* dispatchThreadMutation(command, events, effects);
         break;
       case "thread.metadata.update": {

@@ -35,6 +35,7 @@ In a thread with a team:
 - A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
 - A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
 - The agent's later messages to a member are held to the same model, options and permissions, whether the member is still working or done. If the member's thread was switched to something else, they are refused.
+- No agent can switch the model or options of a member's thread while the member has unfinished or queued work. You still can, in the member's own composer.
 - Only the member sees its instructions. People watching through a guest link do not.
 - The agent is told to use every **Required** member for each message you send, and the others when useful. If the work ends without a required member finishing its part, the conversation shows an **Agent team incomplete** warning. Nothing restarts on its own: check the answer, or ask for the missing role.
 
