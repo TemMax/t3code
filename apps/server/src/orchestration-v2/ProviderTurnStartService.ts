@@ -14,6 +14,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
@@ -583,13 +584,14 @@ export const layer: Layer.Layer<
     );
 
     const bindAgentTeam = Effect.fn("ProviderTurnStartService.bindAgentTeam")(function* (
-      { agentTeamId }: OrchestrationV2AppThread,
-      input: Parameters<typeof AgentTeams.keptAgentTeam>[0],
+      thread: OrchestrationV2AppThread,
+      message: OrchestrationV2ConversationMessage,
+      input: Pick<Parameters<typeof AgentTeams.keptAgentTeam>[0], "run" | "runs">,
     ) {
-      const kept = AgentTeams.keptAgentTeam(input);
-      if (kept !== undefined || agentTeamId === undefined) return kept ?? {};
+      const kept = AgentTeams.keptAgentTeam({ ...input, thread, message });
+      if (kept !== undefined || thread.agentTeamId === undefined) return kept ?? {};
       const { agentTeams } = yield* serverSettings.getSettings;
-      return AgentTeams.chosenAgentTeam(agentTeamId, agentTeams);
+      return AgentTeams.chosenAgentTeam(message.agentTeamId ?? thread.agentTeamId, agentTeams);
     });
 
     /**
@@ -2658,12 +2660,7 @@ export const layer: Layer.Layer<
       };
       const runningRun: OrchestrationV2Run = {
         ...run,
-        ...(yield* bindAgentTeam(projection.thread, {
-          thread: projection.thread,
-          run,
-          runs: projection.runs,
-          message,
-        })),
+        ...(yield* bindAgentTeam(projection.thread, message, { run, runs: projection.runs })),
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,

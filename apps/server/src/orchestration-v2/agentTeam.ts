@@ -4,11 +4,13 @@ import {
   type AgentTeam,
   type AgentTeamMember,
   isOrchestrationV2WorkActive,
+  type MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
   OrchestratorMcpFailure,
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskRole,
@@ -39,7 +41,19 @@ export const usesNamedTeam = (run: RunAgentTeam) =>
 /** The run that took the task `run` works on. */
 const teamTaskRunId = (run: OrchestrationV2Run): RunId => run.agentTeamTaskRunId ?? run.id;
 
-/** What the thread chose, as its turn starts: the team itself, so a later edit leaves the turn alone. */
+/**
+ * The choice an accepted message runs with, whatever the thread is set to once its turn starts. One
+ * sent again under its id, as a steer the agent never read, keeps its first.
+ */
+export const acceptedAgentTeamId = (
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  messageId: MessageId,
+): string =>
+  projection.messages.find((message) => message.id === messageId)?.agentTeamId ??
+  projection.thread.agentTeamId ??
+  AGENT_TEAM_AUTO;
+
+/** What the message was sent with, as its turn starts: the team itself, so a later edit leaves the turn alone. */
 export function chosenAgentTeam(
   agentTeamId: string,
   teams: ReadonlyArray<AgentTeam>,
@@ -48,7 +62,7 @@ export function chosenAgentTeam(
 }
 
 /**
- * The team a starting run already has, or undefined when it takes the thread's choice. A restarted
+ * The team a starting run already has, or undefined when it takes its message's choice. A restarted
  * turn keeps its own; a wake or a continuation keeps the one of the run it follows, so a choice
  * made meanwhile waits for the next message. A delegated child never has one.
  */

@@ -155,7 +155,7 @@ import {
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
-import { refuseTeamMismatch } from "./agentTeam.ts";
+import { acceptedAgentTeamId, refuseTeamMismatch } from "./agentTeam.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
   ContextHandoffServiceV2,
@@ -8262,6 +8262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           ...(input.groupQuestions === undefined ? {} : { groupQuestions: input.groupQuestions }),
+          agentTeamId: acceptedAgentTeamId(input.projection, input.messageId),
           id: input.messageId,
           threadId: input.command.threadId,
           runId: messageInput.runId,
@@ -10176,6 +10177,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        agentTeamId: acceptedAgentTeamId(projection, command.messageId),
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -10608,6 +10610,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        agentTeamId: acceptedAgentTeamId(projection, command.messageId),
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -11461,6 +11464,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...(groupQuestions === undefined ? {} : { groupQuestions }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+      agentTeamId: acceptedAgentTeamId(projection, command.messageId),
       id: command.messageId,
       threadId: command.threadId,
       runId,

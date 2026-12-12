@@ -1039,11 +1039,11 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
-  /** The thread's choice when the turn started. A later change reaches only the next turn. */
+  /** The choice its message was sent with. A later change reaches only the next message. */
   agentTeamId: Schema.optional(ThreadAgentTeamId),
   /**
-   * The team as it was then, so later edits leave this turn alone. An unreadable one drops.
-   * It holds the members' private instructions, so the server never sends it to a client.
+   * The team as it was when the turn started, so later edits leave this turn alone. An unreadable
+   * one drops. It holds the members' private instructions, so the server never sends it to a client.
    */
   agentTeam: ForwardCompatibleOptional(AgentTeam),
   /** On an automatic follow-up, the run that took the task; its team's roles count across them. */
@@ -1803,6 +1803,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
+  /** The thread's choice when this message was accepted. Absent on one from before this field. */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   /** Questions group workers asked their lead in this message, one entry per asking worker. */

@@ -22,7 +22,7 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## Choose who the agent delegates to
 
-Pick an option under the composer. It applies to the thread and takes effect with your next message.
+Pick an option under the composer. It applies to the thread and takes effect with your next message. Messages you already sent keep the option they were sent with, even while they wait in the queue.
 
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.

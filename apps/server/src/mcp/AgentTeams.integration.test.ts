@@ -318,6 +318,63 @@ describe("agent teams", () => {
     }),
   );
 
+  it.live("a message waiting to start keeps the choice it was sent with", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-waiting");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const send = (text: string, type: "defer_start" | "queue_after_active") =>
+          h.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: h.commandId("send"),
+            threadId: h.lead,
+            messageId: MessageId.make(`message:waiting:${text}`),
+            text,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type },
+          });
+        const startNext = Effect.gen(function* () {
+          const starting = yield* h.watch(
+            (event) => event.type === "run.updated" && event.payload.status === "starting",
+          );
+          const running = yield* h.providerTurnRunning(h.lead);
+          yield* h.endTurn(h.lead);
+          yield* Fiber.join(starting);
+          yield* h.untilRunning(h.lead, running);
+          return h.prompts(h.lead).at(-1);
+        });
+
+        // Nobody chose a team yet, so this message goes out on Auto.
+        yield* send("Look around.", "defer_start");
+        yield* h.choose("careful");
+        const preparing = (yield* h.runs(h.lead))[0]!;
+        assert.equal(preparing.status, "preparing");
+        const running = yield* h.providerTurnRunning(h.lead);
+        yield* h.orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: h.commandId("release"),
+          threadId: h.lead,
+          runId: preparing.id,
+        });
+        yield* h.untilRunning(h.lead, running);
+        assert.equal(h.prompts(h.lead)[0], "Look around.");
+
+        yield* send("Fix the importer.", "queue_after_active");
+        yield* send("Fix the docs.", "queue_after_active");
+        yield* h.choose("solo");
+        yield* send("Fix the exporter.", "queue_after_active");
+        assert.include(yield* startNext, "Required: `review`");
+        // A team deleted meanwhile is refused, not swapped for what the thread is set to now.
+        yield* h.settings.updateSettings({ agentTeams: [] });
+        assert.include(yield* startNext, "no longer exists");
+        assert.include(yield* startNext, "to Solo");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.live("a turn that has yet to take its team delegates nothing new", () =>
     Effect.gen(function* () {
       const { layer, scenario } = yield* teamsHarness("agent-teams-unsettled");
