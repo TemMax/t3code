@@ -15,7 +15,16 @@ import {
   type AgentTeamChoice,
 } from "../../agentTeams";
 import {
+  opensWithTeamSkill,
+  teamSkillProblem,
+  teamSkillProblemText,
+  withoutTeamSkill,
+  withTeamSkill,
+  type TeamSkillContext,
+} from "../../agentTeamSkill";
+import {
   composerTargetKey,
+  composerTeamSkillOf,
   type ComposerThreadTarget,
   useComposerDraftStore,
 } from "../../composerDraftStore";
@@ -35,6 +44,16 @@ export interface ComposerAgentTeamOption {
   readonly warning: string | null;
 }
 
+/** The skill the chosen team offers. It runs only in a message the user adds it to. */
+export interface ComposerTeamSkill {
+  readonly name: string;
+  /** The message already opens with it. */
+  readonly added: boolean;
+  /** Why it can't run now, so it can't be added. */
+  readonly blockReason: string | null;
+  readonly onToggle: () => void;
+}
+
 export interface ComposerAgentTeam {
   readonly environmentId: EnvironmentId;
   readonly selectedId: string;
@@ -42,6 +61,8 @@ export interface ComposerAgentTeam {
   /** False on an older server, where only going back to Auto makes sense. */
   readonly supported: boolean;
   readonly options: ReadonlyArray<ComposerAgentTeamOption>;
+  /** Null when the choice offers none, or the environment's server doesn't keep them. */
+  readonly skill: ComposerTeamSkill | null;
   readonly disabled: boolean;
   readonly onSelect: (agentTeamId: string) => void;
 }
@@ -62,6 +83,8 @@ export function useComposerAgentTeam(input: {
   readonly getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   readonly onProviderModelSelect: ChatComposerProps["onProviderModelSelect"];
   readonly onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
+  readonly skillContext: TeamSkillContext;
+  readonly onPromptEdit: (edit: (prompt: string) => string) => void;
   readonly disabled: boolean;
 }): ComposerAgentTeam | null {
   const {
@@ -72,6 +95,7 @@ export function useComposerAgentTeam(input: {
     lockedProvider,
     lockedContinuationGroupKey,
     getModelDisabledReason,
+    skillContext,
   } = input;
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -81,6 +105,16 @@ export function useComposerAgentTeam(input: {
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
   const choice = resolveAgentTeamChoice(selectedId, config);
   const supported = config?.environment.capabilities.agentTeams === true;
+  const skillName =
+    choice.kind === "team" && config?.environment.capabilities.agentTeamStrategies === true
+      ? choice.team.strategySkill
+      : undefined;
+  // Read here, so the team controls don't render again on every keystroke.
+  const skillAdded = useComposerDraftStore(
+    (store) =>
+      skillName !== undefined &&
+      opensWithTeamSkill(store.getComposerDraft(composerDraftTarget)?.prompt ?? "", skillName),
+  );
 
   const leadBlockReason = (team: AgentTeam): string | null => {
     const { lead } = team;
@@ -126,6 +160,29 @@ export function useComposerAgentTeam(input: {
     warning: memberWarning(team),
   }));
 
+  /** Takes out the skill the menu added, never one the user typed, then adds `skill` if given. */
+  const replaceAddedSkill = (skill: string | null) => {
+    const store = useComposerDraftStore.getState();
+    const added = composerTeamSkillOf(store.getComposerDraft(composerDraftTarget));
+    if (added === skill) return;
+    input.onPromptEdit((prompt) => {
+      const rest = added === null ? prompt : withoutTeamSkill(prompt, added);
+      return skill === null ? rest : withTeamSkill(rest, skill);
+    });
+    if (skill !== null) store.setAgentTeamSkill(composerDraftTarget, skill);
+  };
+
+  const onToggleSkill = useStableCallback(() => {
+    if (input.disabled || skillName === undefined) return;
+    cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
+    if (skillAdded) {
+      // Asked for by name, so one the user typed goes too.
+      input.onPromptEdit((prompt) => withoutTeamSkill(prompt, skillName));
+    } else if (teamSkillProblem(skillName, skillContext) === null) {
+      replaceAddedSkill(skillName);
+    }
+  });
+
   const onSelect = useStableCallback((agentTeamId: string) => {
     if (input.disabled) return;
     const option = options.find((candidate) => candidate.team.id === agentTeamId);
@@ -142,7 +199,11 @@ export function useComposerAgentTeam(input: {
       input.onMultipleModelSelectionsChange(null);
     }
     useComposerDraftStore.getState().setAgentTeam(composerDraftTarget, agentTeamId);
+    // The skill was this team's. The next choice starts without one until the user adds it.
+    if (agentTeamId !== selectedId) replaceAddedSkill(null);
   });
+
+  const skillProblem = skillName === undefined ? null : teamSkillProblem(skillName, skillContext);
 
   if (!supported && (choice.kind === "auto" || choice.kind === "unknown")) return null;
   return {
@@ -151,6 +212,18 @@ export function useComposerAgentTeam(input: {
     choice,
     supported,
     options,
+    skill:
+      skillName === undefined
+        ? null
+        : {
+            name: skillName,
+            added: skillAdded,
+            blockReason:
+              skillProblem === null
+                ? null
+                : teamSkillProblemText(skillProblem, skillContext.provider, m),
+            onToggle: onToggleSkill,
+          },
     disabled: input.disabled,
     onSelect,
   };

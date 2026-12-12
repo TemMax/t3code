@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   type AgentTeam,
+  GuestMessageId,
   NodeId,
   type OrchestrationV2DelegatedCompletionTaskDelivery,
   type OrchestrationV2Run,
@@ -8,12 +9,14 @@ import {
   ProviderInstanceId,
   RunId,
   type RuntimeMode,
+  ScheduledTaskId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
+  invokedStrategy,
   keptAgentTeam,
   lastToldAgentTeam,
   missingTeamRoles,
@@ -54,7 +57,8 @@ const task = (
 });
 
 describe("keptAgentTeam", () => {
-  const source = run(1, named);
+  const strategy = { agentTeamStrategy: "orchestration:ship" };
+  const source = run(1, { ...named, ...strategy });
 
   it("takes the thread's choice only for a new task", () => {
     const next = run(2, { status: "starting", startedAt: null });
@@ -64,7 +68,7 @@ describe("keptAgentTeam", () => {
         runs: [source, next],
         message: { creationSource: "web", ...message },
       });
-    const followed = { ...named, agentTeamTaskRunId: source.id };
+    const followed = { ...named, ...strategy, agentTeamTaskRunId: source.id };
     expect(kept({})).toBeUndefined();
     expect(kept({}, { restartContinuationOfRunId: source.id })).toEqual(followed);
     expect(kept({}, { usageLimitContinuationOfRunId: source.id })).toEqual(followed);
@@ -74,6 +78,44 @@ describe("keptAgentTeam", () => {
     ).toEqual(followed);
     // A steer that restarts the running turn leaves the run's own team in place.
     expect(kept({}, { startedAt })).toEqual({});
+  });
+});
+
+describe("invokedStrategy", () => {
+  const strategySkill = "orchestration:ship";
+  const invoked = (change: Partial<Parameters<typeof invokedStrategy>[0]>) =>
+    invokedStrategy(
+      { text: "$orchestration:ship Fix it.", createdBy: "user", creationSource: "web", ...change },
+      { ...team, strategySkill },
+    );
+
+  it.each(["$orchestration:ship", " \n$orchestration:ship Fix it.", "€orchestration:ship Fix it."])(
+    "reads the mention that opens the user's message: %j",
+    (text) => expect(invoked({ text })).toBe(strategySkill),
+  );
+
+  it.each([
+    "Use $orchestration:ship here.",
+    "$orchestration:ship-it Fix it.",
+    "$orchestration:auto-ship then $orchestration:ship",
+    "$orchestration:ship.",
+    "/orchestration:ship Fix it.",
+  ])("leaves every other mention alone: %j", (text) => expect(invoked({ text })).toBeUndefined());
+
+  it("ignores text the user did not send as a message of their own", () => {
+    const others: ReadonlyArray<Parameters<typeof invoked>[0]> = [
+      { createdBy: "agent", creationSource: "mcp" },
+      { creationSource: "server" },
+      { scheduledTaskId: ScheduledTaskId.make("task:nightly") },
+      {
+        context: {
+          version: 1,
+          records: [],
+          guest: { guestMessageId: GuestMessageId.make("guest:1"), name: "Sam", text: "Fix it." },
+        },
+      },
+    ];
+    expect(others.map(invoked)).toEqual(others.map(() => undefined));
   });
 });
 

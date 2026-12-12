@@ -9,7 +9,7 @@ import {
   type ModelSelection,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { agentTeamModelProblem } from "../../agentTeams";
@@ -35,9 +35,11 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useAgentTeamDialog } from "./AgentTeamDialog";
+import { AGENT_TEAM_TEMPLATES } from "./agentTeamTemplates";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
@@ -69,7 +71,11 @@ export function AgentTeamsSettingsPanel() {
 
 function AgentTeamsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
+  const m = useMessages();
   const { scope } = useSettingsScope();
+  const supportsStrategies =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .agentTeamStrategies === true;
   const loaded = useAtomValue(serverEnvironment.settingsValueAtom(environmentId)) !== null;
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -122,15 +128,42 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
         }
         headerAction={
           <ManagedControl reason={lockedReason}>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!canEdit || atLimit}
-              onClick={dialog.create}
-            >
-              <PlusIcon aria-hidden />
-              <T>New team</T>
-            </Button>
+            <span className="inline-flex items-center gap-1.5">
+              {supportsStrategies ? (
+                <Menu>
+                  <MenuTrigger
+                    render={<Button size="sm" variant="ghost" disabled={!canEdit || atLimit} />}
+                  >
+                    <T context="ready-made agent teams to start from">Templates</T>
+                    <ChevronDownIcon aria-hidden />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    {AGENT_TEAM_TEMPLATES.map((template) => (
+                      <MenuItem
+                        key={template.id}
+                        onClick={() => dialog.createFromTemplate(template)}
+                      >
+                        <span className="max-w-64 min-w-0">
+                          <span className="block">{m(template.name)}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {m(template.description)}
+                          </span>
+                        </span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!canEdit || atLimit}
+                onClick={dialog.create}
+              >
+                <PlusIcon aria-hidden />
+                <T>New team</T>
+              </Button>
+            </span>
           </ManagedControl>
         }
       >
@@ -197,6 +230,13 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
               }
             >
               <ul className="flex flex-wrap gap-1.5 pb-3">
+                {supportsStrategies && team.strategySkill !== undefined ? (
+                  <li className="inline-flex max-w-full">
+                    <Badge variant="outline" className="max-w-full">
+                      <span className="truncate">{gt`Skill: ${{ name: team.strategySkill }}`}</span>
+                    </Badge>
+                  </li>
+                ) : null}
                 {team.members.map((member) => (
                   <MemberBadge
                     key={member.role}

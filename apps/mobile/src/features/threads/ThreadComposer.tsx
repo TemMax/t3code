@@ -1,3 +1,4 @@
+import { mentionsSkill } from "@t3tools/shared/composerInlineTokens";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -5,7 +6,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
+import { offeredTeamSkill, isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
@@ -48,6 +49,7 @@ import { selectThreadAgentTeam } from "../../state/thread-agent-team-selection";
 import { selectThreadModel } from "../../state/thread-model-selection";
 import {
   getComposerDraftSnapshot,
+  changeComposerDraftTeamSkill,
   setComposerDraftText,
   composerContextImportsAtom,
   countComposerDraftAttachmentsAfterSelection,
@@ -751,7 +753,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const teamConfig =
     queuedEdit === null && offersAgentTeams(props.serverConfig) ? props.serverConfig : null;
+  const teamSkill = offeredTeamSkill(teamConfig, agentTeamId);
+  const changeTeamSkill = (change?: { readonly add?: string; readonly remove?: string }) =>
+    changeComposerDraftTeamSkill(composerDraftKey, composerMenu.selection, change);
   const selectTeam = (pick: AgentTeamPick) => {
+    changeTeamSkill();
     if (props.isDraft) {
       updateComposerDraftSettings(composerDraftKey, pick);
       return;
@@ -776,7 +782,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         disabled={
           isSubmissionLocked || (props.connectionState === "connected" && !props.canOperateThread)
         }
+        teamSkill={teamSkill}
+        teamSkillInDraft={teamSkill !== null && mentionsSkill(draftMessage, teamSkill)}
+        skills={composerMenu.skills}
+        skillsScanning={composerMenu.skillsScanning}
+        toolOverrides={props.selectedThread.source.toolOverrides}
         onSelect={selectTeam}
+        onChangeTeamSkill={changeTeamSkill}
       />
     );
 

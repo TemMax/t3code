@@ -18,6 +18,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
@@ -29,7 +30,7 @@ import {
 
 export type RunAgentTeam = Pick<
   OrchestrationV2Run,
-  "agentTeamId" | "agentTeam" | "agentTeamTaskRunId"
+  "agentTeamId" | "agentTeam" | "agentTeamTaskRunId" | "agentTeamStrategy"
 >;
 
 const isAuto = (run: RunAgentTeam) =>
@@ -53,12 +54,49 @@ export const acceptedAgentTeamId = (
   projection.thread.agentTeamId ??
   AGENT_TEAM_AUTO;
 
+type SentMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  | "text"
+  | "context"
+  | "createdBy"
+  | "creationSource"
+  | "scheduledTaskId"
+  | "senderThreadId"
+  | "linkedSender"
+  | "notification"
+>;
+
+/** Sent by the user from a client, not by an agent, a guest, a schedule or T3 Code itself. */
+const isUsersOwnMessage = (message: SentMessage) =>
+  message.createdBy === "user" &&
+  (message.creationSource === "web" || message.creationSource === "mobile") &&
+  message.scheduledTaskId === undefined &&
+  message.senderThreadId === undefined &&
+  message.linkedSender === undefined &&
+  message.notification === undefined &&
+  message.context?.guest === undefined;
+
+/**
+ * The team's strategy skill, when the user's own message opens with it. The provider loads the
+ * skill from that mention; a strategy only saved on the team starts nothing.
+ */
+export function invokedStrategy(
+  message: SentMessage,
+  team: AgentTeam | undefined,
+): string | undefined {
+  if (team?.strategySkill === undefined || !isUsersOwnMessage(message)) return undefined;
+  const mention = message.text.trimStart().matchAll(SKILL_MENTION_PATTERN).next().value;
+  return mention?.index === 0 && mention[2] === team.strategySkill ? team.strategySkill : undefined;
+}
+
 /** What the message was sent with, as its turn starts: the team itself, so a later edit leaves the turn alone. */
 export function chosenAgentTeam(
   agentTeamId: string,
   teams: ReadonlyArray<AgentTeam>,
+  message: SentMessage,
 ): RunAgentTeam {
-  return { agentTeamId, agentTeam: teams.find((team) => team.id === agentTeamId) };
+  const agentTeam = teams.find((team) => team.id === agentTeamId);
+  return { agentTeamId, agentTeam, agentTeamStrategy: invokedStrategy(message, agentTeam) };
 }
 
 /**
@@ -92,14 +130,44 @@ export function keptAgentTeam(input: {
     agentTeamId: followed.agentTeamId,
     agentTeam: followed.agentTeam,
     agentTeamTaskRunId: usesNamedTeam(followed) ? teamTaskRunId(followed) : undefined,
+    agentTeamStrategy: followed.agentTeamStrategy,
   };
 }
 
 const block = (lines: ReadonlyArray<string>) =>
   ["<agent_team>", ...lines, "</agent_team>"].join("\n");
 
+/**
+ * Text the user saved, for the lead. A provider can load a skill wherever its prompt says `$name`,
+ * so saved text loses that sign: only the user's message invokes a skill.
+ */
+const quoted = (text: string) =>
+  JSON.stringify(text.replace(/\p{Sc}(?=[a-zA-Z0-9:_-]*[a-zA-Z])/gu, ""));
+
 const memberList = (members: ReadonlyArray<AgentTeamMember>) =>
-  members.map((member) => `\`${member.role}\` (${JSON.stringify(member.name)})`).join(", ");
+  members.map((member) => `\`${member.role}\` (${quoted(member.name)})`).join(", ");
+
+function memberLine({ role, modelSelection, useWhen }: AgentTeamMember): string {
+  const { instanceId, model, options = [] } = modelSelection;
+  const runsOn = [`${model} on ${instanceId}`, ...options.map(({ id, value }) => `${id}=${value}`)];
+  return `  - \`${role}\`: ${runsOn.join(", ")}.${useWhen ? ` Use when: ${quoted(useWhen)}` : ""}`;
+}
+
+/**
+ * How a strategy skill runs in T3 Code. The skill owns the workflow; this only replaces the way it
+ * starts agents. It names the skill without `$`, which would invoke it again.
+ */
+const strategyLines = (strategy: string, continued: boolean): ReadonlyArray<string> => [
+  continued
+    ? `- This turn continues the task the user started with the \`${strategy}\` skill. Go on from where that workflow stands, and do not start it over.`
+    : `- The user started this task with the \`${strategy}\` skill. Follow it for planning, stages, verification, approvals and when to stop. T3 Code changes only how its agents run:`,
+  "- Every agent it needs is one of the members above, started as a new `delegate_task`. Where it picks a model, seat, route or supervisor, use the member whose role fits, and write that member's model in any plan. Never run its wave runner, or a `claude` or `codex` command, to start agents.",
+  "- Give each task a `teamStep`: `key`, `wave` and a one-line `reason`, plus `after` for the steps it builds on and `attempt` from 2 when you repeat one.",
+  "- Start a step only once the results it needs are in. A running, failed or missing result is not a pass.",
+  "- The last review is a new task on the final changes, so any later edit needs another one. Report only checks that ran, with what they showed.",
+  "- The skill and this team approve nothing. Ask wherever the skill or your own permissions need the user's word.",
+  "- If the skill's instructions did not reach you, or it needs a role, model or permission this team lacks, stop and tell the user what is missing. Do not work around it.",
+];
 
 /**
  * The team the agent last heard about before `run`. A failed or stopped Auto turn may not have
@@ -132,26 +200,28 @@ export function leadTeamContext(
     return previous === undefined || (previous !== "inherited" && isAuto(previous))
       ? ""
       : block([
-          "The user set agent teams to Auto. Earlier team and Solo instructions in this thread no longer apply; use your usual delegation rules.",
+          "The user set agent teams to Auto. Earlier team, strategy and Solo instructions in this thread no longer apply; use your usual delegation rules.",
         ]);
   }
   if (run.agentTeamId === AGENT_TEAM_SOLO) {
     return block([
-      "The user set this thread to Solo. This replaces earlier team instructions and your usual delegation rules.",
+      "The user set this thread to Solo. This replaces earlier team and strategy instructions and your usual delegation rules.",
       "Do all the work yourself: no `delegate_task`, native subagents or agent workflows. A new top-level thread the user asks for is still fine.",
     ]);
   }
   const team = run.agentTeam;
   if (team === undefined) {
     return block([
-      "The agent team the user chose for this thread no longer exists. This replaces earlier team instructions.",
+      "The agent team the user chose for this thread no longer exists. This replaces earlier team and strategy instructions.",
       "Do the work yourself without `delegate_task` or native subagents, and tell the user to pick another team.",
     ]);
   }
   const required = team.members.filter((member) => member.required);
   const optional = team.members.filter((member) => !member.required);
+  const strategy = run.agentTeamStrategy;
+  const earlierStrategy = previous === "inherited" ? undefined : previous?.agentTeamStrategy;
   return block([
-    `The user chose the agent team ${JSON.stringify(team.name)} for this thread. You lead it. This replaces earlier team instructions and your usual delegation rules.`,
+    `The user chose the agent team ${quoted(team.name)} for this thread. You lead it. This replaces earlier team and strategy instructions and your usual delegation rules.`,
     "- Delegate only with `delegate_task`, passing the member's `role`. Omit `target` and `runtimeMode`: T3 Code sets the member's model, options and permissions. No native subagents or agent workflows, even for a member on your own provider.",
     ...(required.length === 0
       ? []
@@ -159,7 +229,16 @@ export function leadTeamContext(
           `- Required: ${memberList(required)}. Each must finish a part of the user's task before you call that task done. Once per task is enough: results you already have for it count.`,
         ]),
     ...(optional.length === 0 ? [] : [`- Optional, when useful: ${memberList(optional)}.`]),
+    "- What each member runs on:",
+    ...team.members.map(memberLine),
     "- If a member is refused or fails, retry that role or tell the user. Never hand its part to another model or claim it took part.",
+    ...(strategy !== undefined
+      ? strategyLines(strategy, run.agentTeamTaskRunId !== undefined)
+      : earlierStrategy !== undefined
+        ? [
+            `- This message did not start the \`${earlierStrategy}\` workflow. Go on with an earlier one only if the message answers a question or approval it asked for. Otherwise this is an ordinary task: do not run or resume that workflow.`,
+          ]
+        : []),
   ]);
 }
 

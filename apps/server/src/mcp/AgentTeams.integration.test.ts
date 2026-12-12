@@ -240,6 +240,132 @@ describe("agent teams", () => {
     }),
   );
 
+  it.live("a strategy starts only from the user's own message and ends with its task", () =>
+    Effect.gen(function* () {
+      const skill = "orchestration:ship";
+      const shipping: AgentTeam = {
+        ...careful,
+        strategySkill: skill,
+        members: [
+          { ...careful.members[0]!, useWhen: "Once the code is done, before $other-skill runs." },
+          careful.members[1]!,
+        ],
+      };
+      const { layer, scenario } = yield* teamsHarness("agent-teams-strategy", [shipping]);
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const latestRun = (threadId = h.lead) =>
+          h.runs(threadId).pipe(Effect.map((runs) => runs.at(-1)!));
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const ordinary = h.prompts(h.lead)[0]!;
+        assert.include(ordinary, "`review`: gpt-5.4-mini on codex, effort=high.");
+        assert.include(ordinary, "before other-skill runs.");
+        assert.notInclude(ordinary, INSTRUCTIONS);
+        assert.notInclude(ordinary, skill);
+        assert.isUndefined((yield* latestRun()).agentTeamStrategy);
+
+        // It is a task of its own, so it waits for the running turn instead of joining it.
+        yield* h.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "mobile",
+          commandId: h.commandId("strategy"),
+          threadId: h.lead,
+          messageId: MessageId.make("message:strategy"),
+          text: `$${skill} Fix the exporter.`,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+        const queued = yield* latestRun();
+        assert.equal(queued.status, "queued");
+        const promoted = yield* h.orchestrator
+          .dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: h.commandId("promote"),
+            threadId: h.lead,
+            queuedRunId: queued.id,
+            targetRunId: h.latestTurn(h.lead).turn.runId,
+          })
+          .pipe(Effect.flip);
+        assert.include("cause" in promoted ? String(promoted.cause) : "", "Skills can't join");
+
+        const started = (yield* h.startNext())!;
+        assert.include(started, `The user started this task with the \`${skill}\` skill`);
+        assert.lengthOf(started.split(`$${skill}`), 2, "only the user's own text invokes it");
+        assert.equal((yield* latestRun()).agentTeamStrategy, skill);
+
+        const teamStep = { key: "final-review", wave: 2, after: ["build"], reason: "Fresh eyes." };
+        const request = { role: "review", clientRequestId: "review-1", teamStep };
+        const { child, taskId } = yield* h.delegate({ ...request, task: `$${skill} Review it.` });
+        assert.notInclude(h.prompts(child)[0], "<agent_team>");
+        assert.isUndefined((yield* latestRun(child)).agentTeamStrategy);
+        const retried = yield* h.invokeAs(h.lead, "delegate_task", {
+          ...request,
+          task: "Review it.",
+          mode: "async",
+          teamStep: { ...teamStep, attempt: 2 },
+        });
+        assert.deepInclude(retried.structuredContent, { taskId });
+        const wire = projectThreadProjectionForWire(
+          yield* h.orchestrator.getThreadProjection(h.lead),
+        );
+        assert.deepEqual(wire.subagents[0]?.teamStep, teamStep);
+        assert.equal(wire.runs.at(-1)?.agentTeamStrategy, skill);
+        assert.notInclude(JSON.stringify(wire), INSTRUCTIONS);
+
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+        assert.equal((yield* latestRun()).agentTeamStrategy, skill);
+        const woken = h.prompts(h.lead).at(-1);
+        assert.include(woken, `continues the task the user started with the \`${skill}\` skill`);
+        assert.notInclude(woken, `$${skill}`);
+
+        // The lead's next message to the child is new work that nobody gave a step.
+        const running = yield* h.providerTurnRunning(child);
+        const followUp = yield* h.invokeAs(h.lead, "t3_thread_send", {
+          threadId: child,
+          message: "Look again.",
+          mode: "queue",
+        });
+        assert.property(followUp.structuredContent, "taskId");
+        yield* h.untilRunning(child, running);
+        const again = (yield* h.orchestrator.getThreadProjection(h.lead)).subagents.at(-1);
+        assert.equal(again?.role, "review");
+        assert.isUndefined(again?.teamStep);
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+        yield* h.endTurn(h.lead);
+
+        yield* h.startTurn(h.lead, `Explain $${skill} to me.`);
+        assert.include(
+          h.prompts(h.lead).at(-1),
+          `This message did not start the \`${skill}\` workflow`,
+        );
+        assert.isUndefined((yield* latestRun()).agentTeamStrategy);
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, "Now the docs.");
+        assert.notInclude(h.prompts(h.lead).at(-1), skill);
+        yield* h.endTurn(h.lead);
+
+        yield* h.startTurn(h.lead, `$${skill} Fix the docs.`);
+        yield* h.endTurn(h.lead);
+        yield* h.choose("auto");
+        yield* h.startTurn(h.lead, "And the changelog.");
+        assert.include(h.prompts(h.lead).at(-1), "strategy and Solo instructions");
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, `$${skill} Fix the tests.`);
+        assert.equal(h.prompts(h.lead).at(-1), `$${skill} Fix the tests.`);
+        assert.isUndefined((yield* latestRun()).agentTeamStrategy);
+        yield* h.delegate({ task: "Look around.", teamStep });
+        assert.isUndefined(
+          (yield* h.orchestrator.getThreadProjection(h.lead)).subagents.at(-1)?.teamStep,
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.live("a team refuses what its members do not allow, on both ways in", () =>
     Effect.gen(function* () {
       const bypass: AgentTeam = {

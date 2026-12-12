@@ -162,6 +162,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
       shell?.runtimeMode ??
       (draftProjectId ? defaultNewThreadRuntimeMode(config, draftProject) : "full-access"),
     agentTeamId: settings.agentTeam?.id ?? shell?.source.agentTeamId,
+    toolOverrides: shell?.source.toolOverrides,
   };
 }
 const NO_SHELL = Atom.make(null);

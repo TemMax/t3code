@@ -144,6 +144,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { applyThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -662,6 +663,10 @@ export default function ChatView(props: ChatViewProps) {
     serverThreadShell === null
       ? serverProjection?.thread.agentTeamId
       : serverThreadShell.source.agentTeamId;
+  const threadToolOverrides =
+    serverThreadShell === null
+      ? serverProjection?.thread.toolOverrides
+      : serverThreadShell.source.toolOverrides;
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -4261,6 +4266,12 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 threadAgentTeamId={threadAgentTeamId}
+                                disabledSkills={
+                                  applyThreadToolOverrides(
+                                    activeProjectSettings.settings,
+                                    threadToolOverrides,
+                                  ).disabledSkills
+                                }
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
                                 readPromptHistory={readPromptHistory}
                                 forceExpandedOnMobile={

@@ -3353,6 +3353,7 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: taskPrompt(input),
               role: input.role ?? "general",
+              ...(input.teamStep === undefined ? {} : { teamStep: input.teamStep }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,

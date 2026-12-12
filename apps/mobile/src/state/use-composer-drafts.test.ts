@@ -191,6 +191,7 @@ import {
 import {
   appendComposerDraftAttachments,
   captureComposerDraftInsertion,
+  changeComposerDraftTeamSkill,
   countComposerDraftAttachmentsAfterSelection,
   getComposerDraftAfterSelection,
   archiveCloudComposerDrafts,
@@ -1562,6 +1563,45 @@ describe("mobile composer drafts", () => {
       expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
     },
   );
+
+  it("uses a team's skill for one message and takes back only the mention it added", () => {
+    const key = "environment-1:team-skill";
+    const written = "\n  Fix $orchestration:ship docs, then [a.md](a.md) ";
+    const text = () => getComposerDraftSnapshot(key).text;
+    const end = { start: written.length, end: written.length };
+    setComposerDraftText(key, written);
+
+    // A team switch leaves a skill the user typed, even the team's own.
+    changeComposerDraftTeamSkill(key, end);
+    expect(text()).toBe(written);
+
+    changeComposerDraftTeamSkill(key, end, { add: "orchestration:auto-ship" });
+    expect(text()).toBe(`$orchestration:auto-ship ${written}`);
+    const reloaded = decodePersistedComposerState(
+      JSON.parse(
+        JSON.stringify({ schemaVersion: 1, drafts: { [key]: getComposerDraftSnapshot(key) } }),
+      ),
+    ).drafts;
+    appAtomRegistry.set(composerDraftsAtom, reloaded);
+    setComposerDraftText(key, `Please ${text()}!`);
+    changeComposerDraftTeamSkill(key, end);
+    expect(text()).toBe(`Please ${written}!`);
+
+    // Deleted and typed again, it is the user's own.
+    changeComposerDraftTeamSkill(key, end, { add: "orchestration:ship" });
+    setComposerDraftText(key, "");
+    setComposerDraftText(key, "$orchestration:ship it");
+    changeComposerDraftTeamSkill(key, end);
+    expect(text()).toBe("$orchestration:ship it");
+
+    changeComposerDraftTeamSkill(key, end, { remove: "orchestration:ship" });
+    changeComposerDraftTeamSkill(key, end, { add: "orchestration:ship" });
+    expect(text()).toBe("$orchestration:ship it");
+    clearComposerDraftContent(key);
+    setComposerDraftText(key, "Next message");
+    changeComposerDraftTeamSkill(key, end);
+    expect(text()).toBe("Next message");
+  });
 
   it("clears sent content without clearing the selected model or workspace", () => {
     const draftKey = "environment-1:thread-1";

@@ -57,6 +57,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
+import { opensWithTeamSkill } from "./agentTeamSkill";
 import { getLocalStorageItem } from "./hooks/useLocalStorage";
 import { readThreadPreviewState } from "./previewStateStore";
 import {
@@ -354,6 +355,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
   agentTeamId: Schema.optionalKey(ThreadAgentTeamId),
+  agentTeamSkill: Schema.optionalKey(Schema.String),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -487,6 +489,19 @@ export interface ComposerThreadDraftState {
   interactionMode: ProviderInteractionMode | null;
   /** A team picked for the next message. Absent leaves the thread's own team as it is. */
   agentTeamId?: string;
+  /**
+   * The team skill the team menu put at the start of `prompt`, which a switch of team takes out
+   * again. One the user typed is never recorded. Read it with `composerTeamSkillOf`.
+   */
+  agentTeamSkill?: string;
+}
+
+/** The skill the team menu added, while the prompt still opens with it. */
+export function composerTeamSkillOf(
+  draft: Pick<ComposerThreadDraftState, "prompt" | "agentTeamSkill"> | null | undefined,
+): string | null {
+  const skill = draft?.agentTeamSkill;
+  return draft && skill !== undefined && opensWithTeamSkill(draft.prompt, skill) ? skill : null;
 }
 
 export function composerDraftHasUserContent(
@@ -685,6 +700,8 @@ interface ComposerDraftStoreState {
     interactionMode: ProviderInteractionMode | null | undefined,
   ) => void;
   setAgentTeam: (threadRef: ComposerThreadTarget, agentTeamId: string) => void;
+  /** Records that the team menu, not the user, put this skill at the start of the prompt. */
+  setAgentTeamSkill: (threadRef: ComposerThreadTarget, skill: string) => void;
   /** Lets the thread's team show again once the server accepted this exact pick. */
   releaseAgentTeam: (threadRef: ComposerThreadTarget, agentTeamId: string) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
@@ -955,6 +972,7 @@ function composerDraftContent({
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   agentTeamId: _agentTeamId,
+  agentTeamSkill: _agentTeamSkill,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -2363,6 +2381,9 @@ function normalizePersistedDraftsByThreadId(
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
       ...(agentTeamId ? { agentTeamId } : {}),
+      ...(typeof draftCandidate.agentTeamSkill === "string"
+        ? { agentTeamSkill: draftCandidate.agentTeamSkill }
+        : {}),
     };
   }
 
@@ -2469,6 +2490,7 @@ export function partializeComposerDraftStoreState(
     ) {
       continue;
     }
+    const agentTeamSkill = composerTeamSkillOf(draft);
     const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
       attachments: draft.persistedAttachments,
@@ -2536,6 +2558,7 @@ export function partializeComposerDraftStoreState(
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
       ...(draft.agentTeamId ? { agentTeamId: draft.agentTeamId } : {}),
+      ...(agentTeamSkill === null ? {} : { agentTeamSkill }),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2815,6 +2838,7 @@ function toHydratedThreadDraft(
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
     ...(persistedDraft.agentTeamId ? { agentTeamId: persistedDraft.agentTeamId } : {}),
+    ...(persistedDraft.agentTeamSkill ? { agentTeamSkill: persistedDraft.agentTeamSkill } : {}),
   };
 }
 
@@ -3374,6 +3398,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...existing,
               prompt,
             };
+            // Once the added skill is gone, the same name typed again is the user's own.
+            if (composerTeamSkillOf(existing) === null || composerTeamSkillOf(nextDraft) === null) {
+              delete nextDraft.agentTeamSkill;
+            }
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];
@@ -3659,6 +3687,20 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               draftsByThreadKey: {
                 ...state.draftsByThreadKey,
                 [threadKey]: { ...base, agentTeamId },
+              },
+            };
+          });
+        },
+        setAgentTeamSkill: (threadRef, skill) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[threadKey];
+            if (!draft || draft.agentTeamSkill === skill) return state;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [threadKey]: { ...draft, agentTeamSkill: skill },
               },
             };
           });

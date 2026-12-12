@@ -51,6 +51,8 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+  isProviderWorkspaceSnapshotScanning,
+  type ProviderWorkspaceSnapshotRefreshState,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -60,7 +62,7 @@ import {
   rankComposerModelMentions,
 } from "@t3tools/client-runtime/composer-model-mentions";
 import { modelMentionSettings } from "@t3tools/shared/model";
-import { useAtomRefresh } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
@@ -78,7 +80,9 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
 import { scoreSlashSkillQuery } from "./composerSlashSkillSearch";
 
-const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
+const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<
+  ProviderWorkspaceSnapshotRefreshState | undefined
+> = Atom.make<ProviderWorkspaceSnapshotRefreshState | undefined>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
 );
 
@@ -346,14 +350,18 @@ export function useComposerCommandMenu({
     ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
     : [];
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
-  const refreshWorkspaceSnapshot = useAtomRefresh(
+  const workspaceSnapshotRefreshAtom =
     environmentId && projectCwd && selectedProviderInstanceId
       ? providerWorkspaceSnapshotRefresh({
           environmentId,
           instanceId: selectedProviderInstanceId,
           cwd: projectCwd,
         })
-      : idleWorkspaceSnapshotRefreshAtom,
+      : idleWorkspaceSnapshotRefreshAtom;
+  const refreshWorkspaceSnapshot = useAtomRefresh(workspaceSnapshotRefreshAtom);
+  const skillsScanning = useAtomValue(
+    workspaceSnapshotRefreshAtom,
+    isProviderWorkspaceSnapshotScanning,
   );
   // Every draft change rechecks a stale snapshot, including drafts written by
   // another surface (a prompt link) that never move the editor selection.
@@ -734,6 +742,7 @@ export function useComposerCommandMenu({
     trigger,
     items,
     skills,
+    skillsScanning,
     isLoading:
       trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
     error:

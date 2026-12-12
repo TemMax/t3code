@@ -3,12 +3,18 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
+  type ProjectId,
   type ProviderInstanceId,
+  type ServerConfig,
   type ServerProvider,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
+import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { Atom } from "effect/reactivity";
+import { mFallback, msg, type M } from "gt-i18n";
 
 import { deadlineStore } from "./clock.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
@@ -41,6 +47,100 @@ export function isProviderSkillUserInvocable(
   skill: Pick<ServerProviderSkill, "enabled" | "userInvocable">,
 ): boolean {
   return skill.enabled && skill.userInvocable !== false;
+}
+
+export type TeamSkillAvailabilityProblem =
+  | "disabled"
+  | "checking"
+  | "missing"
+  | "agent-only"
+  | "ambiguous";
+
+export function teamSkillAvailabilityProblem(
+  skill: string,
+  context: {
+    readonly disabledSkills: ReadonlyArray<string>;
+    readonly skills: ReadonlyArray<ServerProviderSkill>;
+    readonly scanning: boolean;
+  },
+): TeamSkillAvailabilityProblem | null {
+  if (isSkillDisabled(context.disabledSkills, skill)) return "disabled";
+  const named = context.skills.filter((candidate) => candidate.name === skill);
+  if (named.length === 0) return context.scanning ? "checking" : "missing";
+  const enabled = named.filter((candidate) => candidate.enabled);
+  if (enabled.length === 0) return "disabled";
+  const usable = enabled.filter(isProviderSkillUserInvocable);
+  if (usable.length === 0) return "agent-only";
+  return new Set(usable.map((candidate) => candidate.path)).size > 1 ? "ambiguous" : null;
+}
+
+/** The skill the thread's team offers as a one-message shortcut. Picking the team never uses it. */
+export function offeredTeamSkill(
+  config: ServerConfig | null | undefined,
+  agentTeamId: string | undefined,
+): string | null {
+  if (
+    config?.environment.capabilities.agentTeams !== true ||
+    config.environment.capabilities.agentTeamStrategies !== true
+  )
+    return null;
+  return (
+    config.settings.agentTeams.find((candidate) => candidate.id === agentTeamId)?.strategySkill ??
+    null
+  );
+}
+
+interface TeamSkillAction {
+  readonly kind: "use" | "remove" | "unavailable";
+  readonly title: string;
+  readonly subtitle?: string;
+}
+
+/** The team menu's row for `skill`, against the skills of the thread's provider in its workspace. */
+export function teamSkillAction(
+  input: {
+    readonly config: ServerConfig;
+    readonly projectId: ProjectId | null;
+    readonly toolOverrides: ThreadToolOverrides | undefined;
+    readonly skill: string;
+    readonly inDraft: boolean;
+    readonly skills: ReadonlyArray<ServerProviderSkill>;
+    /** The workspace's own skills may still arrive. */
+    readonly scanning: boolean;
+  },
+  resolve: M = mFallback,
+): TeamSkillAction {
+  const skill = `$${input.skill}`;
+  if (input.inDraft) {
+    return { kind: "remove", title: resolve(msg`Remove ${{ skill }} from this message`) };
+  }
+  const { disabledSkills } = applyThreadToolOverrides(
+    resolveProjectSettings(input.config.settings, input.projectId).settings,
+    input.toolOverrides,
+  );
+  const problem = teamSkillAvailabilityProblem(input.skill, { ...input, disabledSkills });
+  if (problem === null) {
+    return {
+      kind: "use",
+      title: resolve(msg`Use ${{ skill }} for this message`),
+      subtitle: resolve(msg("Adds it to the start of your draft. Nothing is sent.")),
+    };
+  }
+  return {
+    kind: "unavailable",
+    title: resolve(msg`Can't use ${{ skill }} here`),
+    subtitle: resolve(
+      problem === "checking"
+        ? msg("Checking this project's skills…")
+        : problem === "missing"
+          ? msg("This thread's provider doesn't have this skill here.")
+          : problem === "disabled"
+            ? msg("This skill is turned off.")
+            : problem === "agent-only"
+              ? msg("Only the agent can start this skill.")
+              : msg("More than one skill here has this name."),
+    ),
+  };
 }
 
 export function getProviderSkillsForSlashMenu(

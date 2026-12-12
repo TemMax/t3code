@@ -28,7 +28,9 @@ Pick an option under the composer. It applies to the thread and takes effect wit
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
 
-Create teams on web or desktop in **Settings → Agent Teams**. Each member has a role, a model with its options, and optionally a permission mode and instructions. A team can also name a lead model, which the composer selects when you pick the team; you can still change it.
+Create teams on web or desktop in **Settings → Agent Teams**. Start from **Templates** to adapt a team for implementing a spec or debugging a complex problem. Both keep your current lead. If a suggested model and effort are missing or available on several accounts, pick the one to use before saving.
+
+Each member has a role, a model with its options, and optionally a permission mode and instructions. Write **When to use** for the lead to help it decide who gets a task. Write **Instructions** for the member doing the work. A team can also name a lead model, which the composer selects when you pick the team. You can still change it.
 
 In a thread with a team:
 
@@ -49,3 +51,17 @@ Good to know:
 - T3 Code tells the agent not to use its provider's own subagents with a team or Solo, but cannot block them.
 - Teams and Solo do not delegate to linked machines. Switch to **Auto** for that.
 - Commands such as `/compact` or `/goal` are sent as you typed them, without the team's rules.
+
+## Use a skill for one task
+
+Leave **Strategy** on **Standard** for ordinary delegation. To offer a workflow such as `orchestration:multi-model`, choose **Skill** in the team editor and select an installed skill or type its exact name without `$`. The lead's provider must offer it in the thread's project. Saving a team doesn't install or run the skill.
+
+1. Pick the team next to the model on web, desktop, or mobile.
+2. Open the team menu again and choose **Use … for this message**. This puts the skill at the start of your draft. Keep it first and add your request, or remove it from the same menu.
+3. Check what you're asking the skill to do before sending. Some workflows include publishing changes. A strategy message waits for its own turn if the agent is busy.
+
+The lead follows the skill's workflow and uses the team's roles, models and permissions for delegation. Automatic continuations stay with that task. Your next ordinary message uses the same team without starting the workflow again. A skill that needs a different runner or a missing role may stop and explain what it needs.
+
+On web and desktop, expand **Agent team** in thread details to see the latest task and earlier work still running. Open a step to see the model, attempts, and the member's report. The lead supplies any waves, dependencies and reasons as it hands out work. T3 Code doesn't schedule steps from these labels or check the report for you.
+
+Token counts cover the member's own input and output when the provider supplied complete data for the task. They exclude provider-native helpers and compaction. A missing count means the usage is unknown.

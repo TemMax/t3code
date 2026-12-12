@@ -157,6 +157,7 @@ import {
 } from "./CommandPolicy.ts";
 import {
   acceptedAgentTeamId,
+  chosenAgentTeam,
   delegationRefusal,
   memberModelChangeRefusal,
   refuseTeamMismatch,
@@ -1992,6 +1993,37 @@ function providerTurnForRun(
   return namedTurnId === undefined || namedTurnId === null
     ? undefined
     : projection.providerTurns.find((turn) => turn.id === namedTurnId);
+}
+
+/**
+ * Sums the turns of a task's `runs`, or nothing when any of them cannot be counted in full. A
+ * restarted run left an attempt that was cut off, whose usage no provider reports as complete.
+ */
+function completedRunsTokenUsage(
+  records: Pick<OrchestrationV2ThreadProjection, "providerTurns" | "attempts">,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): OrchestrationV2Subagent["teamTokenUsage"] {
+  if (runs.length === 0) return undefined;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const run of runs) {
+    const attempt = records.attempts.find((candidate) => candidate.id === run.activeAttemptId);
+    const turns = records.providerTurns.filter((turn) => turn.runAttemptId === attempt?.id);
+    // A run steered into another attempt's turn has none of its own.
+    if (run.status !== "completed" || attempt?.attemptOrdinal !== 1 || turns.length === 0)
+      return undefined;
+    for (const { status, turnTokenUsage: usage } of turns) {
+      if (
+        status !== "completed" ||
+        usage?.usageStatus !== "complete" ||
+        usage.localCommand === true
+      )
+        return undefined;
+      inputTokens += usage.inputTokens;
+      outputTokens += usage.outputTokens;
+    }
+  }
+  return { inputTokens, outputTokens };
 }
 
 function contextSourcePointForRun(
@@ -8950,6 +8982,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  /** Such a message is a task of its own: joining a running turn would leave that task's team without it. */
+  const startsTeamStrategy = (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+    messageId: MessageId,
+    message: Parameters<typeof chosenAgentTeam>[2],
+  ) =>
+    serverSettings.getSettings.pipe(
+      Effect.orDie,
+      Effect.map(
+        ({ agentTeams }) =>
+          chosenAgentTeam(acceptedAgentTeamId(projection, messageId), agentTeams, message)
+            .agentTeamStrategy !== undefined,
+      ),
+    );
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -9406,8 +9453,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const output = outputSchema === undefined ? {} : { outputSchema };
     if (
-      (freshContext || command.outputSchema !== undefined) &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      (freshContext ||
+        command.outputSchema !== undefined ||
+        (yield* startsTeamStrategy(projection, command.messageId, command)))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -12063,7 +12112,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(role === undefined ? {} : { role }),
-        ...(memberRole === undefined ? {} : { agentTeamId: parentRun.agentTeamId }),
+        ...(memberRole === undefined
+          ? {}
+          : {
+              agentTeamId: parentRun.agentTeamId,
+              ...(command.teamStep === undefined ? {} : { teamStep: command.teamStep }),
+            }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
         status: "running",
@@ -12529,6 +12583,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...original,
       role,
       agentTeamId,
+      // The lead named a step for the first task only.
+      teamStep: undefined,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -12544,6 +12600,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completionDelivery: { state: "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
+      teamTokenUsage: undefined,
+      executedModel: undefined,
       cancelledRunId: undefined,
       result: null,
       startedAt: now,
@@ -14667,7 +14725,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand && target !== undefined && isLiveRun(target)
-        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
+        ? (yield* startsTeamStrategy(projection, queuedMessage.id, queuedMessage)) ||
+          (yield* providerAdapters.get(target.providerInstanceId).pipe(
             Effect.flatMap(
               (adapter) =>
                 (target.providerThreadId === null
@@ -14678,7 +14737,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     })) ?? Effect.succeed(false),
             ),
             Effect.orElseSucceed(() => false),
-          )
+          ))
         : false;
     if (isCommand || needsOwnTurn) {
       if (goalCommand !== null) {
@@ -18161,6 +18220,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reportFrom,
         );
       }
+      // Every run that worked on a team's task. The original task owns the runs no follow-up does,
+      // and when older ones were left unread it has no exact count.
+      const countedRuns =
+        options.task.agentTeamId === undefined ||
+        terminalStatus !== "completed" ||
+        (taskRuns.length === 0 && childControls.runsFloor !== undefined)
+          ? []
+          : (taskRuns.length === 0
+              ? childControls.runs.filter((run) => run.delegatedTaskId === undefined)
+              : taskRuns
+            ).filter((run) => run.status !== "queued" && !cancelledBeforeStart(run));
+      const countedAttemptIds = countedRuns.flatMap((run) => run.activeAttemptId ?? []);
       const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
       const childResult = yield* projectionStore.getThreadRecords(
         childThreadId,
@@ -18170,14 +18241,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageRunIds: resultRunIds,
           turnItemRunIds: resultRunIds,
           turnItemTypes: [...SUBAGENT_RESULT_TURN_ITEM_TYPES, "run_interrupt_request"],
-          providerTurnAttemptIds: [childRun, ...reportRuns].flatMap(
-            (run) => run.activeAttemptId ?? [],
-          ),
-          attemptIds: childRun.activeAttemptId === null ? [] : [childRun.activeAttemptId],
+          providerTurnAttemptIds: [
+            ...[childRun, ...reportRuns].flatMap((run) => run.activeAttemptId ?? []),
+            ...countedAttemptIds,
+          ],
+          attemptIds: [
+            ...(childRun.activeAttemptId === null ? [] : [childRun.activeAttemptId]),
+            ...countedAttemptIds,
+          ],
         },
       );
       // A steered run's attempt can point at a provider turn that another attempt started.
-      const attemptTurnId = childResult.attempts[0]?.providerTurnId;
+      const attemptTurnId = childResult.attempts.find(
+        (attempt) => attempt.id === childRun.activeAttemptId,
+      )?.providerTurnId;
       const steeredTurns =
         attemptTurnId == null ||
         childResult.providerTurns.some((turn) => turn.runAttemptId === childRun.activeAttemptId)
@@ -18258,6 +18335,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
+        executedModel:
+          task.agentTeamId === undefined
+            ? task.executedModel
+            : providerTurnForRun(childProjection, childRun)?.model,
+        // A Stop or cancel found above can still end a completed run's task as interrupted.
+        teamTokenUsage:
+          terminalStatus === "completed"
+            ? completedRunsTokenUsage(childResult, countedRuns)
+            : undefined,
         result: result.text,
         completedAt: now,
         updatedAt: now,

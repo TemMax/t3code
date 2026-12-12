@@ -1,4 +1,10 @@
-import type { AgentTeam, ScopedThreadRef, ServerConfig } from "@t3tools/contracts";
+import { teamSkillAction } from "@t3tools/client-runtime/providerSkills";
+import type {
+  AgentTeam,
+  ScopedThreadRef,
+  ServerConfig,
+  ServerProviderSkill,
+} from "@t3tools/contracts";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
@@ -18,8 +24,11 @@ import {
 import { Icon } from "../../ui/Icon.tsx";
 import { type MenuItem, MenuOverlay } from "../../ui/MenuButton.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { showAlert } from "../../ui/uikit.ts";
 import { RUNTIME_MODE_CHOICES, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { isModelSelectionUsable } from "../modelPicker/modelOptions.ts";
+
+const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
 
 const providerOf = (config: ServerConfig, team: AgentTeam) =>
   config.providers.find((candidate) => candidate.instanceId === team.lead?.instanceId);
@@ -29,10 +38,23 @@ export function AgentTeamChip(props: {
   readonly threadRef: ScopedThreadRef;
   readonly compact: boolean;
   readonly enabled: boolean;
+  /** The skill the chosen team offers for one message, or `null`. */
+  readonly teamSkill: string | null;
+  readonly teamSkillInDraft: boolean;
+  /** The skills of the thread's provider in its workspace. */
+  readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly skillsScanning: boolean;
+  /** Without a change, takes out the skill this menu added, as a team switch does. */
+  readonly onChangeTeamSkill: (change?: {
+    readonly add?: string;
+    readonly remove?: string;
+  }) => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { config, projectId, runtimeMode, agentTeamId } = useThreadPicks(props.threadRef);
+  const { config, projectId, runtimeMode, agentTeamId, toolOverrides } = useThreadPicks(
+    props.threadRef,
+  );
   if (!offersAgentTeams(config)) return null;
   const teams = config.settings.agentTeams;
   const choice = resolveAgentTeamChoice(teams, agentTeamId);
@@ -92,6 +114,23 @@ export function AgentTeamChip(props: {
       ? theme.muted
       : theme.foreground;
 
+  const { teamSkill } = props;
+  const skillAction =
+    teamSkill === null
+      ? null
+      : teamSkillAction(
+          {
+            config,
+            projectId,
+            toolOverrides,
+            skill: teamSkill,
+            inDraft: props.teamSkillInDraft,
+            skills: props.skills,
+            scanning: props.skillsScanning,
+          },
+          m,
+        );
+
   const teamGroup = m(msg("Agent team"));
   const items: ReadonlyArray<MenuItem> = [
     {
@@ -116,6 +155,18 @@ export function AgentTeamChip(props: {
       on: team.id === currentId,
       disabled: team.id !== currentId && leadUnavailable(team),
     })),
+    ...(skillAction === null
+      ? []
+      : [
+          {
+            id: TEAM_SKILL_ACTION_ID,
+            title: skillAction.title,
+            ...(skillAction.subtitle === undefined ? {} : { subtitle: skillAction.subtitle }),
+            group: teamGroup,
+            on: false,
+            disabled: skillAction.kind === "unavailable",
+          },
+        ]),
     {
       id: "settings:agent-teams",
       title: m(msg("Set up teams")),
@@ -128,8 +179,17 @@ export function AgentTeamChip(props: {
 
   const select = (id: string) => {
     if (id === currentId) return;
+    if (id === TEAM_SKILL_ACTION_ID) {
+      if (teamSkill === null || skillAction === null) return;
+      if (skillAction.kind === "use") props.onChangeTeamSkill({ add: teamSkill });
+      else if (skillAction.kind === "remove") props.onChangeTeamSkill({ remove: teamSkill });
+      // Android's popup shows neither subtitles nor disabled rows, so the reason comes on tap.
+      else void showAlert(skillAction.title, skillAction.subtitle ?? "");
+      return;
+    }
     const team = teams.find((candidate) => candidate.id === id);
     if (team === undefined && id !== AUTO_AGENT_TEAM_ID && id !== SOLO_AGENT_TEAM_ID) return;
+    props.onChangeTeamSkill();
     // Only the pick applies the lead; a later model change stays.
     if (team?.lead !== undefined) {
       const supported = providerOf(config, team)?.supportedRuntimeModes;

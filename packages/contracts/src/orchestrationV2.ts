@@ -55,7 +55,13 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
-import { AgentTeam, OrchestratorMcpTaskRole, ThreadAgentTeamId } from "./agentTeam.ts";
+import {
+  AgentTeam,
+  AgentTeamStep,
+  AgentTeamStrategySkill,
+  OrchestratorMcpTaskRole,
+  ThreadAgentTeamId,
+} from "./agentTeam.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -1048,6 +1054,11 @@ export const OrchestrationV2Run = Schema.Struct({
   agentTeam: ForwardCompatibleOptional(AgentTeam),
   /** On an automatic follow-up, the run that took the task; its team's roles count across them. */
   agentTeamTaskRunId: Schema.optional(RunId),
+  /**
+   * The team's `strategySkill`, set only when the user's own message opened with its `$name`. An
+   * automatic follow-up of that task keeps it; a team that only offers the skill never sets it.
+   */
+  agentTeamStrategy: ForwardCompatibleOptional(AgentTeamStrategySkill),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1242,6 +1253,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
    * goes to the parent's current run, which may lead another team or have yet to take one.
    */
   agentTeamId: Schema.optional(ThreadAgentTeamId),
+  /** Where the lead said this task stands in its plan. Absent outside a named team. */
+  teamStep: ForwardCompatibleOptional(AgentTeamStep),
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   /** The parent asked for this result at once instead of with its other delegates' results. */
@@ -1260,6 +1273,13 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  /**
+   * What a team member's completed task used: its main agent's input, cache included, and output,
+   * reasoning included. Absent unless the provider reported every turn of the task in full.
+   */
+  teamTokenUsage: Schema.optional(
+    Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),
+  ),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4468,6 +4488,7 @@ export const OrchestrationV2Command = Schema.Union([
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     role: Schema.optional(OrchestratorMcpTaskRole),
+    teamStep: Schema.optional(AgentTeamStep),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,

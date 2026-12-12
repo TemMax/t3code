@@ -10,13 +10,20 @@ import {
 import * as Schema from "effect/Schema";
 
 import { AGENT_TEAM_ROLES } from "../../agentTeams";
+import { isTeamSkillName } from "../../agentTeamSkill";
+import type { MessageResolver } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
+import type { ProviderInstanceEntry } from "../../providerInstances";
+import { templateModelSelection, type AgentTeamTemplate } from "./agentTeamTemplates";
 
 export interface AgentTeamMemberDraft {
   readonly key: number;
   readonly role: OrchestratorMcpTaskRole;
   readonly name: string;
   readonly modelSelection: ModelSelection | null;
+  /** The model a template asked for and this environment couldn't settle, so the user picks one. */
+  readonly suggestedModel?: string;
+  readonly useWhen: string;
   readonly instructions: string;
   /** Null keeps the thread's own permissions. */
   readonly runtimeMode: RuntimeMode | null;
@@ -28,11 +35,14 @@ export interface AgentTeamDraft {
   readonly name: string;
   /** Null keeps whatever model the thread runs on. */
   readonly lead: ModelSelection | null;
+  /** The skill's name as typed. Null is Standard: the team offers none. */
+  readonly strategySkill: string | null;
   readonly members: ReadonlyArray<AgentTeamMemberDraft>;
 }
 
 export type AgentTeamDraftProblem =
   | { readonly field: "name"; readonly reason: "missing" | "too-long" | "taken" }
+  | { readonly field: "strategy-skill"; readonly reason: "missing" | "invalid" }
   | { readonly field: "members"; readonly reason: "missing" }
   | { readonly field: "teams"; readonly reason: "limit" }
   | {
@@ -42,10 +52,12 @@ export type AgentTeamDraftProblem =
     }
   | { readonly field: "member-role"; readonly key: number; readonly reason: "duplicate" }
   | { readonly field: "member-model"; readonly key: number; readonly reason: "missing" }
+  | { readonly field: "member-use-when"; readonly key: number; readonly reason: "too-long" }
   | { readonly field: "member-instructions"; readonly key: number; readonly reason: "too-long" };
 
 const isAgentTeam = Schema.is(AgentTeam);
 const isTeamName = Schema.is(AgentTeam.fields.name);
+const isUseWhen = Schema.is(AgentTeamMember.fields.useWhen.schema);
 const isInstructions = Schema.is(AgentTeamMember.fields.instructions.schema);
 
 let nextMemberKey = 0;
@@ -64,6 +76,7 @@ export function newMemberDraft(
     role,
     name: nameFor(role),
     modelSelection,
+    useWhen: "",
     instructions: "",
     runtimeMode: null,
     required: false,
@@ -75,7 +88,36 @@ export function newTeamDraft(member: AgentTeamMemberDraft | null): AgentTeamDraf
     id: AgentTeamId.make(`team-${randomUUID()}`),
     name: "",
     lead: null,
+    strategySkill: null,
     members: member === null ? [] : [member],
+  };
+}
+
+export function draftOfTemplate(
+  template: AgentTeamTemplate,
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  nameFor: (role: OrchestratorMcpTaskRole) => string,
+  resolve: MessageResolver,
+): AgentTeamDraft {
+  return {
+    ...newTeamDraft(null),
+    name: resolve(template.name),
+    members: template.members.map((member) => {
+      const modelSelection = templateModelSelection(member, entries);
+      return {
+        key: nextMemberKey++,
+        role: member.role,
+        name: nameFor(member.role),
+        modelSelection,
+        ...(modelSelection === null
+          ? { suggestedModel: `${member.model} (${member.effort})` }
+          : {}),
+        useWhen: member.useWhen,
+        instructions: member.instructions,
+        runtimeMode: null,
+        required: false,
+      };
+    }),
   };
 }
 
@@ -84,17 +126,22 @@ export function draftOfTeam(team: AgentTeam): AgentTeamDraft {
     id: team.id,
     name: team.name,
     lead: team.lead ?? null,
+    strategySkill: team.strategySkill ?? null,
     members: team.members.map((member) => ({
       key: nextMemberKey++,
       role: member.role,
       name: member.name,
       modelSelection: member.modelSelection,
+      useWhen: member.useWhen ?? "",
       instructions: member.instructions ?? "",
       runtimeMode: member.runtimeMode ?? null,
       required: member.required,
     })),
   };
 }
+
+/** The name to save: people paste a skill with the `$` they type it with. */
+export const strategySkillName = (typed: string) => typed.trim().replace(/^\$/, "");
 
 const sameName = (left: string, right: string) =>
   left.trim().toLocaleLowerCase() === right.trim().toLocaleLowerCase();
@@ -117,6 +164,12 @@ export function agentTeamDraftProblems(
     nameProblem(draft.name) ??
     (others.some((team) => sameName(team.name, draft.name)) ? "taken" : null);
   if (teamName !== null) problems.push({ field: "name", reason: teamName });
+  if (draft.strategySkill !== null) {
+    const skill = strategySkillName(draft.strategySkill);
+    if (!isTeamSkillName(skill)) {
+      problems.push({ field: "strategy-skill", reason: skill === "" ? "missing" : "invalid" });
+    }
+  }
   if (draft.members.length === 0) problems.push({ field: "members", reason: "missing" });
   draft.members.forEach((member, index) => {
     const { key } = member;
@@ -131,6 +184,9 @@ export function agentTeamDraftProblems(
     if (member.modelSelection === null) {
       problems.push({ field: "member-model", key, reason: "missing" });
     }
+    if (!isUseWhen(member.useWhen.trim())) {
+      problems.push({ field: "member-use-when", key, reason: "too-long" });
+    }
     if (!isInstructions(member.instructions.trim())) {
       problems.push({ field: "member-instructions", key, reason: "too-long" });
     }
@@ -144,12 +200,17 @@ export function teamOfDraft(draft: AgentTeamDraft): AgentTeam | null {
     id: draft.id,
     name: draft.name.trim(),
     ...(draft.lead === null ? {} : { lead: draft.lead }),
+    ...(draft.strategySkill === null
+      ? {}
+      : { strategySkill: strategySkillName(draft.strategySkill) }),
     members: draft.members.map((member) => {
+      const useWhen = member.useWhen.trim();
       const instructions = member.instructions.trim();
       return {
         role: member.role,
         name: member.name.trim(),
         modelSelection: member.modelSelection,
+        ...(useWhen === "" ? {} : { useWhen }),
         ...(instructions === "" ? {} : { instructions }),
         ...(member.runtimeMode === null ? {} : { runtimeMode: member.runtimeMode }),
         required: member.required,

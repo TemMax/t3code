@@ -80,6 +80,10 @@ const crew: AgentTeam = {
 // A lead's saved effort is sent only to a model that offers it.
 const codexWithEffort = {
   ...CODEX_PROVIDER,
+  skills: [
+    { name: "orchestration:ship", path: "/skills/ship/SKILL.md", enabled: true },
+    { name: "orchestration:auto-ship", path: "/skills/auto-ship/SKILL.md", enabled: false },
+  ],
   models: CODEX_PROVIDER.models.map((model) => ({
     ...model,
     capabilities: {
@@ -99,6 +103,7 @@ const codexWithEffort = {
 };
 const first = threadWithHistory("thread-team-first", 1);
 const second = threadWithHistory("thread-team-second", 1);
+const third = threadWithHistory("thread-team-third", 1);
 const approvalHistory = threadWithHistory("thread-team-approval", 1);
 const approval: FakeThread = {
   ...approvalHistory,
@@ -142,7 +147,7 @@ async function install(teams: ReadonlyArray<AgentTeam>) {
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   // One set of threads for the file: the app's shell subscription outlives a test.
-  const environment = installFakeEnvironment([first, second, approval], {
+  const environment = installFakeEnvironment([first, second, third, approval], {
     acceptCommands: true,
     agentTeams: true,
     providers: [codexWithEffort],
@@ -334,6 +339,72 @@ it("a team picked in one thread stays there and reaches the server before its ne
   );
 });
 
+it("a team's skill runs only in the message it was added to", async () => {
+  const { lead: _lead, ...plainCrew } = crew;
+  await using _environment = await install([
+    { ...plainCrew, strategySkill: "orchestration:ship" },
+    {
+      ...plainCrew,
+      id: "team-auto-ship",
+      name: "Auto crew",
+      strategySkill: "orchestration:auto-ship",
+    },
+  ]);
+  const { app } = await openApp(`/${ENVIRONMENT_ID}/${third.id}`);
+  await using _app = app;
+  const target = scopeThreadRef(ENVIRONMENT_ID, third.id);
+  const prompt = () => useComposerDraftStore.getState().getComposerDraft(target)?.prompt;
+  const pick = async (from: string, to: RegExp) => {
+    await teamChip(from).click();
+    await page.getByRole("menuitemradio", { name: to }).click();
+  };
+  const toggleSkill = async (name: RegExp) => {
+    await teamChip("Feature crew").click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const sentTexts = () =>
+    commandsFor(third.id).flatMap((command) =>
+      command.type === "message.dispatch" ? [command.text] : [],
+    );
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Build it");
+  await pick("Auto", /Feature crew/);
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  expect(prompt()).toBe("Build it");
+
+  await toggleSkill(/Use \$orchestration:ship for this message/);
+  await vi.waitFor(() => expect(prompt()).toBe("$orchestration:ship Build it"));
+  await toggleSkill(/Remove \$orchestration:ship from this message/);
+  await vi.waitFor(() => expect(prompt()).toBe("Build it"));
+
+  // Another choice starts without the skill of the last one, and can't add one that is off.
+  await toggleSkill(/Use \$orchestration:ship for this message/);
+  await pick("Feature crew", /Auto crew/);
+  await vi.waitFor(() => expect(prompt()).toBe("Build it"));
+  await teamChip("Auto crew").click();
+  const unavailable = page.getByRole("menuitem", { name: /Use \$orchestration:auto-ship/ });
+  await expect.element(unavailable).toHaveAttribute("aria-disabled", "true");
+  await expect.element(unavailable).toMatchTextContent("This skill is turned off.");
+  await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
+
+  await toggleSkill(/Use \$orchestration:ship for this message/);
+  expect(sentTexts()).toEqual([]);
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sentTexts()).toEqual(["$orchestration:ship Build it"]));
+  await send("And the docs");
+  await vi.waitFor(() =>
+    expect(sentTexts()).toEqual(["$orchestration:ship Build it", "And the docs"]),
+  );
+
+  // One the user typed is theirs to remove.
+  await userEvent.keyboard("$orchestration:ship again");
+  await pick("Feature crew", /^Solo/);
+  await expect.element(teamChip("Solo")).toBeVisible();
+  expect(prompt()).toBe("$orchestration:ship again");
+});
+
 it("a deleted team blocks the message until another choice is made", async () => {
   const { lead: _lead, ...plainCrew } = crew;
   await using _environment = await install([plainCrew]);
@@ -403,11 +474,18 @@ it("creates, edits and deletes teams without dropping one saved elsewhere", asyn
   await editor.getByRole("button", { name: "Save" }).click();
   await expect.element(editor.getByText("Another team already has this name.")).toBeVisible();
   await editor.getByLabelText("Team name").fill("Release crew");
+  await editor.getByRole("button", { name: "Skill", exact: true }).click();
+  await editor.getByRole("combobox", { name: "Strategy skill" }).click();
+  await page.getByRole("option", { name: /orchestration:ship/ }).click();
   await editor.getByRole("button", { name: "Remove Researcher" }).click();
   await editor.getByRole("button", { name: "Save" }).click();
   await vi.waitFor(() => expect(saves).toHaveLength(2));
   expect(saves[1]?.[0]).toEqual(elsewhere);
-  expect(saves[1]?.[1]).toMatchObject({ id: saves[0]?.[1]?.id, name: "Release crew" });
+  expect(saves[1]?.[1]).toMatchObject({
+    id: saves[0]?.[1]?.id,
+    name: "Release crew",
+    strategySkill: "orchestration:ship",
+  });
   expect(saves[1]?.[1]?.members).toHaveLength(1);
 
   await page.getByRole("button", { name: "Delete Release crew" }).click();

@@ -324,6 +324,7 @@ describe("agent teams", () => {
     role: "review",
     name: "Critic",
     modelSelection: opus,
+    useWhen: "After every change to stored data.",
     instructions: "Look for data loss first.",
     runtimeMode: "approval-required",
     required: true,
@@ -334,7 +335,13 @@ describe("agent teams", () => {
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
     required: false,
   };
-  const team = { id: "team-web", name: "Web crew", lead: opus, members: [reviewer, builder] };
+  const team = {
+    id: "team-web",
+    name: "Web crew",
+    lead: opus,
+    strategySkill: "orchestration:ship",
+    members: [reviewer, builder],
+  };
   const bare = { id: "team-bare", name: "Bare", members: [builder] };
 
   it("round-trips teams through the patch, the stored settings and the sparse wire form", () => {
@@ -359,6 +366,9 @@ describe("agent teams", () => {
     ["the reserved id auto", [{ ...team, id: "auto" }]],
     ["the reserved id solo", [{ ...team, id: "solo" }]],
     ["an unknown role", [{ ...team, members: [{ ...reviewer, role: "boss" }] }]],
+    ["a strategy skill with its sign", [{ ...team, strategySkill: "$orchestration:ship" }]],
+    ["a strategy skill that is an amount", [{ ...team, strategySkill: "10k" }]],
+    ["a path for a strategy skill", [{ ...team, strategySkill: "../ship/SKILL.md" }]],
     [
       "more teams than allowed",
       Array.from({ length: MAX_AGENT_TEAMS + 1 }, (_, index) => ({ ...bare, id: `team-${index}` })),
@@ -370,7 +380,14 @@ describe("agent teams", () => {
   it("drops only the stored teams it cannot read and keeps every other setting", () => {
     const settings = decodeServerSettings({
       defaultAutoPull: true,
-      agentTeams: [{ ...team, id: "solo" }, team, { ...bare, id: team.id }, "junk", bare],
+      agentTeams: [
+        { ...team, id: "solo" },
+        team,
+        { ...bare, id: team.id },
+        "junk",
+        { ...team, id: "team-broken", strategySkill: "not a skill" },
+        bare,
+      ],
     });
     expect(settings.agentTeams).toEqual([team, bare]);
     expect(settings.defaultAutoPull).toBe(true);

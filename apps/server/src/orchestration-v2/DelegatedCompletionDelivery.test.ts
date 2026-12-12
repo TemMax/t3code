@@ -13,14 +13,18 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
+  ThreadAgentTeamId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -3155,6 +3159,202 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             );
           }
         }),
+    );
+
+    it.effect("counts a team task's tokens from its own finished turns", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:team-tokens");
+        const projectId = ProjectId.make("project:team-tokens");
+        const runId = RunId.make("run:team-tokens");
+        const rootNodeId = NodeId.make("node:team-tokens");
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          taskId: NodeId.make("node:team-tokens-seed"),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const child = yield* delegateChild({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          name: "team-tokens-child",
+          now,
+        });
+        const readTask = (taskId: NodeId | undefined) =>
+          orchestrator
+            .getThreadProjection(threadId)
+            .pipe(Effect.map(({ subagents }) => subagents.find((task) => task.id === taskId)!));
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("event:team-tokens:member"),
+              type: "subagent.updated",
+              threadId,
+              runId,
+              nodeId: child.task.id,
+              driver,
+              occurredAt: now,
+              payload: {
+                ...(yield* readTask(child.task.id)),
+                agentTeamId: ThreadAgentTeamId.make("careful"),
+              },
+            },
+          ],
+        });
+
+        const complete = (
+          inputTokens: number,
+          outputTokens: number,
+        ): OrchestrationV2ProviderTurn["turnTokenUsage"] => ({
+          usageStatus: "complete",
+          usageScope: "main_agent",
+          hasSubagents: false,
+          inputTokens,
+          cachedInputTokens: inputTokens - 1,
+          outputTokens,
+          reasoningTokens: 1,
+        });
+        /** Ends a run; each usage given is one provider turn of its attempt. */
+        const finishRun = (
+          run: OrchestrationV2Run,
+          usages: ReadonlyArray<OrchestrationV2ProviderTurn["turnTokenUsage"]>,
+          attemptOrdinal = 1,
+        ) => {
+          const attemptId =
+            (attemptOrdinal === 1 ? run.activeAttemptId : null) ??
+            RunAttemptId.make(`attempt:${run.id}:${attemptOrdinal}`);
+          const nodeId = NodeId.make(`node:${run.id}`);
+          const providerThreadId = ProviderThreadId.make("provider-thread:team-tokens-child");
+          const scope = { threadId: child.childThreadId, runId: run.id, occurredAt: now };
+          return eventSink
+            .write({
+              commandId: reconcileCommandId(`team-tokens:${run.id}`),
+              events: [
+                {
+                  ...scope,
+                  id: EventId.make(`event:${attemptId}`),
+                  type: "run-attempt.updated",
+                  payload: {
+                    id: attemptId,
+                    runId: run.id,
+                    attemptOrdinal,
+                    rootNodeId: nodeId,
+                    providerInstanceId: modelSelection.instanceId,
+                    providerThreadId,
+                    providerTurnId: null,
+                    reason: attemptOrdinal === 1 ? "initial" : "steering_restart",
+                    status: "completed",
+                    startedAt: now,
+                    completedAt: now,
+                  },
+                },
+                ...usages.map((turnTokenUsage, index) => ({
+                  ...scope,
+                  id: EventId.make(`event:${attemptId}:turn:${index}`),
+                  type: "provider-turn.updated" as const,
+                  payload: {
+                    id: ProviderTurnId.make(`turn:${attemptId}:${index}`),
+                    providerThreadId,
+                    nodeId,
+                    runAttemptId: attemptId,
+                    nativeTurnRef: null,
+                    ordinal: run.ordinal * 10 + index,
+                    model: `provider-model-${index}`,
+                    status: "completed" as const,
+                    startedAt: now,
+                    completedAt: now,
+                    tokenUsage: { usedTokens: 9_999, updatedAt: DateTime.formatIso(now) },
+                    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+                  },
+                })),
+                {
+                  ...scope,
+                  id: EventId.make(`event:team-tokens:${run.id}:finished`),
+                  type: "run.updated",
+                  payload: {
+                    ...run,
+                    activeAttemptId: attemptId,
+                    status: "completed",
+                    startedAt: now,
+                    completedAt: now,
+                  },
+                },
+              ],
+            })
+            .pipe(Effect.andThen(orchestrator.recoverDelegatedTasks));
+        };
+        const sendToChild = (name: string, senderThreadId?: ThreadId) =>
+          Effect.gen(function* () {
+            const messageId = MessageId.make(`message:team-tokens:${name}`);
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: senderThreadId === undefined ? "user" : "agent",
+              creationSource: senderThreadId === undefined ? "web" : "mcp",
+              commandId: CommandId.make(`command:team-tokens:${name}`),
+              threadId: child.childThreadId,
+              ...(senderThreadId === undefined ? {} : { senderThreadId }),
+              messageId,
+              text: "Check the same work again.",
+              attachments: [],
+              dispatchMode: {
+                type: senderThreadId === undefined ? "start_immediately" : "queue_after_active",
+              },
+            });
+            return (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
+              (run) => run.userMessageId === messageId,
+            )!;
+          });
+
+        yield* finishRun(child.run, [complete(1_000, 80), complete(200, 10)]);
+        const original = yield* readTask(child.task.id);
+        assert.equal(original.status, "completed");
+        assert.equal(original.executedModel, "provider-model-1");
+        assert.deepEqual(original.teamTokenUsage, { inputTokens: 1_200, outputTokens: 90 });
+
+        const followupRun = yield* sendToChild("followup");
+        const continuation = yield* sendToChild("continuation", child.childThreadId);
+        const started = yield* readTask(followupRun.delegatedTaskId);
+        assert.equal(started.agentTeamId, "careful");
+        assert.isUndefined(started.executedModel);
+        assert.isUndefined(
+          started.teamTokenUsage,
+          "a new task starts without the last one's count",
+        );
+        yield* finishRun(followupRun, [complete(300, 20)]);
+        assert.isUndefined((yield* readTask(followupRun.delegatedTaskId)).teamTokenUsage);
+        yield* finishRun(continuation, [complete(40, 5)]);
+        const followup = yield* readTask(followupRun.delegatedTaskId);
+        assert.equal(followup.status, "completed");
+        assert.deepEqual(followup.teamTokenUsage, { inputTokens: 340, outputTokens: 25 });
+
+        const partial = {
+          usageStatus: "partial",
+          usageScope: "main_agent",
+          hasSubagents: false,
+          inputTokens: 7,
+          outputTokens: 7,
+        } as const;
+        for (const [name, usages, attemptOrdinal] of [
+          ["no turn", [], 1],
+          ["unreported", [undefined], 1],
+          ["partial", [complete(10, 1), partial], 1],
+          ["restarted", [complete(10, 1)], 2],
+        ] as const) {
+          const run = yield* sendToChild(name);
+          yield* finishRun(run, usages, attemptOrdinal);
+          const task = yield* readTask(run.delegatedTaskId);
+          assert.equal(task.status, "completed", name);
+          assert.isUndefined(task.teamTokenUsage, name);
+        }
+        assert.deepEqual(yield* readTask(child.task.id), original);
+      }),
     );
 
     it.effect("tracks a child's usage-limit auto-resume as a follow-up", () =>

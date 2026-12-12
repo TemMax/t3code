@@ -1,14 +1,26 @@
-import { type AgentTeam, MAX_AGENT_TEAMS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  type AgentTeam,
+  MAX_AGENT_TEAMS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ServerProvider,
+} from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
+import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
   agentTeamDraftProblems,
   draftOfTeam,
+  draftOfTemplate,
   newMemberDraft,
   newTeamDraft,
   teamOfDraft,
   withTeam,
 } from "./agentTeamForm.logic";
+import { AGENT_TEAM_TEMPLATES } from "./agentTeamTemplates";
 
 const codex = ProviderInstanceId.make("codex");
 const crew: AgentTeam = {
@@ -19,6 +31,7 @@ const crew: AgentTeam = {
     model: "gpt-5.5",
     options: [{ id: "reasoningEffort", value: "high" }],
   },
+  strategySkill: "orchestration:ship",
   members: [
     {
       role: "review",
@@ -28,6 +41,7 @@ const crew: AgentTeam = {
         model: "gpt-5.4",
         options: [{ id: "reasoningEffort", value: "low" }],
       },
+      useWhen: "After a change is finished.",
       instructions: "Read the whole diff first.",
       runtimeMode: "approval-required",
       required: true,
@@ -42,6 +56,53 @@ const crew: AgentTeam = {
 };
 const other: AgentTeam = { ...crew, id: "team-other", name: "Other crew" };
 
+const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
+const claude = (
+  instanceId: string,
+  models: ReadonlyArray<readonly [slug: string, ...efforts: ReadonlyArray<string>]>,
+) =>
+  decodeProvider({
+    instanceId,
+    driver: "claudeAgent",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-03-17T19:12:28.000Z",
+    models: models.map(([slug, ...efforts]) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            options: efforts.map((id) => ({ id, label: id })),
+          },
+        ],
+      },
+    })),
+  });
+const twoAccountSettings = {
+  ...DEFAULT_SERVER_SETTINGS,
+  providerInstances: {
+    [ProviderInstanceId.make("claude-work")]: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+    },
+  },
+};
+const templateDraft = (id: string, providers: ReadonlyArray<ServerProvider>) =>
+  draftOfTemplate(
+    AGENT_TEAM_TEMPLATES.find((template) => template.id === id)!,
+    providerInstanceEntriesFor(providers, twoAccountSettings, null),
+    (role) => role,
+    m,
+  );
+
 describe("agent team form", () => {
   it("saves an edit in place without touching what was not edited", () => {
     expect(teamOfDraft(draftOfTeam(crew))).toEqual(crew);
@@ -50,6 +111,7 @@ describe("agent team form", () => {
     expect(renamed).toEqual({
       id: crew.id,
       name: "Release crew",
+      strategySkill: crew.strategySkill,
       members: crew.members,
     });
     expect(withTeam([crew, other], renamed)).toEqual([renamed, other]);
@@ -89,7 +151,53 @@ describe("agent team form", () => {
     expect(agentTeamDraftProblems({ ...draft, members: [] }, [crew])).toEqual([
       { field: "members", reason: "missing" },
     ]);
+    const withSkill = (strategySkill: string) =>
+      agentTeamDraftProblems({ ...draft, strategySkill }, [crew]);
+    expect(withSkill(" ")).toEqual([{ field: "strategy-skill", reason: "missing" }]);
+    expect(withSkill("../ship it")).toEqual([{ field: "strategy-skill", reason: "invalid" }]);
+    expect(withSkill(" $orchestration:ship ")).toEqual([]);
+    expect(teamOfDraft({ ...draft, strategySkill: " $orchestration:ship " })?.strategySkill).toBe(
+      "orchestration:ship",
+    );
     // A full list still takes edits to the teams in it.
     expect(agentTeamDraftProblems(draftOfTeam(full[0]!), full)).toEqual([]);
+  });
+
+  it("fills a template's models only where one Claude account offers exactly them", () => {
+    const models = [
+      ["claude-haiku-5-5", "medium"],
+      ["claude-sonnet-5-5", "medium", "high"],
+      ["claude-opus-5-5", "high"],
+    ] as const;
+    const ready = templateDraft("implement-spec", [claude("claudeAgent", models)]);
+    expect(ready).toMatchObject({ lead: null, strategySkill: null });
+    expect(teamOfDraft(ready)?.members).toMatchObject(
+      [
+        ["research", "claude-haiku-5-5", "medium"],
+        ["implementation", "claude-sonnet-5-5", "high"],
+        ["review", "claude-opus-5-5", "high"],
+      ].map(([role, model, value]) => ({
+        role,
+        required: false,
+        modelSelection: { instanceId: "claudeAgent", model, options: [{ id: "effort", value }] },
+      })),
+    );
+
+    const selections = (providers: ReadonlyArray<ServerProvider>) =>
+      templateDraft("complex-debugging", providers).members.map(
+        (member) => member.modelSelection?.model ?? member.suggestedModel,
+      );
+    // Sonnet lacks the effort and Opus is only there as an older version.
+    expect(
+      selections([
+        claude("claudeAgent", [
+          ["claude-sonnet-5-5", "high"],
+          ["claude-opus-4-6", "high"],
+        ]),
+      ]),
+    ).toEqual(["claude-sonnet-5-5 (medium)", "claude-opus-5-5 (high)", "claude-opus-5-5 (high)"]);
+    const twoAccounts = [claude("claudeAgent", models), claude("claude-work", models)];
+    expect(selections(twoAccounts)).toEqual(selections([]));
+    expect(teamOfDraft(templateDraft("complex-debugging", twoAccounts))).toBeNull();
   });
 });

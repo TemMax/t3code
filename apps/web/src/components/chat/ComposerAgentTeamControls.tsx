@@ -1,6 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { PlusIcon, Settings2Icon, TriangleAlertIcon, UserIcon, UsersIcon } from "lucide-react";
+import {
+  PlusIcon,
+  Settings2Icon,
+  TriangleAlertIcon,
+  UserIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
 import { AUTO_AGENT_TEAM_ID, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
@@ -19,7 +26,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { useComposerMenuProps } from "./composerEventScope";
-import type { ComposerAgentTeam } from "./useComposerAgentTeam";
+import type { ComposerAgentTeam, ComposerTeamSkill } from "./useComposerAgentTeam";
 import { useComposerMenuState } from "./useComposerMenuState";
 
 /** The team chip next to the model: an icon for Auto, a name for anything else. */
@@ -145,6 +152,9 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
           ))}
         </MenuRadioGroup>
       </MenuGroup>
+      {agentTeam.skill ? (
+        <TeamSkillItem skill={agentTeam.skill} disabled={agentTeam.disabled} />
+      ) : null}
       {supported ? (
         <>
           <MenuSeparator />
@@ -162,6 +172,51 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
         </>
       ) : null}
     </div>
+  );
+}
+
+/** Adds the team's skill to this one message, or takes it out again. It never sends. */
+function TeamSkillItem({
+  skill: { name, added, blockReason, onToggle },
+  disabled,
+}: {
+  readonly skill: ComposerTeamSkill;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const mention = `$${name}`;
+  return (
+    <>
+      <MenuSeparator />
+      <MenuItem disabled={disabled || (blockReason !== null && !added)} onClick={onToggle}>
+        {added ? (
+          <XIcon aria-hidden />
+        ) : blockReason !== null ? (
+          <TriangleAlertIcon aria-hidden className="text-warning" />
+        ) : (
+          <PlusIcon aria-hidden />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 wrap-anywhere">
+            {added
+              ? gt`Remove ${{ skill: mention }} from this message`
+              : gt`Use ${{ skill: mention }} for this message`}
+          </span>
+          <span
+            className={
+              blockReason !== null
+                ? "line-clamp-2 text-xs text-warning"
+                : "line-clamp-2 text-xs text-muted-foreground"
+            }
+          >
+            {blockReason ??
+              (added
+                ? gt`Goes back to Standard for this message.`
+                : gt`Adds it to the start of your draft. Nothing is sent.`)}
+          </span>
+        </span>
+      </MenuItem>
+    </>
   );
 }
 

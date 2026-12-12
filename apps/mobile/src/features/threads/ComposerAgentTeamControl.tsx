@@ -1,3 +1,4 @@
+import { teamSkillAction } from "@t3tools/client-runtime/providerSkills";
 import type {
   AgentTeam,
   ModelSelection,
@@ -5,6 +6,8 @@ import type {
   ProviderInstanceId,
   RuntimeMode,
   ServerConfig,
+  ServerProviderSkill,
+  ThreadToolOverrides,
 } from "@t3tools/contracts";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -30,6 +33,8 @@ export interface AgentTeamPick {
   /** Set when the lead's provider cannot run the thread's current access mode. */
   readonly runtimeMode?: RuntimeMode;
 }
+
+const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
 
 function leadModelName(config: ServerConfig, lead: ModelSelection): string {
   const provider = config.providers.find((candidate) => candidate.instanceId === lead.instanceId);
@@ -64,7 +69,15 @@ export function ComposerAgentTeamControl(props: {
   readonly size: "regular" | "large";
   readonly iconOnly: boolean;
   readonly disabled: boolean;
+  /** The skill the chosen team offers for one message, or `null`. */
+  readonly teamSkill: string | null;
+  readonly teamSkillInDraft: boolean;
+  /** The skills of the thread's provider in its workspace. */
+  readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly skillsScanning: boolean;
+  readonly toolOverrides: ThreadToolOverrides | undefined;
   readonly onSelect: (pick: AgentTeamPick) => void;
+  readonly onChangeTeamSkill: (change: { readonly add?: string; readonly remove?: string }) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -119,6 +132,23 @@ export function ComposerAgentTeamControl(props: {
     choice.kind === "missing" ||
     (choice.kind === "team" && availabilityOf(choice.team).unavailableMembers.length > 0);
 
+  const { teamSkill } = props;
+  const skillAction =
+    teamSkill === null
+      ? null
+      : teamSkillAction(
+          {
+            config,
+            projectId: props.projectId,
+            toolOverrides: props.toolOverrides,
+            skill: teamSkill,
+            inDraft: props.teamSkillInDraft,
+            skills: props.skills,
+            scanning: props.skillsScanning,
+          },
+          m,
+        );
+
   const stateOf = (id: string) => (id === currentId ? ("on" as const) : ("off" as const));
   const actions: ComponentProps<typeof Menu>["actions"] = [
     {
@@ -140,6 +170,16 @@ export function ComposerAgentTeamControl(props: {
       state: stateOf(team.id),
       attributes: { disabled: team.id !== currentId && availabilityOf(team).leadProblem !== null },
     })),
+    ...(skillAction === null
+      ? []
+      : [
+          {
+            id: TEAM_SKILL_ACTION_ID,
+            title: skillAction.title,
+            ...(skillAction.subtitle === undefined ? {} : { subtitle: skillAction.subtitle }),
+            attributes: { disabled: skillAction.kind === "unavailable" },
+          },
+        ]),
     {
       id: "settings:agent-teams",
       title: gt`Set up teams`,
@@ -170,6 +210,12 @@ export function ComposerAgentTeamControl(props: {
       onPressAction={({ nativeEvent }) => {
         const id = nativeEvent.event;
         if (id === currentId) return;
+        if (id === TEAM_SKILL_ACTION_ID) {
+          if (teamSkill === null || skillAction === null) return;
+          if (skillAction.kind === "use") props.onChangeTeamSkill({ add: teamSkill });
+          if (skillAction.kind === "remove") props.onChangeTeamSkill({ remove: teamSkill });
+          return;
+        }
         const team = teams.find((candidate) => candidate.id === id);
         if (team) props.onSelect(pickOfTeam(config, team, props.runtimeMode));
         else if (id === AUTO_AGENT_TEAM_ID || id === SOLO_AGENT_TEAM_ID) {

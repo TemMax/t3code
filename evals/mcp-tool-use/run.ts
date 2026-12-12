@@ -343,6 +343,8 @@ const McpToolUseWorld = Schema.StructWithRest(
 const AgentTeamChoice = Schema.Struct({
   agentTeamId: Contracts.ThreadAgentTeamId,
   agentTeam: Schema.optional(Contracts.AgentTeam),
+  /** The skill the user started this task with, as T3 records it on the turn. */
+  agentTeamStrategy: Schema.optional(Contracts.AgentTeamStrategySkill),
 });
 
 /** One fake thread, one JSON object per line in a case file. */
