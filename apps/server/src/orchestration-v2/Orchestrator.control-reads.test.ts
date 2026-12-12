@@ -36,6 +36,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -68,8 +69,11 @@ const makeTestLayer = (
   wrapProjectionStore?: (
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape,
-) =>
-  Layer.mergeAll(
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
+  const layerServerSettings = ServerSettings.layerTest(settings).pipe(Layer.orDie);
+  return Layer.mergeAll(
+    layerServerSettings,
     layerDatabase,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
@@ -78,11 +82,13 @@ const makeTestLayer = (
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
       {
         databaseLayer: layerDatabase,
+        serverSettings: layerServerSettings,
         runEffectWorker: false,
         ...(wrapProjectionStore ? { wrapProjectionStore } : {}),
       },
     ),
   );
+};
 const layerTest = makeTestLayer();
 
 it.effect.each(
@@ -583,7 +589,23 @@ it.effect("a thread's team choice changes only that thread and leaves its sessio
     const after = yield* projections.getThreadProjection(changed);
     assert.deepEqual(after.thread.modelSelection, before.thread.modelSelection);
     assert.deepEqual(after.providerSessions, before.providerSessions);
-  }).pipe(Effect.provide(layerTest)),
+
+    // Off, a client that still sends a choice changes neither the saved one nor the rest it sent.
+    yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+      enableAgentTeams: false,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("stale-team-choice"),
+      threadId: solo,
+      title: "Renamed again",
+      agentTeamId: "auto",
+    });
+    assert.deepEqual(yield* choices(solo), ["solo", "solo", "solo"]);
+    assert.equal((yield* projections.getThread(solo)).title, "Renamed again");
+    const late = yield* create("late", "team-web");
+    assert.deepEqual(yield* choices(late), [undefined, undefined, undefined]);
+  }).pipe(Effect.provide(makeTestLayer(undefined, { enableAgentTeams: true }))),
 );
 
 it.effect("marks a never-visited thread's first completion unread", () =>

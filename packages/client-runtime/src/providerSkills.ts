@@ -81,7 +81,8 @@ export function offeredTeamSkill(
 ): string | null {
   if (
     config?.environment.capabilities.agentTeams !== true ||
-    config.environment.capabilities.agentTeamStrategies !== true
+    config.environment.capabilities.agentTeamStrategies !== true ||
+    config.settings.enableAgentTeams !== true
   )
     return null;
   return (

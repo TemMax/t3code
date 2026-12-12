@@ -15,6 +15,7 @@ import { useState } from "react";
 import {
   agentTeamModelProblem,
   agentTeamSendBlockReason,
+  agentTeamsEnabled,
   AUTO_AGENT_TEAM_ID,
   resolveAgentTeamChoice,
   type AgentTeamChoice,
@@ -167,10 +168,15 @@ export function useComposerAgentTeam(input: {
       })
     | null
   >(null);
-  // The composer stays mounted between threads, and this form was for the last one.
+  const supported = config?.environment.capabilities.agentTeams === true;
+  const enabled = agentTeamsEnabled(config);
+  // The composer stays mounted between threads, and this form was for the last one. A form open
+  // when teams are turned off must not come back with them.
   if (
     creation !== null &&
-    (creation.environmentId !== environmentId || creation.targetKey !== targetKey)
+    (creation.environmentId !== environmentId ||
+      creation.targetKey !== targetKey ||
+      (supported && !enabled))
   ) {
     setCreation(null);
   }
@@ -179,7 +185,6 @@ export function useComposerAgentTeam(input: {
   );
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
   const choice = resolveAgentTeamChoice(selectedId, config);
-  const supported = config?.environment.capabilities.agentTeams === true;
   const skillName =
     choice.kind === "team" && config?.environment.capabilities.agentTeamStrategies === true
       ? choice.team.strategySkill
@@ -229,7 +234,7 @@ export function useComposerAgentTeam(input: {
       ? m(msg("Some members' models aren't available now."))
       : null;
 
-  const options = (supported ? config.settings.agentTeams : []).map((team) => ({
+  const options = (enabled && config ? config.settings.agentTeams : []).map((team) => ({
     team,
     disabledReason: leadBlockReason(team),
     warning: memberWarning(team),
@@ -278,7 +283,7 @@ export function useComposerAgentTeam(input: {
   };
 
   const onSelect = useStableCallback((agentTeamId: string) => {
-    if (input.disabled) return;
+    if (input.disabled || (supported && !enabled)) return;
     const option = options.find((candidate) => candidate.team.id === agentTeamId);
     if (option && option.disabledReason !== null) return;
     select(agentTeamId, option?.team);
@@ -287,7 +292,7 @@ export function useComposerAgentTeam(input: {
   // Runs only while the form, and so the draft it was opened for, is still here.
   const onCreated = useStableCallback((team: AgentTeam) => {
     const blockReason = leadBlockReason(team);
-    if (!input.disabled && blockReason === null && select(team.id, team)) {
+    if (enabled && !input.disabled && blockReason === null && select(team.id, team)) {
       keepTeamUntilListed(environmentId, team);
       return;
     }
@@ -299,6 +304,7 @@ export function useComposerAgentTeam(input: {
   });
 
   const canCreate =
+    enabled &&
     supported &&
     canWriteSettings &&
     config.settings.agentTeams.length < MAX_AGENT_TEAMS &&
@@ -315,7 +321,8 @@ export function useComposerAgentTeam(input: {
 
   const skillProblem = skillName === undefined ? null : teamSkillProblem(skillName, skillContext);
 
-  if (!supported && (choice.kind === "auto" || choice.kind === "unknown")) return null;
+  // An older server keeps the control only for a choice the user has to take back.
+  if (!enabled && choice.kind !== "unavailable") return null;
   return {
     environmentId,
     selectedId,
@@ -357,8 +364,8 @@ export function readComposerAgentTeam(input: {
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
   const config = appAtomRegistry.get(configWithSavedTeamAtom(input.environmentId));
   return {
-    /** Picked here and not yet on the server. */
-    pendingId,
+    /** Picked here and not yet on the server. Left out while teams are off; the draft keeps it. */
+    pendingId: config === null || agentTeamsEnabled(config) ? pendingId : undefined,
     selectedId,
     blockReason: agentTeamSendBlockReason(resolveAgentTeamChoice(selectedId, config)),
   };

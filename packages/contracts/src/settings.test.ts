@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
 import { MAX_AGENT_TEAMS } from "./agentTeam.ts";
+import { AuthSettingsWriteScope } from "./auth.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -16,6 +17,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   encodeSparseServerSettings,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -357,6 +359,21 @@ describe("agent teams", () => {
     const wire = JSON.parse(JSON.stringify(encodeSparseServerSettings(settings)));
     expect(wire.agentTeams).toEqual(agentTeams);
     expect(decodeSparseServerSettings(wire).agentTeams).toEqual(agentTeams);
+  });
+
+  it("stays off until the user turns it on, even with saved teams", () => {
+    const saved = decodeServerSettings({ agentTeams: [team] });
+    expect(saved.enableAgentTeams).toBe(false);
+    const patch = decodeServerSettingsPatch({ enableAgentTeams: true });
+    expect(patch).toEqual({ enableAgentTeams: true });
+    expect(requiredScopesForServerSettingsPatch(patch)).toEqual([AuthSettingsWriteScope]);
+    const wire = JSON.parse(
+      JSON.stringify(encodeSparseServerSettings({ ...saved, enableAgentTeams: true })),
+    );
+    expect(decodeSparseServerSettings(wire)).toMatchObject({
+      enableAgentTeams: true,
+      agentTeams: [team],
+    });
   });
 
   it.each([

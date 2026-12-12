@@ -785,13 +785,17 @@ const makeLaptop = (
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
     const layerDatabase = Layer.succeedContext(database);
+    const serverSettings = Layer.succeed(
+      ServerSettings.ServerSettingsService,
+      Context.get(linking, ServerSettings.ServerSettingsService),
+    );
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
       ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "remote-delegation-laptop" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        { databaseLayer: layerDatabase, runEffectWorker: false, serverSettings },
       ),
     ).pipe(
       Layer.provide(
@@ -803,7 +807,7 @@ const makeLaptop = (
     );
     const layerThreads = ThreadManagement.layer.pipe(
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+      Layer.provideMerge(Layer.merge(layerOrchestrator, serverSettings)),
     );
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -2244,6 +2248,7 @@ it.effect("Solo, a team and an unsettled turn keep work here, and accepted work 
       yield* a.remote.start();
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
+      yield* a.settings.updateSettings({ enableAgentTeams: true });
       let updates = 0;
       const runUnder = (agentTeamId: string, fields: Partial<OrchestrationV2Run> = {}) =>
         Effect.gen(function* () {

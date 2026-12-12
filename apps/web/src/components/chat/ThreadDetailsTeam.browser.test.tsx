@@ -13,14 +13,24 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ projection: null as unknown }));
+const state = vi.hoisted(() => ({ projection: null as unknown, enableAgentTeams: true }));
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useQuietThreadProjection: (() => ({ projection: state.projection })) as never,
+  useQuietThreadProjection: ((ref: unknown) =>
+    ref === null ? null : { projection: state.projection }) as never,
   useServerConfigs: (() =>
     new Map([
-      ["local", { settings: { agentTeams: [{ id: "crew", name: "Web crew" }] } }],
+      [
+        "local",
+        {
+          environment: { capabilities: { agentTeams: true } },
+          settings: {
+            enableAgentTeams: state.enableAgentTeams,
+            agentTeams: [{ id: "crew", name: "Web crew" }],
+          },
+        },
+      ],
     ])) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -67,6 +77,7 @@ const task = (
 
 it("shows live work first, then waves with each review attempt, and opens its subagent", async () => {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  state.enableAgentTeams = true;
   const review = { key: "review", wave: 2, after: ["build"] };
   state.projection = {
     ...makeThreadProjectionFixture(),
@@ -104,11 +115,12 @@ it("shows live work first, then waves with each review attempt, and opens its su
       }),
     ],
   };
-  await using screen = await render(
+  const panel = () => (
     <div style={{ width: 280 }}>
       <ThreadDetailsTeam environmentId={environmentId} threadId={threadId} compact={false} />
-    </div>,
+    </div>
   );
+  await using screen = await render(panel());
 
   await expect.element(screen.getByRole("heading", { name: "Agent team: Web crew" })).toBeVisible();
   await expect.element(screen.getByText("Strategy: orchestration:ship")).toBeVisible();
@@ -140,4 +152,8 @@ it("shows live work first, then waves with each review attempt, and opens its su
       scopeThreadRef(environmentId, threadId),
     ).surfaces,
   ).toMatchObject([{ kind: "thread", threadId: "child-review-1" }]);
+
+  state.enableAgentTeams = false;
+  await screen.rerender(panel());
+  expect(screen.container.textContent).toBe("");
 });

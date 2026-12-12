@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   RuntimeRequestId,
+  ServerSettingsError,
   type ServerSettingsPatch,
   ThreadId,
   TurnItemId,
@@ -131,6 +132,7 @@ const first = threadWithHistory("thread-team-first", 1);
 const second = threadWithHistory("thread-team-second", 1);
 const third = threadWithHistory("thread-team-third", 1);
 const fourth = threadWithHistory("thread-team-fourth", 1);
+const fifth = threadWithHistory("thread-team-fifth", 1);
 const approvalHistory = threadWithHistory("thread-team-approval", 1);
 const approval: FakeThread = {
   ...approvalHistory,
@@ -164,7 +166,7 @@ const approval: FakeThread = {
   ],
 };
 
-async function install(teams: ReadonlyArray<AgentTeam>) {
+async function install(teams: ReadonlyArray<AgentTeam>, enableAgentTeams = true) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   // Wide enough for the chip next to the model and the settings sidebar beside its page.
   await page.viewport(1280, 900);
@@ -174,11 +176,11 @@ async function install(teams: ReadonlyArray<AgentTeam>) {
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   // One set of threads for the file: the app's shell subscription outlives a test.
-  const environment = installFakeEnvironment([first, second, third, fourth, approval], {
+  const environment = installFakeEnvironment([first, second, third, fourth, fifth, approval], {
     acceptCommands: true,
     agentTeams: true,
     providers: [codexWithEffort, claudeForTemplates],
-    settings: { agentTeams: teams },
+    settings: { enableAgentTeams, agentTeams: teams },
   });
   return {
     [Symbol.asyncDispose]: async () => {
@@ -570,6 +572,101 @@ it("a team's skill runs only in the message it was added to", async () => {
   await pick("Feature crew", /^Solo/);
   await expect.element(teamChip("Solo")).toBeVisible();
   expect(prompt()).toBe("$orchestration:ship again");
+});
+
+it("teams stay out of the chat until turned on, and turning them off keeps what was saved", async () => {
+  const { lead: _lead, ...plainCrew } = crew;
+  await using _environment = await install([plainCrew], false);
+  const target = scopeThreadRef(ENVIRONMENT_ID, fifth.id);
+  // Left from when teams were on. This skill is off, so with teams on it would block the message.
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(target, "$orchestration:auto-ship Build it");
+  store.setAgentTeamSkill(target, "orchestration:auto-ship");
+  store.setAgentTeam(target, crew.id);
+  const anyTeamChip = page.getByRole("button", { name: /^Agent team: / });
+  const sent = () =>
+    commandsFor(fifth.id).map((command) =>
+      command.type === "message.dispatch"
+        ? command.text
+        : command.type === "thread.metadata.update"
+          ? command.agentTeamId
+          : command.type,
+    );
+
+  const { router, app } = await openApp(`/${ENVIRONMENT_ID}/${fifth.id}`);
+  await using _app = app;
+  await expect.element(page.getByText("Answer 0 for thread-team-fifth.")).toBeVisible();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sent()).toEqual(["$orchestration:auto-ship Build it"]));
+  expect(anyTeamChip.elements()).toEqual([]);
+
+  const patches: Array<ServerSettingsPatch> = [];
+  let refuse = true;
+  using _save = answerRpc(WS_METHODS.serverUpdateSettings, ((input: {
+    readonly patch: ServerSettingsPatch;
+  }) =>
+    Effect.suspend(() => {
+      patches.push(input.patch);
+      if (refuse) {
+        return Effect.fail(
+          new ServerSettingsError({ settingsPath: "settings.json", operation: "write-file" }),
+        );
+      }
+      const { enableAgentTeams = false } = input.patch;
+      publishServerSettings({ enableAgentTeams });
+      return Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        enableAgentTeams,
+        agentTeams: [plainCrew],
+      });
+    })) as never);
+  await router.navigate({ href: `/settings/agent-teams?machine=${ENVIRONMENT_ID}` });
+  const toggle = page.getByRole("switch", { name: "Enable agent teams" });
+  const savedTeams = page.getByRole("heading", { name: "Saved teams" });
+  await expect.element(toggle).not.toBeChecked();
+  expect(savedTeams.elements()).toEqual([]);
+
+  await toggle.click();
+  await expect.element(page.getByText("Setting not saved")).toBeVisible();
+  await expect.element(toggle).not.toBeChecked();
+  expect(savedTeams.elements()).toEqual([]);
+
+  refuse = false;
+  await toggle.click();
+  await expect.element(page.getByRole("button", { name: "Edit Feature crew" })).toBeVisible();
+  await expect.element(toggle).toBeChecked();
+
+  await router.navigate({ href: `/${ENVIRONMENT_ID}/${fifth.id}` });
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  publishServerSettings({ agentTeams: [] });
+  await expect.element(teamChip("Team unavailable")).toBeVisible();
+
+  await router.navigate({ href: `/settings/agent-teams?machine=${ENVIRONMENT_ID}` });
+  await toggle.click();
+  await expect.element(savedTeams).not.toBeInTheDocument();
+  // The switch is saved alone, so it can't drop a team.
+  expect(patches).toEqual([true, true, false].map((enableAgentTeams) => ({ enableAgentTeams })));
+
+  await router.navigate({ href: `/${ENVIRONMENT_ID}/${fifth.id}` });
+  await expect.element(page.getByText("Answer 0 for thread-team-fifth.")).toBeVisible();
+  expect(anyTeamChip.elements()).toEqual([]);
+  await send("On my own");
+  await vi.waitFor(() => expect(sent().slice(1)).toEqual(["On my own"]));
+
+  publishServerSettings({ enableAgentTeams: true, agentTeams: [plainCrew] });
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  await send("With the team");
+  await vi.waitFor(() => expect(sent().slice(2)).toEqual([crew.id, "With the team"]));
+
+  // Even an explicit Auto stays in the draft while teams are off.
+  await teamChip("Feature crew").click();
+  await page.getByRole("menuitemradio", { name: /^Auto/ }).click();
+  await expect.element(teamChip("Auto")).toBeVisible();
+  publishServerSettings({ enableAgentTeams: false });
+  await expect.element(anyTeamChip).not.toBeInTheDocument();
+  await send("Off again");
+  await vi.waitFor(() => expect(sent().slice(4)).toEqual(["Off again"]));
 });
 
 it("a deleted team blocks the message until another choice is made", async () => {

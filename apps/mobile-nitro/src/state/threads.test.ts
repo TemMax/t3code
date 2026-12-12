@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   alert: vi.fn<(title: string, message: string) => Promise<number>>(),
   teams: [] as ReadonlyArray<{ readonly id: string }>,
   granted: true,
+  enabled: null as unknown as Atom.Writable<boolean>,
   connected: null as unknown as Atom.Writable<boolean>,
   snapshot: null as unknown as Atom.Writable<{ readonly snapshotSequence: number } | null>,
   shellAtom: null as unknown as (ref: { readonly threadId: string }) => Atom.Writable<Shell | null>,
@@ -114,14 +115,16 @@ vi.mock("./reviewComments.ts", () => ({
   takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
 }));
 vi.mock("./server.ts", () => {
-  const configAtom = Atom.make({
+  state.enabled = Atom.make(true).pipe(Atom.keepAlive);
+  const configAtom = Atom.make((get) => ({
     environment: { capabilities: { agentTeams: true } },
     settings: {
+      enableAgentTeams: get(state.enabled),
       get agentTeams() {
         return state.teams;
       },
     },
-  });
+  }));
   const session = Atom.make(null);
   return {
     serverEnvironment: { configValueAtom: () => configAtom },
@@ -146,7 +149,7 @@ vi.mock("./vcs.ts", () => ({ gitEnvironment: {} }));
 
 import { startNewChat } from "./newChat.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { retryQueuedChat, threadOutboxAtom } from "./threadOutbox.ts";
+import { pendingTasksAtom, retryQueuedChat, threadOutboxAtom } from "./threadOutbox.ts";
 import {
   composerSettingsAtom,
   selectThreadAgentTeam,
@@ -195,6 +198,9 @@ beforeEach(() => {
   state.sent = [];
   state.teams = [{ id: "team-web" }];
   state.granted = true;
+  appAtomRegistry.set(state.enabled, true);
+  appAtomRegistry.set(state.connected, false);
+  appAtomRegistry.set(threadOutboxAtom, []);
   state.answer.mockReset().mockResolvedValue(accepted());
   state.alert.mockReset().mockResolvedValue(0);
   showUpTo(0);
@@ -278,8 +284,41 @@ it("keeps a team picked offline for the next message", async () => {
   expect(pickOf(first)).toBe("solo");
 });
 
-it("frees a queued chat's thread from its deleted team once the chat goes with Auto", async () => {
-  const { first: ref } = refs("queued");
+it("sends without the saved pick while teams are off and takes it up again after", async () => {
+  const { first } = refs("off");
+  state.granted = false;
+  selectThreadAgentTeam(first, "team-gone");
+  state.granted = true;
+  appAtomRegistry.set(state.enabled, false);
+  expect((await sendMessage({ ...first, text: "plain" }))?._tag).toBe("Success");
+  expect(steps()).toEqual([["turn", first.threadId, "plain"]]);
+  expect(pickOf(first)).toBe("team-gone");
+
+  state.teams = [{ id: "team-gone" }];
+  appAtomRegistry.set(state.enabled, true);
+  await sendMessage({ ...first, text: "led" });
+  expect(steps().slice(1)).toEqual([
+    ["team", first.threadId, "team-gone"],
+    ["turn", first.threadId, "led"],
+  ]);
+});
+
+it("saves no team once teams are turned off behind an earlier send", async () => {
+  const { first } = refs("off-waiting");
+  const next = holdCommands();
+  const earlier = sendMessage({ ...first, text: "one" });
+  const sent = await next();
+  selectThreadAgentTeam(first, "team-web");
+  const later = sendMessage({ ...first, text: "two" });
+  appAtomRegistry.set(state.enabled, false);
+  sent(accepted());
+  (await next())(accepted());
+  await Promise.all([earlier, later]);
+  expect(steps().map(([kind]) => kind)).toEqual(["turn", "turn"]);
+  expect(pickOf(first)).toBe("team-web");
+});
+
+async function queueTeamChat(ref: ReturnType<typeof refs>["first"]) {
   appAtomRegistry.set(state.shellAtom(ref), null);
   selectThreadModel(ref, { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" });
   setComposerRuntimeMode(ref, "full-access");
@@ -300,6 +339,31 @@ it("frees a queued chat's thread from its deleted team once the chat goes with A
     tracksGitRepositories: false,
   });
   expect(started).toEqual({ failure: null, queued: true });
+}
+
+it("keeps a failed chat unsent until Retry, which sends without the deleted team when teams are off", async () => {
+  const { first: ref } = refs("released");
+  await queueTeamChat(ref);
+  state.teams = [];
+  appAtomRegistry.set(state.connected, true);
+  await vi.waitFor(() =>
+    expect(appAtomRegistry.get(pendingTasksAtom)).toMatchObject([{ failure: expect.any(String) }]),
+  );
+  appAtomRegistry.set(state.connected, false);
+  appAtomRegistry.set(state.enabled, false);
+  appAtomRegistry.set(state.connected, true);
+  const [failed] = appAtomRegistry.get(pendingTasksAtom);
+  expect(failed?.failure).toEqual(expect.any(String));
+  expect(state.sent).toEqual([]);
+  await retryQueuedChat(failed!.messageId);
+  await vi.waitFor(() => expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([]));
+  expect(steps()).toEqual([["turn", ref.threadId, "hello"]]);
+  expect(state.sent[0]?.input.bootstrap).not.toHaveProperty("agentTeamId");
+});
+
+it("frees a queued chat's thread from its deleted team once the chat goes with Auto", async () => {
+  const { first: ref } = refs("queued");
+  await queueTeamChat(ref);
 
   state.teams = [];
   appAtomRegistry.set(state.connected, true);
@@ -308,10 +372,7 @@ it("frees a queued chat's thread from its deleted team once the chat goes with A
   expect(state.sent).toEqual([]);
 
   const next = holdCommands();
-  // Off the line, so the outbox does not skip the retry while it still writes the failure.
-  appAtomRegistry.set(state.connected, false);
   await retryQueuedChat(chat!.messageId, "auto");
-  appAtomRegistry.set(state.connected, true);
   const launched = await next();
   expect(state.sent[0]?.input.bootstrap?.agentTeamId).toBe("auto");
   appAtomRegistry.set(state.shellAtom(ref), { id: ref.threadId, source: { agentTeamId: "auto" } });

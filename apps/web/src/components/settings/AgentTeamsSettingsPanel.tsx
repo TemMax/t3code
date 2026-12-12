@@ -40,36 +40,73 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useAgentTeamDialog } from "./AgentTeamDialog";
 import { AGENT_TEAM_TEMPLATES } from "./agentTeamTemplates";
+import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
-/** Settings → Agent teams: the environment's named teams, which any of its threads can pick. */
+/** Settings → Agent teams: turns them on for the environment, then lists its saved teams. */
 export function AgentTeamsSettingsPanel() {
   const gt = useGT();
   const { environment } = useSettingsScope();
+  const enabled = useScopedSettings((settings) => settings.enableAgentTeams);
   const supported = environment?.serverConfig?.environment.capabilities.agentTeams === true;
   return (
     <SettingsPageContainer>
-      {environment && supported ? (
-        <AgentTeamsSection
+      <SettingsSection
+        id="agent-teams"
+        title={gt`Agent teams`}
+        description={
+          supported ? (
+            <T>
+              Pick a team next to the model in any thread. The lead then hands work to its members.
+            </T>
+          ) : null
+        }
+      >
+        {supported ? (
+          <EnableAgentTeamsRow enabled={enabled} />
+        ) : environment?.serverConfig ? (
+          <SettingsRow
+            title={<T>Agent teams aren't available here</T>}
+            description={<T>Update T3 Code on this environment to use them.</T>}
+          />
+        ) : null}
+      </SettingsSection>
+      {environment && supported && enabled ? (
+        <SavedTeamsSection
           key={environment.environmentId}
           environmentId={environment.environmentId}
         />
-      ) : (
-        <SettingsSection id="agent-teams" title={gt`Agent teams`}>
-          {environment?.serverConfig ? (
-            <SettingsRow
-              title={<T>Agent teams aren't available here</T>}
-              description={<T>Update T3 Code on this environment to use them.</T>}
-            />
-          ) : null}
-        </SettingsSection>
-      )}
+      ) : null}
     </SettingsPageContainer>
   );
 }
 
-function AgentTeamsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function EnableAgentTeamsRow({ enabled }: { readonly enabled: boolean }) {
+  const gt = useGT();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["enableAgentTeams"]}
+      title={gt`Enable agent teams`}
+      description={
+        <T>Applies to all chats in this environment. Turning it off keeps your saved teams.</T>
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["enableAgentTeams"]}
+          checked={enabled}
+          onCheckedChange={(checked) => updateSettings({ enableAgentTeams: Boolean(checked) })}
+          aria-label={gt`Enable agent teams`}
+        />
+      }
+    />
+  );
+}
+
+function SavedTeamsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const m = useMessages();
   const { scope } = useSettingsScope();
@@ -121,13 +158,7 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
   return (
     <>
       <SettingsSection
-        id="agent-teams"
-        title={gt`Agent teams`}
-        description={
-          <T>
-            Pick a team next to the model in any thread. The lead then hands work to its members.
-          </T>
-        }
+        title={gt`Saved teams`}
         headerAction={
           empty ? null : (
             <ManagedControl reason={lockedReason}>

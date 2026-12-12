@@ -69,7 +69,7 @@ const models: ServerProvider["models"] = [
 const teamsHarness = (name: string, agentTeams: ReadonlyArray<AgentTeam> = [careful]) =>
   Effect.gen(function* () {
     const { layer, use } = yield* agentThreadsHarness(McpServer.McpServer, name, {
-      settings: { agentTeams },
+      settings: { enableAgentTeams: true, agentTeams },
       models,
     });
     const scenario = Effect.gen(function* () {
@@ -545,6 +545,128 @@ describe("agent teams", () => {
         yield* h.settings.updateSettings({ agentTeams: [] });
         assert.include(yield* h.startNext(), "no longer exists");
         assert.include(yield* h.startNext(), "to Solo");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live(
+    "switched off, new work runs on Auto, and switching on brings the saved choice back",
+    () =>
+      Effect.gen(function* () {
+        const skill = "orchestration:ship";
+        const { layer, scenario } = yield* teamsHarness("agent-teams-off", [
+          { ...careful, strategySkill: skill },
+        ]);
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const savedChoice = h.projections
+            .getThread(h.lead)
+            .pipe(Effect.map((thread) => thread.agentTeamId));
+          yield* h.choose("careful");
+          yield* h.startTurn(h.lead, "Fix the importer.");
+          yield* h.send("Fix the docs.", "queue_after_active");
+
+          yield* h.settings.updateSettings({ enableAgentTeams: false });
+          yield* h.choose("solo");
+          assert.equal(yield* savedChoice, "careful");
+          yield* h.send("Fix the tests.", "queue_after_active");
+
+          // Sent while teams were on, yet new work once its turn starts.
+          const docs = (yield* h.startNext())!;
+          assert.include(docs, "no longer apply");
+          assert.notInclude(docs, "Required:");
+          const warned = (yield* h.warnings).length;
+          // The strategy is only the team's, so its skill joins the running turn like any message.
+          yield* h.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "mobile",
+            commandId: h.commandId("strategy"),
+            threadId: h.lead,
+            messageId: MessageId.make("message:strategy-off"),
+            text: `$${skill} Fix the exporter.`,
+            attachments: [],
+            dispatchMode: {
+              type: "steer_active",
+              targetRunId: h.latestTurn(h.lead).turn.runId,
+            },
+          });
+          assert.lengthOf(yield* h.runs(h.lead), 3);
+          const { child } = yield* h.delegate({ task: "Look around.", role: "review" });
+          const started = h.latestTurn(child).turn;
+          assert.deepEqual(started.modelSelection, modelSelection);
+          assert.notInclude(started.message.text, INSTRUCTIONS);
+
+          // Sent while teams were off, so it stays on Auto when they are on again as it starts.
+          yield* h.settings.updateSettings({ enableAgentTeams: true });
+          assert.equal(yield* h.startNext(), "Fix the tests.");
+          assert.deepEqual(
+            (yield* h.runs(h.lead)).map((run) => [run.agentTeamId, run.agentTeam?.id]),
+            [
+              ["careful", "careful"],
+              ["auto", undefined],
+              ["auto", undefined],
+            ],
+          );
+          yield* h.endTurn(h.lead);
+          assert.lengthOf(yield* h.warnings, warned);
+
+          assert.equal(yield* savedChoice, "careful");
+          yield* h.startTurn(h.lead, "Fix the linter.");
+          assert.include(h.prompts(h.lead).at(-1), "Required: `review`");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live("switched off, work a team already started finishes with that team", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-off-in-flight");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const { child } = yield* h.delegate({ task: "Review the diff.", role: "review" });
+        yield* h.settings.updateSettings({ enableAgentTeams: false });
+
+        const { child: helper } = yield* h.delegate({ task: "Look around.", role: "general" });
+        assert.deepEqual(h.latestTurn(helper).turn.modelSelection, reviewerModel);
+        yield* h.endTurn(h.lead);
+        yield* h.endTurn(child);
+        yield* h.endChild(helper);
+        assert.include(h.prompts(h.lead).at(-1), "Required: `review`");
+        yield* h.endTurn(h.lead);
+        assert.deepEqual(yield* h.warnings, []);
+
+        // The member's work is done, so the user's next message to it is not the team's.
+        yield* h.startTurn(child, "Look again.");
+        assert.equal(h.prompts(child).at(-1), "Look again.");
+        const tasks = (yield* h.orchestrator.getThreadProjection(h.lead)).subagents;
+        assert.deepEqual(
+          tasks.filter((task) => task.childThreadId === child).map((task) => task.agentTeamId),
+          ["careful", undefined],
+        );
+
+        const running = yield* h.providerTurnRunning(h.lead);
+        yield* h.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: h.commandId("starting"),
+          threadId: h.lead,
+          messageId: MessageId.make("message:starting"),
+          text: "Fix the exporter.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        assert.isNull((yield* h.runs(h.lead)).at(-1)!.startedAt);
+        // Accepted on Auto, so its team is known before the turn runs.
+        const early = yield* h.invokeAs(h.lead, "delegate_task", { task: "Help.", mode: "async" });
+        assert.property(early.structuredContent, "taskId");
+        yield* h.untilRunning(h.lead, running);
+        assert.include(h.prompts(h.lead).at(-1), "no longer apply");
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, "And the docs.");
+        assert.equal(h.prompts(h.lead).at(-1), "And the docs.");
       }).pipe(Effect.provide(layer));
     }),
   );

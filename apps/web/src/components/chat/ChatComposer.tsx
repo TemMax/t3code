@@ -1176,8 +1176,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     severalModels: multipleModelSelections !== null,
     answeringQuestion: activePendingProgress !== null,
   };
-  // The model, folder or settings can change after the team menu added its skill.
-  const addedTeamSkill = activePendingProgress ? null : composerTeamSkillOf(composerDraft);
+  // The model, folder or settings can change after the team menu added its skill. With teams off
+  // the skill is ordinary draft text, like one the user typed.
+  const addedTeamSkill =
+    activePendingProgress || !settings.enableAgentTeams ? null : composerTeamSkillOf(composerDraft);
   const addedTeamSkillProblem =
     addedTeamSkill === null ? null : teamSkillProblem(addedTeamSkill, teamSkillContext);
   const addedTeamSkillBlockReason =

@@ -296,7 +296,7 @@ export function selectThreadAgentTeam(ref: ThreadRef, agentTeamId: string) {
   }
   const isCurrent = () => appAtomRegistry.get(composerSettingsAtom(ref)).agentTeam === pick;
   void afterTeamSteps(ref, async () => {
-    if (!isCurrent()) return;
+    if (!isCurrent() || !offersAgentTeams(readConfig(ref.environmentId))) return;
     const result = await saveAgentTeam(ref, pick);
     if (result._tag === "Success" || !isCurrent()) return;
     void showAlert(
@@ -418,7 +418,8 @@ export function sendMessage(
       ? compact().then((result) => (result._tag === "Success" ? send() : result))
       : send();
   return afterTeamSteps(input, async () => {
-    if (teamPick !== undefined && offersAgentTeams(config)) {
+    // Read again after the wait: teams may be off now, and the composer then keeps the pick.
+    if (teamPick !== undefined && offersAgentTeams(readConfig(input.environmentId) ?? config)) {
       const saved = await saveAgentTeam(input, teamPick);
       if (saved._tag !== "Success") return saved;
     }

@@ -31,7 +31,7 @@ import { msg } from "gt-i18n";
 
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
-import { agentTeamBlockReason } from "./agentTeams.ts";
+import { agentTeamBlockReason, offersAgentTeams } from "./agentTeams.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -264,18 +264,19 @@ const randomHex = (byteLength: number) =>
  * as apps/mobile's outbox delivers a new task. A thread the server already has was delivered.
  */
 async function deliver(chat: QueuedNewChat) {
+  const delivered = appAtomRegistry
+    .get(environmentThreadShells.threadShellsAtom)
+    .some((shell) => shell.environmentId === chat.environmentId && shell.id === chat.threadId);
+  const teamBlockReason = delivered ? null : queuedChatTeamBlockReason(chat);
+  if (teamBlockReason !== null) {
+    // Retry can run as soon as the failure appears, before its disk write finishes.
+    await fail(chat, teamBlockReason);
+    return;
+  }
   inFlight.add(chat.messageId);
   try {
-    const delivered = appAtomRegistry
-      .get(environmentThreadShells.threadShellsAtom)
-      .some((shell) => shell.environmentId === chat.environmentId && shell.id === chat.threadId);
     if (delivered) {
       await finish(chat);
-      return;
-    }
-    const teamBlockReason = queuedChatTeamBlockReason(chat);
-    if (teamBlockReason !== null) {
-      await fail(chat, teamBlockReason);
       return;
     }
     const uploaded = await uploadAttachmentsForSend(chat.environmentId, chat.attachments);
@@ -287,6 +288,10 @@ async function deliver(chat: QueuedNewChat) {
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;
     const isWorktree = workspace.workspaceMode === "worktree";
+    // The upload and the checkout can outlast the setting this send started with.
+    const teamsOn = offersAgentTeams(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(chat.environmentId)),
+    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -308,7 +313,7 @@ async function deliver(chat: QueuedNewChat) {
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
           bootstrap: {
-            ...(chat.agentTeamId === undefined ? {} : { agentTeamId: chat.agentTeamId }),
+            ...(teamsOn && chat.agentTeamId !== undefined ? { agentTeamId: chat.agentTeamId } : {}),
             createThread: {
               projectId: chat.projectId,
               title: chat.title,

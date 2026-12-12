@@ -2,6 +2,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { offersAgentTeams } from "../../lib/agentTeams";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import { useWorktreeSetup } from "./use-worktree-setup";
@@ -45,6 +46,8 @@ import {
   resolveProjectScripts,
 } from "@t3tools/shared/projectScripts";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { useConnectionsReady } from "../../state/workspace";
 import { useEnvironmentShellReadiness, useShellRemovedThread } from "../../state/shell";
 import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
@@ -1338,6 +1341,10 @@ function ThreadRouteContent(
     }
     // V2 accepts launch before setup; cancellation cannot reject that delivery, so reuse server-owned prompt and uploads.
     const metadata = makeTurnCommandMetadata();
+    const { agentTeamId } = selectedThread.source;
+    const teamsOn = offersAgentTeams(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(selectedThread.environmentId)),
+    );
     const launched = await startLocalThread({
       environmentId: selectedThread.environmentId,
       input: buildProjectThreadStartTurnInput({
@@ -1351,9 +1358,7 @@ function ThreadRouteContent(
         modelSelection: selectedThread.modelSelection,
         runtimeMode: selectedThread.runtimeMode,
         interactionMode: selectedThread.interactionMode,
-        ...(selectedThread.source.agentTeamId === undefined
-          ? {}
-          : { agentTeamId: selectedThread.source.agentTeamId }),
+        ...(teamsOn && agentTeamId !== undefined ? { agentTeamId } : {}),
         workspaceMode: "local",
         branch: null,
         worktreePath: null,

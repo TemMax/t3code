@@ -64,18 +64,30 @@ export const AGENT_TEAM_ROLE_COPY: Readonly<
   },
 };
 
+type AgentTeamsConfig = Pick<ServerConfig, "environment" | "settings">;
+
+/** The server keeps teams, and this environment has them turned on. */
+export function agentTeamsEnabled(config: AgentTeamsConfig | null | undefined): boolean {
+  return (
+    config?.environment.capabilities.agentTeams === true &&
+    config.settings.enableAgentTeams === true
+  );
+}
+
 export type AgentTeamChoice =
   | { readonly kind: "auto" }
   | { readonly kind: "solo" }
   | { readonly kind: "team"; readonly team: AgentTeam }
   /** The environment's settings haven't loaded, so nothing is known to be missing. */
   | { readonly kind: "unknown" }
+  /** Teams are off here. The saved choice waits unused until they are on again. */
+  | { readonly kind: "off" }
   | { readonly kind: "unavailable"; readonly reason: "deleted" | "unsupported" };
 
 /** What a thread's `agentTeamId` stands for on its environment. Never swaps in another choice. */
 export function resolveAgentTeamChoice(
   agentTeamId: string | undefined,
-  config: Pick<ServerConfig, "environment" | "settings"> | null,
+  config: AgentTeamsConfig | null,
 ): AgentTeamChoice {
   if (agentTeamId === undefined || agentTeamId === AUTO_AGENT_TEAM_ID) return { kind: "auto" };
   if (config === null) return { kind: "unknown" };
@@ -83,6 +95,7 @@ export function resolveAgentTeamChoice(
   if (config.environment.capabilities.agentTeams !== true) {
     return { kind: "unavailable", reason: "unsupported" };
   }
+  if (!agentTeamsEnabled(config)) return { kind: "off" };
   if (agentTeamId === SOLO_AGENT_TEAM_ID) return { kind: "solo" };
   const team = config.settings.agentTeams.find((candidate) => candidate.id === agentTeamId);
   return team ? { kind: "team", team } : { kind: "unavailable", reason: "deleted" };

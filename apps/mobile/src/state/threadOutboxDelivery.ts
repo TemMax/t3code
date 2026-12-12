@@ -977,8 +977,12 @@ export function createThreadOutboxDelivery(): {
     }
 
     // Always sent: the shell can still show the choice an earlier command is replacing.
-    let teamSequence = 0;
-    if (agentTeamId !== undefined && offersAgentTeams(serverConfig)) {
+    // Read again, as teams may have been turned off since; the draft then keeps its pick.
+    const teamConfig = appAtomRegistry.get(
+      serverEnvironment.configValueAtom(queuedMessage.environmentId),
+    );
+    if (!teamConfig) return yield* retryDelivery;
+    if (agentTeamId !== undefined && offersAgentTeams(teamConfig)) {
       if (!hasAccess()) return;
       const teamResult = yield* deliveryCommand(threadEnvironment.updateMetadata, {
         environmentId: queuedMessage.environmentId,
@@ -996,11 +1000,10 @@ export function createThreadOutboxDelivery(): {
         }
         return yield* retryDelivery;
       }
-      teamSequence = teamResult.value.sequence;
-    }
-    // While another message can still change the team, the draft's equal pick may be the newest.
-    if (agentTeamId !== undefined && !anotherQueuedMessageSetsAgentTeam(queuedMessage)) {
-      releaseAppliedThreadAgentTeam(queuedMessage, agentTeamId, teamSequence);
+      // While another message can still change the team, the draft's equal pick may be the newest.
+      if (!anotherQueuedMessageSetsAgentTeam(queuedMessage)) {
+        releaseAppliedThreadAgentTeam(queuedMessage, agentTeamId, teamResult.value.sequence);
+      }
     }
 
     if (!hasAccess()) return;
@@ -1269,6 +1272,10 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    // The upload and the checkout can outlast the setting this send started with.
+    const teamsOn = offersAgentTeams(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(queuedMessage.environmentId)),
+    );
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -1292,9 +1299,9 @@ export function createThreadOutboxDelivery(): {
         modelSelection: sendSettings.modelSelection,
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
-        ...(queuedMessage.agentTeamId === undefined
-          ? {}
-          : { agentTeamId: queuedMessage.agentTeamId }),
+        ...(teamsOn && queuedMessage.agentTeamId !== undefined
+          ? { agentTeamId: queuedMessage.agentTeamId }
+          : {}),
         workspaceMode: workspace.workspaceMode,
         branch: workspace.branch,
         worktreePath: workspace.worktreePath,

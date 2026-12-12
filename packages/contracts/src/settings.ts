@@ -1756,6 +1756,8 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Off, new work runs on Auto. Saved teams and each thread's choice stay for when it is on again. */
+  enableAgentTeams: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Named teams a thread can pick through `agentTeamId`. */
   agentTeams: StoredAgentTeams.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
@@ -2402,6 +2404,7 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  enableAgentTeams: Schema.optionalKey(Schema.Boolean),
   /** Replaces the whole list. */
   agentTeams: Schema.optionalKey(AgentTeams),
 });

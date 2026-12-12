@@ -590,10 +590,9 @@ export const layer: Layer.Layer<
     ) {
       const kept = AgentTeams.keptAgentTeam({ ...input, message });
       if (kept !== undefined || thread.agentTeamId === undefined) return kept ?? {};
-      const { agentTeams } = yield* serverSettings.getSettings;
       return AgentTeams.chosenAgentTeam(
         message.agentTeamId ?? thread.agentTeamId,
-        agentTeams,
+        yield* serverSettings.getSettings,
         message,
       );
     });

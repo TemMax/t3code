@@ -3,7 +3,7 @@ import { arrayMove } from "@dnd-kit/sortable";
 import { msg } from "gt-react";
 
 // Ids are stored in client settings, so never rename one.
-export const THREAD_DETAILS_ITEMS = [
+const THREAD_DETAILS_ITEMS = [
   { id: "environment", label: msg("Environment and worktree"), defaultVisible: true },
   { id: "openIn", label: msg("Open in editor"), defaultVisible: true },
   { id: "scripts", label: msg("Project scripts"), defaultVisible: true },
@@ -41,7 +41,13 @@ export const THREAD_DETAILS_ITEMS = [
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
 export type ThreadDetailsVisibility = Readonly<Record<ThreadDetailsItemId, boolean>>;
 
-type ThreadDetailsItem = (typeof THREAD_DETAILS_ITEMS)[number];
+export type ThreadDetailsItem = (typeof THREAD_DETAILS_ITEMS)[number];
+const ITEMS_WITHOUT_TEAM = THREAD_DETAILS_ITEMS.filter((item) => item.id !== "team");
+
+export function threadDetailsMenuItems(teamsEnabled: boolean): ReadonlyArray<ThreadDetailsItem> {
+  return teamsEnabled ? THREAD_DETAILS_ITEMS : ITEMS_WITHOUT_TEAM;
+}
+
 type ThreadDetailsItemSettings = Pick<
   ClientSettings,
   "threadDetailsItems" | "threadDetailsUsageEnabled"

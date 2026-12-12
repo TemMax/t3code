@@ -4,19 +4,18 @@ import {
   type AgentTeam,
   type AgentTeamMember,
   isOrchestrationV2WorkActive,
-  type MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
   OrchestratorMcpFailure,
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskRole,
   type RunId,
   type RuntimeMode,
   type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -41,18 +40,6 @@ export const usesNamedTeam = (run: RunAgentTeam) =>
 
 /** The run that took the task `run` works on. */
 const teamTaskRunId = (run: OrchestrationV2Run): RunId => run.agentTeamTaskRunId ?? run.id;
-
-/**
- * The choice an accepted message runs with, whatever the thread is set to once its turn starts. One
- * sent again under its id, as a steer the agent never read, keeps its first.
- */
-export const acceptedAgentTeamId = (
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  messageId: MessageId,
-): string =>
-  projection.messages.find((message) => message.id === messageId)?.agentTeamId ??
-  projection.thread.agentTeamId ??
-  AGENT_TEAM_AUTO;
 
 type SentMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -89,15 +76,41 @@ export function invokedStrategy(
   return mention?.index === 0 && mention[2] === team.strategySkill ? team.strategySkill : undefined;
 }
 
-/** What the message was sent with, as its turn starts: the team itself, so a later edit leaves the turn alone. */
+/**
+ * What the message was sent with, as its turn starts: the team itself, so a later edit leaves the
+ * turn alone. With agent teams off, every new turn is on Auto.
+ */
 export function chosenAgentTeam(
   agentTeamId: string,
-  teams: ReadonlyArray<AgentTeam>,
+  settings: Pick<ServerSettings, "enableAgentTeams" | "agentTeams">,
   message: SentMessage,
 ): RunAgentTeam {
-  const agentTeam = teams.find((team) => team.id === agentTeamId);
+  if (!settings.enableAgentTeams) return { agentTeamId: AGENT_TEAM_AUTO };
+  const agentTeam = settings.agentTeams.find((team) => team.id === agentTeamId);
   return { agentTeamId, agentTeam, agentTeamStrategy: invokedStrategy(message, agentTeam) };
 }
+
+type Continuation = Pick<
+  OrchestrationV2Run,
+  "restartContinuationOfRunId" | "usageLimitContinuationOfRunId" | "manualContinuationOfRunId"
+>;
+type ContinuationMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "creationSource" | "delegatedCompletion" | "notification"
+>;
+
+const followedRunId = (run: Continuation, message: ContinuationMessage) =>
+  run.restartContinuationOfRunId ??
+  run.usageLimitContinuationOfRunId ??
+  run.manualContinuationOfRunId ??
+  message.delegatedCompletion?.parentRunId;
+
+const isWake = (message: ContinuationMessage) =>
+  message.notification !== undefined || message.creationSource === "provider";
+
+/** Whether the message goes on with earlier work, whose team its turn then keeps. */
+export const continuesEarlierWork = (run: Continuation, message: ContinuationMessage) =>
+  followedRunId(run, message) !== undefined || isWake(message);
 
 /**
  * The team a starting run already has, or undefined when it takes its message's choice. A restarted
@@ -107,22 +120,15 @@ export function chosenAgentTeam(
 export function keptAgentTeam(input: {
   readonly run: OrchestrationV2Run;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
-  readonly message: Pick<
-    OrchestrationV2ConversationMessage,
-    "creationSource" | "delegatedCompletion" | "notification"
-  >;
+  readonly message: ContinuationMessage;
 }): RunAgentTeam | undefined {
   const { run, runs, message } = input;
   if (run.startedAt !== null) return {};
-  const followedRunId =
-    run.restartContinuationOfRunId ??
-    run.usageLimitContinuationOfRunId ??
-    run.manualContinuationOfRunId ??
-    message.delegatedCompletion?.parentRunId;
+  const sourceRunId = followedRunId(run, message);
   const followed =
-    followedRunId !== undefined
-      ? runs.find((source) => source.id === followedRunId)
-      : message.notification !== undefined || message.creationSource === "provider"
+    sourceRunId !== undefined
+      ? runs.find((source) => source.id === sourceRunId)
+      : isWake(message)
         ? runs.findLast((source) => source.ordinal < run.ordinal && source.startedAt !== null)
         : undefined;
   if (followed === undefined || followed.startedAt === null) return undefined;
@@ -292,12 +298,13 @@ const TEAM_UNSETTLED =
 
 /**
  * A turn takes its team as it starts, so until then its run says nothing about who may work for it.
- * Only a thread that never chose a team, as a new delegated child, is known to start on Auto.
+ * Only a thread that never chose a team, as a new delegated child, or a run accepted on Auto is
+ * known to start on Auto.
  */
 const teamUnsettled = (
   thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
-  run: Pick<OrchestrationV2Run, "startedAt">,
-) => run.startedAt === null && thread.agentTeamId !== undefined;
+  run: Pick<OrchestrationV2Run, "agentTeamId" | "startedAt">,
+) => run.startedAt === null && thread.agentTeamId !== undefined && run.agentTeamId === undefined;
 
 const SOLO_DELEGATION_REFUSED =
   "The user set this thread to Solo, so it starts no subagents. Do the work yourself.";

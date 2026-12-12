@@ -7,6 +7,8 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
+import { agentTeamBlockReason, offersAgentTeams } from "./agentTeams";
+
 const SKILL = "orchestration:ship";
 const skill = (patch: Partial<ServerProviderSkill> = {}): ServerProviderSkill => ({
   name: SKILL,
@@ -15,18 +17,37 @@ const skill = (patch: Partial<ServerProviderSkill> = {}): ServerProviderSkill =>
   ...patch,
 });
 
+const config = (
+  capabilities: ServerConfig["environment"]["capabilities"],
+  enableAgentTeams = true,
+) =>
+  ({
+    environment: { capabilities },
+    settings: {
+      enableAgentTeams,
+      agentTeams: [
+        { id: "ship", name: "Ship", members: [], strategySkill: SKILL },
+        { id: "plain", name: "Plain", members: [] },
+      ],
+    },
+  }) as unknown as ServerConfig;
+const supported = { repositoryIdentity: true, agentTeams: true, agentTeamStrategies: true };
+
+it("leaves saved teams out, and lets every saved choice send, while teams are off", () => {
+  const off = config(supported, false);
+  expect(offersAgentTeams(config(supported))).toBe(true);
+  expect(offersAgentTeams(off)).toBe(false);
+  expect(agentTeamBlockReason(config(supported), "deleted")).not.toBeNull();
+  for (const choice of ["ship", "solo", "deleted"]) {
+    expect(agentTeamBlockReason(off, choice)).toBeNull();
+    expect(offeredTeamSkill(off, choice)).toBeNull();
+  }
+  // A server that drops the choice still says so.
+  expect(agentTeamBlockReason(config({ repositoryIdentity: true }, false), "solo")).not.toBeNull();
+});
+
 it("offers a team's skill only for that team, on servers that keep it", () => {
-  const config = (capabilities: ServerConfig["environment"]["capabilities"]) =>
-    ({
-      environment: { capabilities },
-      settings: {
-        agentTeams: [
-          { id: "ship", name: "Ship", members: [], strategySkill: SKILL },
-          { id: "plain", name: "Plain", members: [] },
-        ],
-      },
-    }) as unknown as ServerConfig;
-  const current = config({ repositoryIdentity: true, agentTeams: true, agentTeamStrategies: true });
+  const current = config(supported);
 
   expect(offeredTeamSkill(current, "ship")).toBe(SKILL);
   for (const choice of [undefined, "auto", "solo", "plain", "deleted"]) {

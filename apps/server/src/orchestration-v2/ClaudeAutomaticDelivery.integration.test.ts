@@ -1089,7 +1089,12 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-unread-steer" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false },
+            {
+              runEffectWorker: false,
+              serverSettings: ServerSettings.layerTest({ enableAgentTeams: true }).pipe(
+                Layer.orDie,
+              ),
+            },
           ),
         ),
       );

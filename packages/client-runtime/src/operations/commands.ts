@@ -178,7 +178,10 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly regenerateTitle?: boolean;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly expectedEmpty?: boolean;
-  /** `auto`, `solo` or a team's id. Left out for a server without the `agentTeams` capability. */
+  /**
+   * `auto`, `solo` or a team's id. Left out for a server without the `agentTeams` capability;
+   * callers leave it out while `enableAgentTeams` is off.
+   */
   readonly agentTeamId?: string;
 }
 
@@ -569,7 +572,11 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
   });
 });
 
-/** An older server drops the field, so a command that sets only the team would touch the thread for nothing. */
+/**
+ * An older server drops the field, so a command that sets only the team would touch the thread for
+ * nothing. Callers check `enableAgentTeams` in the live settings: this config dates from the
+ * connection, and would drop a team picked after the feature was turned on.
+ */
 const supportedAgentTeamId = Effect.fn("EnvironmentCommands.supportedAgentTeamId")(function* (
   agentTeamId: string | undefined,
 ) {

@@ -22,11 +22,15 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## Choose who the agent delegates to
 
-Pick an option under the composer. It applies to the thread and takes effect with your next message. Messages you already sent keep the option they were sent with, even while they wait in the queue.
+Agent teams are off by default. To use them, open **Settings → Agent teams** on web or desktop and turn on **Enable agent teams**. This makes the team menu available in every chat on every device connected to that environment.
+
+Pick an option next to the model. Your choice applies to this thread starting with your next message. Changing the selection leaves messages already in the queue alone.
 
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
+
+Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. Work already in progress keeps its team. Your teams and thread selections are saved for when you turn the feature back on.
 
 ### Create your first team
 
@@ -36,7 +40,7 @@ On web or desktop, you can start in a chat while writing a message.
 2. Check the roles and models. Both templates keep your current model as lead. If a suggested model and effort are missing or available on several accounts, choose which model to use.
 3. Choose **Create and use**. Your draft stays in the composer until you send it. This thread now uses the team. Other threads keep their own choices.
 
-The team is available on every device connected to this environment. Go to **Settings → Agent Teams** on web or desktop to edit it or create more teams.
+Go to **Settings → Agent teams** on web or desktop to edit the team or create more.
 
 You can also choose a specific lead model. The composer selects it when you pick the team, and you can change it later.
 

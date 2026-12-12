@@ -17,7 +17,10 @@ vi.mock("../components/ui/Dialog", () => ({ alert: state.alert }));
 vi.mock("./session", () => ({ readEnvironmentScope: () => state.connected }));
 vi.mock("./use-thread-outbox", () => ({ threadHasQueuedMessages: () => state.queued }));
 vi.mock("./server", () => {
-  const config = Atom.make({ environment: { capabilities: { agentTeams: true } } });
+  const config = Atom.make({
+    environment: { capabilities: { agentTeams: true } },
+    settings: { enableAgentTeams: true },
+  });
   return { serverEnvironment: { configValueAtom: () => config } };
 });
 vi.mock("./threads", async () => {

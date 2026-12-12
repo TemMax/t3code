@@ -1,7 +1,7 @@
 import { msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
-import { AUTO_AGENT_TEAM_ID, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
+import { AUTO_AGENT_TEAM_ID, resolveAgentTeamChoice, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -135,17 +135,27 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
   const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
+  const teamChoiceOn = (environmentId: EnvironmentId | undefined) =>
+    resolveAgentTeamChoice(
+      agentTeamId,
+      (environmentId && environmentById.get(environmentId)?.serverConfig) || null,
+    ).kind;
+  /** Whether the draft's pick means the same on that machine. */
+  const keepsTeamChoice = (environmentId: EnvironmentId) => {
+    if (agentTeamId === undefined || agentTeamId === AUTO_AGENT_TEAM_ID) return true;
+    const choice = teamChoiceOn(environmentId);
+    if (choice === "off") return teamChoiceOn(draftThread?.environmentId) === "off";
+    return agentTeamId === SOLO_AGENT_TEAM_ID
+      ? choice === "solo"
+      : environmentId === draftThread?.environmentId;
+  };
   const loadBalancingCandidates = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&
-            (agentTeamId === undefined ||
-              agentTeamId === AUTO_AGENT_TEAM_ID ||
-              (agentTeamId === SOLO_AGENT_TEAM_ID
-                ? environment.serverConfig?.environment.capabilities.agentTeams === true
-                : candidate.environmentId === draftThread?.environmentId)) &&
+            keepsTeamChoice(candidate.environmentId) &&
             (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
             referencedThreadContexts.every(
               (record) => record.environmentId === candidate.environmentId,

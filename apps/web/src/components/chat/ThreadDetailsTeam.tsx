@@ -20,7 +20,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 
-import { AGENT_TEAM_ROLE_COPY } from "../../agentTeams";
+import { AGENT_TEAM_ROLE_COPY, agentTeamsEnabled } from "../../agentTeams";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import type { MessageResolver } from "../../i18n/messages";
 import { openSideThread } from "../../lib/sideChatPane";
@@ -54,8 +54,11 @@ export function ThreadDetailsTeam({
   readonly compact: boolean;
 }) {
   const threadRef = scopeThreadRef(environmentId, threadId);
-  const projection = useQuietThreadProjection(threadRef)?.projection;
-  const teams = useServerConfigs().get(environmentId)?.settings?.agentTeams;
+  const config = useServerConfigs().get(environmentId);
+  const projection = useQuietThreadProjection(
+    agentTeamsEnabled(config) ? threadRef : null,
+  )?.projection;
+  const teams = config?.settings.agentTeams;
   const providers = useEnvironmentProviders().get(environmentId);
   const navigate = useNavigate();
   const activity = projection ? deriveTeamActivity(projection) : [];

@@ -70,7 +70,7 @@ const state = vi.hoisted(() => ({
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
     environment: { capabilities: {} as { agentTeams?: boolean } },
-    settings: { agentTeams: [] as ReadonlyArray<{ id: string }> },
+    settings: { enableAgentTeams: false, agentTeams: [] as ReadonlyArray<{ id: string }> },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -253,6 +253,7 @@ beforeEach(() => {
   state.draftText = "Keep this draft separate";
   state.config.shellThreadFamilies = false;
   state.config.environment.capabilities = {};
+  state.config.settings.enableAgentTeams = false;
   state.config.settings.agentTeams = [];
   state.thread.source = {};
   state.releaseTeam.mockReset();
@@ -579,6 +580,7 @@ describe("queued message with an agent team", () => {
   beforeEach(() => {
     setOperateGrant("secondary", true);
     state.config.environment.capabilities = { agentTeams: true };
+    state.config.settings.enableAgentTeams = true;
     state.config.settings.agentTeams = [{ id: "team-web" }];
   });
 
@@ -682,6 +684,48 @@ describe("queued message with an agent team", () => {
     await runDrain();
     expect(state.metadata).not.toHaveBeenCalled();
     expect(state.start.mock.calls[0]?.[0].input.bootstrap.agentTeamId).toBe("team-web");
+  });
+
+  it.each([
+    ["the message's saved team", { agentTeamId: "team-web" }, undefined],
+    ["the message's Solo", { agentTeamId: "solo" }, undefined],
+    ["the message's deleted team", { agentTeamId: "team-gone" }, undefined],
+    ["the thread's deleted team", {}, "team-gone"],
+  ])("sends without %s while teams are off and keeps the draft's pick", async (...row) => {
+    const [, overrides, threadTeam] = row;
+    state.config.settings.enableAgentTeams = false;
+    if (threadTeam) state.thread.source = { agentTeamId: threadTeam };
+    await state.manager.enqueue(message(overrides));
+    await runDrain();
+    expect(state.metadata).not.toHaveBeenCalled();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.releaseTeam).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("starts a new task without its team when teams are turned off during its upload", async () => {
+    state.prepare.mockImplementationOnce(({ attachments }) =>
+      Effect.sync(() => {
+        state.config.settings.enableAgentTeams = false;
+        return {
+          status: "ready",
+          attachments: [],
+          draftAttachments: attachments,
+          pendingAttachmentIds: [],
+        };
+      }),
+    );
+    await state.manager.enqueue(
+      message({
+        threadId: ThreadId.make("new"),
+        agentTeamId: "team-web",
+        modelSelection,
+        creation,
+      }),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.bootstrap).not.toHaveProperty("agentTeamId");
   });
 });
 

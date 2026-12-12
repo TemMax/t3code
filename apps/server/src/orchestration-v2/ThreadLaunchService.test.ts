@@ -162,12 +162,12 @@ interface HarnessOptions {
 function makeHarness(options: HarnessOptions = {}) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
+  const layerServerSettings = ServerSettings.layerTest(options.serverSettings).pipe(Layer.orDie);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    { databaseLayer: layerDatabase, serverSettings: layerServerSettings, runEffectWorker: false },
   );
-  const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
   const layerThreadManagement = ThreadManagement.layer.pipe(
     Layer.provide(layerOrchestrator),
@@ -1025,7 +1025,7 @@ it.effect("a rejected initial message leaves no title change and no new thread",
 
 it.effect("a launch sets the team on a new thread, and on an empty one it reuses", () =>
   Effect.gen(function* () {
-    const harness = makeHarness();
+    const harness = makeHarness({ serverSettings: { enableAgentTeams: true } });
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
       const threads = yield* ThreadManagement.ThreadManagementService;

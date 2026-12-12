@@ -139,6 +139,8 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
           ...(input.advertiseAgentTeams === true ? { agentTeams: true } : {}),
         },
       },
+      // As connected: teams turned on later must not be dropped on this account.
+      settings: { enableAgentTeams: false },
     } as never),
     subscribeServerConfig: (input = {}) => client.subscribeServerConfig(input),
     ready: Effect.void,
