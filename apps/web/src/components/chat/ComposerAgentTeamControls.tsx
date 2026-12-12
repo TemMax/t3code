@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
+import { T, useGT, useMessages } from "gt-react";
 import {
   PlusIcon,
   Settings2Icon,
@@ -8,9 +9,10 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { lazy, type ReactNode, Suspense } from "react";
 
 import { AUTO_AGENT_TEAM_ID, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
+import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import {
   Menu,
   MenuGroup,
@@ -21,13 +23,20 @@ import {
   MenuRadioItem,
   MenuRadioItemIndicator,
   MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
-import { useComposerMenuProps } from "./composerEventScope";
+import { composerFloatingLayerProps, useComposerMenuProps } from "./composerEventScope";
 import type { ComposerAgentTeam, ComposerTeamSkill } from "./useComposerAgentTeam";
 import { useComposerMenuState } from "./useComposerMenuState";
+
+const LazyComposerAgentTeamDialog = lazy(() =>
+  trackRequiredChunkLoad(() => import("./ComposerAgentTeamDialog")),
+);
 
 /** The team chip next to the model: an icon for Auto, a name for anything else. */
 export function ComposerAgentTeamControl({
@@ -158,20 +167,87 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
       {supported ? (
         <>
           <MenuSeparator />
-          <MenuItem
-            onClick={() =>
-              void navigate({
-                to: "/settings/agent-teams",
-                search: { machine: agentTeam.environmentId },
-              })
-            }
-          >
-            {options.length === 0 ? <PlusIcon aria-hidden /> : <Settings2Icon aria-hidden />}
-            {options.length === 0 ? <T>Create a team…</T> : <T>Manage teams…</T>}
-          </MenuItem>
+          {!agentTeam.canCreate ? null : options.length === 0 ? (
+            <MenuGroup>
+              <MenuGroupLabel>
+                <T>Try a team</T>
+              </MenuGroupLabel>
+              <NewTeamItems agentTeam={agentTeam} />
+            </MenuGroup>
+          ) : (
+            <MenuSub>
+              <MenuSubTrigger disabled={agentTeam.disabled}>
+                <PlusIcon aria-hidden />
+                <T>New team</T>
+              </MenuSubTrigger>
+              <MenuSubPopup {...composerFloatingLayerProps}>
+                <div className="w-64 max-w-full">
+                  <NewTeamItems agentTeam={agentTeam} />
+                </div>
+              </MenuSubPopup>
+            </MenuSub>
+          )}
+          {agentTeam.canCreate && options.length === 0 ? null : (
+            <MenuItem
+              onClick={() =>
+                void navigate({
+                  to: "/settings/agent-teams",
+                  search: { machine: agentTeam.environmentId },
+                })
+              }
+            >
+              <Settings2Icon aria-hidden />
+              <T>Manage teams…</T>
+            </MenuItem>
+          )}
         </>
       ) : null}
     </div>
+  );
+}
+
+/** What a new team can start from. Each opens the form over the chat and picks nothing yet. */
+function NewTeamItems({ agentTeam }: { readonly agentTeam: ComposerAgentTeam }) {
+  const m = useMessages();
+  return (
+    <>
+      {agentTeam.templates.map((template) => (
+        <MenuItem
+          key={template.id}
+          disabled={agentTeam.disabled}
+          onClick={() => agentTeam.onCreate(template)}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{m(template.name)}</span>
+            <span className="line-clamp-2 text-xs text-muted-foreground">
+              {m(template.description)}
+            </span>
+          </span>
+        </MenuItem>
+      ))}
+      <MenuItem disabled={agentTeam.disabled} onClick={() => agentTeam.onCreate(null)}>
+        <T context="menu item, opens an empty form for a new agent team">Start from scratch…</T>
+      </MenuItem>
+    </>
+  );
+}
+
+/**
+ * The form a new team is made in. It belongs outside the composer's own form: React passes a
+ * portal's submit up to it, which would send the draft.
+ */
+export function ComposerAgentTeamCreator({ agentTeam }: { readonly agentTeam: ComposerAgentTeam }) {
+  const { creation, environmentId, onCreated } = agentTeam;
+  if (creation === null) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyComposerAgentTeamDialog
+        key={creation.id}
+        environmentId={environmentId}
+        template={creation.template}
+        onCreated={onCreated}
+      />
+    </Suspense>
   );
 }
 
@@ -184,7 +260,7 @@ function TeamSkillItem({
   readonly disabled: boolean;
 }) {
   const gt = useGT();
-  const mention = `$${name}`;
+  const skill = teamSkillDisplayName(name);
   return (
     <>
       <MenuSeparator />
@@ -198,9 +274,7 @@ function TeamSkillItem({
         )}
         <span className="min-w-0 flex-1">
           <span className="line-clamp-2 wrap-anywhere">
-            {added
-              ? gt`Remove ${{ skill: mention }} from this message`
-              : gt`Use ${{ skill: mention }} for this message`}
+            {added ? gt`Remove ${{ skill }}` : gt`Use ${{ skill }}`}
           </span>
           <span
             className={
@@ -209,10 +283,7 @@ function TeamSkillItem({
                 : "line-clamp-2 text-xs text-muted-foreground"
             }
           >
-            {blockReason ??
-              (added
-                ? gt`Goes back to Standard for this message.`
-                : gt`Adds it to the start of your draft. Nothing is sent.`)}
+            {blockReason ?? gt`This message only`}
           </span>
         </span>
       </MenuItem>

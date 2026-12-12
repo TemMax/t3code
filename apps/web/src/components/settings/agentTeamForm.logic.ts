@@ -194,6 +194,21 @@ export function agentTeamDraftProblems(
   return problems;
 }
 
+const MEMBER_DETAIL_FIELDS: ReadonlyArray<AgentTeamDraftProblem["field"]> = [
+  "member-name",
+  "member-use-when",
+  "member-instructions",
+];
+
+/** The members whose problems sit in their details, which may be collapsed. */
+export function membersWithHiddenProblems(
+  problems: ReadonlyArray<AgentTeamDraftProblem>,
+): ReadonlyArray<number> {
+  return problems.flatMap((problem) =>
+    "key" in problem && MEMBER_DETAIL_FIELDS.includes(problem.field) ? [problem.key] : [],
+  );
+}
+
 /** The team a draft without problems saves as, or null while it can't be saved. */
 export function teamOfDraft(draft: AgentTeamDraft): AgentTeam | null {
   const team = {

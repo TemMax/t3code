@@ -90,10 +90,21 @@ export function offeredTeamSkill(
   );
 }
 
+const TEAM_SKILL_DISPLAY_NAMES = new Map([
+  ["orchestration:multi-model", "Multi-model"],
+  ["orchestration:ship", "Ship"],
+  ["orchestration:auto-ship", "Auto-ship"],
+]);
+
+/** A label only: drafts always hold the exact `$name`. A skill without a label shows that form. */
+export function teamSkillDisplayName(name: string): string {
+  return TEAM_SKILL_DISPLAY_NAMES.get(name) ?? "$" + name;
+}
+
 interface TeamSkillAction {
   readonly kind: "use" | "remove" | "unavailable";
   readonly title: string;
-  readonly subtitle?: string;
+  readonly subtitle: string;
 }
 
 /** The team menu's row for `skill`, against the skills of the thread's provider in its workspace. */
@@ -110,25 +121,25 @@ export function teamSkillAction(
   },
   resolve: M = mFallback,
 ): TeamSkillAction {
-  const skill = `$${input.skill}`;
+  const skill = teamSkillDisplayName(input.skill);
+  const thisMessageOnly = resolve(msg("This message only"));
   if (input.inDraft) {
-    return { kind: "remove", title: resolve(msg`Remove ${{ skill }} from this message`) };
+    return {
+      kind: "remove",
+      title: resolve(msg`Remove ${{ skill }}`),
+      subtitle: thisMessageOnly,
+    };
   }
   const { disabledSkills } = applyThreadToolOverrides(
     resolveProjectSettings(input.config.settings, input.projectId).settings,
     input.toolOverrides,
   );
   const problem = teamSkillAvailabilityProblem(input.skill, { ...input, disabledSkills });
-  if (problem === null) {
-    return {
-      kind: "use",
-      title: resolve(msg`Use ${{ skill }} for this message`),
-      subtitle: resolve(msg("Adds it to the start of your draft. Nothing is sent.")),
-    };
-  }
+  const title = resolve(msg`Use ${{ skill }}`);
+  if (problem === null) return { kind: "use", title, subtitle: thisMessageOnly };
   return {
     kind: "unavailable",
-    title: resolve(msg`Can't use ${{ skill }} here`),
+    title,
     subtitle: resolve(
       problem === "checking"
         ? msg("Checking this project's skills…")

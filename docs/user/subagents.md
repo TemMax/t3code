@@ -28,11 +28,19 @@ Pick an option under the composer. It applies to the thread and takes effect wit
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
 
-Create teams on web or desktop in **Settings → Agent Teams**. Start from **Templates** to adapt a team for implementing a spec or debugging a complex problem. Both keep your current lead. If a suggested model and effort are missing or available on several accounts, pick the one to use before saving.
+### Create your first team
 
-Each member has a role, a model with its options, and optionally a permission mode and instructions. Write **When to use** for the lead to help it decide who gets a task. Write **Instructions** for the member doing the work. A team can also name a lead model, which the composer selects when you pick the team. You can still change it.
+On web or desktop, you can start in a chat while writing a message.
 
-In a thread with a team:
+1. Open the team menu next to the model. Choose **Implement a spec** or **Complex debugging**, or start from scratch.
+2. Check the roles and models. Both templates keep your current model as lead. If a suggested model and effort are missing or available on several accounts, choose which model to use.
+3. Choose **Create and use**. Your draft stays in the composer until you send it. This thread now uses the team. Other threads keep their own choices.
+
+The team is available on every device connected to this environment. Go to **Settings → Agent Teams** on web or desktop to edit it or create more teams.
+
+Expand a member to set permissions or add instructions. **When to use** helps the lead decide who gets a task. **Instructions** go to the member doing the work. You can also choose a specific lead model. The composer selects it when you pick the team, and you can change it later.
+
+### How the team works
 
 - A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
 - A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
@@ -54,10 +62,10 @@ Good to know:
 
 ## Use a skill for one task
 
-Leave **Strategy** on **Standard** for ordinary delegation. To offer a workflow such as `orchestration:multi-model`, choose **Skill** in the team editor and select an installed skill or type its exact name without `$`. The lead's provider must offer it in the thread's project. Saving a team doesn't install or run the skill.
+A team works without a skill. To offer a workflow such as `orchestration:multi-model`, add a skill in the team editor. Select an installed skill or type its exact name without `$`. The lead's provider must offer it in the thread's project. Saving a team doesn't install or run the skill.
 
 1. Pick the team next to the model on web, desktop, or mobile.
-2. Open the team menu again and choose **Use … for this message**. This puts the skill at the start of your draft. Keep it first and add your request, or remove it from the same menu.
+2. Open the team menu again and choose the skill, for example **Use Multi-model**. Its full name appears at the start of your draft. Keep it first and add your request, or remove it from the same menu.
 3. Check what you're asking the skill to do before sending. Some workflows include publishing changes. A strategy message waits for its own turn if the agent is busy.
 
 The lead follows the skill's workflow and uses the team's roles, models and permissions for delegation. Automatic continuations stay with that task. Your next ordinary message uses the same team without starting the workflow again. A skill that needs a different runner or a missing role may stop and explain what it needs.

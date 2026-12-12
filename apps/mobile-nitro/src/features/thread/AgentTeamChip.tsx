@@ -1,4 +1,4 @@
-import { teamSkillAction } from "@t3tools/client-runtime/providerSkills";
+import { teamSkillAction, teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
 import type {
   AgentTeam,
   ScopedThreadRef,
@@ -161,20 +161,23 @@ export function AgentTeamChip(props: {
           {
             id: TEAM_SKILL_ACTION_ID,
             title: skillAction.title,
-            ...(skillAction.subtitle === undefined ? {} : { subtitle: skillAction.subtitle }),
-            group: teamGroup,
+            subtitle: skillAction.subtitle,
+            group: "",
             on: false,
             disabled: skillAction.kind === "unavailable",
           },
         ]),
-    {
-      id: "settings:agent-teams",
-      title: m(msg("Set up teams")),
-      subtitle: m(msg("On web or desktop: Settings → Agent Teams")),
-      group: m(msg("Settings")),
-      on: false,
-      disabled: true,
-    },
+    ...(teams.length > 0
+      ? []
+      : [
+          {
+            id: "settings:agent-teams",
+            title: m(msg("Set up teams on web or desktop")),
+            group: "",
+            on: false,
+            disabled: true,
+          },
+        ]),
   ];
 
   const select = (id: string) => {
@@ -184,7 +187,10 @@ export function AgentTeamChip(props: {
       if (skillAction.kind === "use") props.onChangeTeamSkill({ add: teamSkill });
       else if (skillAction.kind === "remove") props.onChangeTeamSkill({ remove: teamSkill });
       // Android's popup shows neither subtitles nor disabled rows, so the reason comes on tap.
-      else void showAlert(skillAction.title, skillAction.subtitle ?? "");
+      else {
+        const skill = teamSkillDisplayName(teamSkill);
+        void showAlert(m(msg`Can't use ${{ skill }} here`), skillAction.subtitle);
+      }
       return;
     }
     const team = teams.find((candidate) => candidate.id === id);

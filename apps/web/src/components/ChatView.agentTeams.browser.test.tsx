@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type AgentTeam,
+  MAX_AGENT_TEAMS,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderInstanceId,
@@ -24,6 +25,7 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import "~/components/chat/ComposerAgentTeamDialog";
 import "~/components/settings/AgentTeamsSettingsPanel";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -101,9 +103,34 @@ const codexWithEffort = {
     },
   })),
 };
+/** The one Claude account a template can settle its models on. */
+const claudeForTemplates = {
+  ...CODEX_PROVIDER,
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  driver: "claudeAgent",
+  models: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"].map((slug) => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Effort",
+          type: "select",
+          options: [
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    },
+  })),
+};
 const first = threadWithHistory("thread-team-first", 1);
 const second = threadWithHistory("thread-team-second", 1);
 const third = threadWithHistory("thread-team-third", 1);
+const fourth = threadWithHistory("thread-team-fourth", 1);
 const approvalHistory = threadWithHistory("thread-team-approval", 1);
 const approval: FakeThread = {
   ...approvalHistory,
@@ -147,10 +174,10 @@ async function install(teams: ReadonlyArray<AgentTeam>) {
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   // One set of threads for the file: the app's shell subscription outlives a test.
-  const environment = installFakeEnvironment([first, second, third, approval], {
+  const environment = installFakeEnvironment([first, second, third, fourth, approval], {
     acceptCommands: true,
     agentTeams: true,
-    providers: [codexWithEffort],
+    providers: [codexWithEffort, claudeForTemplates],
     settings: { agentTeams: teams },
   });
   return {
@@ -339,6 +366,146 @@ it("a team picked in one thread stays there and reaches the server before its ne
   );
 });
 
+/** Answers a team save once `finish` is called. The settings that list the team are pushed apart. */
+function holdTeamSaves() {
+  const saves: Array<ReadonlyArray<AgentTeam>> = [];
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  const rpc = answerRpc(WS_METHODS.serverUpdateSettings, ((input: {
+    readonly patch: ServerSettingsPatch;
+  }) => {
+    const agentTeams = input.patch.agentTeams ?? [];
+    saves.push(agentTeams);
+    return Effect.promise(() => held).pipe(Effect.as({ ...DEFAULT_SERVER_SETTINGS, agentTeams }));
+  }) as never);
+  return { saves, finish, [Symbol.dispose]: () => rpc[Symbol.dispose]() };
+}
+
+it("a team made from a template in the chat is picked for that draft and sends nothing", async () => {
+  await using _environment = await install([]);
+  using team = holdTeamSaves();
+  const { app } = await openApp(`/${ENVIRONMENT_ID}/${fourth.id}`);
+  await using _app = app;
+  await expect.element(page.getByText("Answer 0 for thread-team-fourth.")).toBeVisible();
+  const target = scopeThreadRef(ENVIRONMENT_ID, fourth.id);
+  const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+  const openTemplate = async () => {
+    await teamChip("Auto").click();
+    await page.getByRole("menuitem", { name: /Implement a spec/ }).click();
+  };
+  const dialog = page.getByRole("dialog", { name: "New agent team" });
+
+  // A skill the user typed is theirs, whatever team comes next.
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("$orchestration:ship Build it");
+  await openTemplate();
+  await expect.element(dialog.getByLabelText("Team name")).toHaveValue("Implement a spec");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(teamChip("Auto")).toBeVisible();
+  expect(team.saves).toEqual([]);
+
+  await openTemplate();
+  await dialog.getByLabelText("Team name").fill("Spec crew");
+  expect(draft()?.agentTeamId).toBeUndefined();
+  await dialog.getByRole("button", { name: "Create and use" }).click();
+  await vi.waitFor(() => expect(team.saves).toHaveLength(1));
+  team.finish();
+  // Picked before the environment's settings list it.
+  await expect.element(teamChip("Spec crew")).toBeVisible();
+  expect(draft()?.prompt).toBe("$orchestration:ship Build it");
+  expect(commandsFor(fourth.id)).toEqual([]);
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(commandsFor(fourth.id).map((command) => command.type)).toEqual([
+      "thread.metadata.update",
+      "message.dispatch",
+    ]),
+  );
+  const saved = team.saves[0]![0]!;
+  expect(commandsFor(fourth.id)).toMatchObject([
+    { agentTeamId: saved.id },
+    { text: "$orchestration:ship Build it" },
+  ]);
+
+  // Once listed, only the settings say whether it exists, and how many more fit.
+  publishServerSettings({
+    agentTeams: [
+      saved,
+      ...Array.from({ length: MAX_AGENT_TEAMS - 1 }, (_, index) => ({
+        ...crew,
+        id: `team-${index}`,
+        name: `Crew ${index}`,
+      })),
+    ],
+  });
+  await teamChip("Spec crew").click();
+  await expect.element(page.getByRole("menuitemradio", { name: /Crew 0/ })).toBeInTheDocument();
+  await expect.element(page.getByRole("menuitem", { name: "Manage teams…" })).toBeInTheDocument();
+  expect(page.getByRole("menuitem", { name: "New team" }).elements()).toEqual([]);
+  await userEvent.keyboard("{Escape}");
+  publishServerSettings({ agentTeams: [] });
+  await expect.element(teamChip("Team unavailable")).toBeVisible();
+});
+
+it("a saved team that can't be picked for its chat changes no model and no other chat", async () => {
+  await using _environment = await install([crew]);
+  const { router, app } = await openApp(`/${ENVIRONMENT_ID}/${second.id}`);
+  await using _app = app;
+  await expect.element(page.getByText("Answer 0 for thread-team-second.")).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "New agent team" });
+  const createTeam = async (name: string, lead: "specific" | "current") => {
+    await teamChip("Auto").click();
+    await page.getByRole("menuitem", { name: "New team" }).click();
+    await page.getByRole("menuitem", { name: "Start from scratch…" }).click();
+    await dialog.getByLabelText("Team name").fill(name);
+    if (lead === "specific") await dialog.getByRole("button", { name: "Specific model" }).click();
+    await dialog.getByRole("button", { name: "Create and use" }).click();
+  };
+  const expectNothingPicked = () => {
+    expect([...commandsFor(second.id), ...commandsFor(third.id)]).toEqual([]);
+    const { getComposerDraft } = useComposerDraftStore.getState();
+    for (const { id } of [second, third]) {
+      expect(getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))?.agentTeamId).toBeUndefined();
+    }
+  };
+
+  {
+    using team = holdTeamSaves();
+    await createTeam("Blocked crew", "specific");
+    await vi.waitFor(() => expect(team.saves).toHaveLength(1));
+    // The lead's model goes away while the team is being saved.
+    const { instanceId, model } = team.saves[0]![1]!.lead!;
+    publishServerSettings({
+      providerModelPreferences: { [instanceId]: { hiddenModels: [model], modelOrder: [] } },
+    });
+    await expect
+      .element(dialog.getByText("This environment doesn't offer this model now."))
+      .toBeVisible();
+    team.finish();
+    await expect.element(page.getByText("Blocked crew is saved, but not selected")).toBeVisible();
+    await expect.element(page.getByText("The lead's model isn't available.")).toBeVisible();
+    await expect.element(teamChip("Auto")).toBeVisible();
+    expectNothingPicked();
+  }
+
+  // This team must be selectable. A blocked lead would mask a late pick in either chat.
+  publishServerSettings({ providerModelPreferences: {} });
+  using team = holdTeamSaves();
+  await createTeam("Late crew", "current");
+  await vi.waitFor(() => expect(team.saves).toHaveLength(1));
+  expect(team.saves[0]?.find((entry) => entry.name === "Late crew")).not.toHaveProperty("lead");
+  await router.navigate({ href: `/${ENVIRONMENT_ID}/${third.id}` });
+  await expect.element(page.getByText("Answer 0 for thread-team-third.")).toBeVisible();
+  await expect.element(dialog).not.toBeInTheDocument();
+  team.finish();
+  await expect.element(page.getByText("Created Late crew")).toBeVisible();
+  expectNothingPicked();
+  await expect.element(teamChip("Auto")).toBeVisible();
+});
+
 it("a team's skill runs only in the message it was added to", async () => {
   const { lead: _lead, ...plainCrew } = crew;
   await using _environment = await install([
@@ -373,22 +540,22 @@ it("a team's skill runs only in the message it was added to", async () => {
   await expect.element(teamChip("Feature crew")).toBeVisible();
   expect(prompt()).toBe("Build it");
 
-  await toggleSkill(/Use \$orchestration:ship for this message/);
+  await toggleSkill(/^Use Ship/);
   await vi.waitFor(() => expect(prompt()).toBe("$orchestration:ship Build it"));
-  await toggleSkill(/Remove \$orchestration:ship from this message/);
+  await toggleSkill(/^Remove Ship/);
   await vi.waitFor(() => expect(prompt()).toBe("Build it"));
 
   // Another choice starts without the skill of the last one, and can't add one that is off.
-  await toggleSkill(/Use \$orchestration:ship for this message/);
+  await toggleSkill(/^Use Ship/);
   await pick("Feature crew", /Auto crew/);
   await vi.waitFor(() => expect(prompt()).toBe("Build it"));
   await teamChip("Auto crew").click();
-  const unavailable = page.getByRole("menuitem", { name: /Use \$orchestration:auto-ship/ });
+  const unavailable = page.getByRole("menuitem", { name: /^Use Auto-ship/ });
   await expect.element(unavailable).toHaveAttribute("aria-disabled", "true");
   await expect.element(unavailable).toMatchTextContent("This skill is turned off.");
   await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
 
-  await toggleSkill(/Use \$orchestration:ship for this message/);
+  await toggleSkill(/^Use Ship/);
   expect(sentTexts()).toEqual([]);
   await userEvent.click(page.getByTestId("composer-editor"));
   await userEvent.keyboard("{Enter}");

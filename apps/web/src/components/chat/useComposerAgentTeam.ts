@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  AgentTeam,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
+import {
+  type AgentTeam,
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  isManagedSettingPath,
+  MAX_AGENT_TEAMS,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { msg, useMessages } from "gt-react";
+import { useState } from "react";
 
 import {
   agentTeamModelProblem,
@@ -33,6 +38,10 @@ import type { AppModelOption } from "../../modelSelection";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { AGENT_TEAM_TEMPLATES, type AgentTeamTemplate } from "../settings/agentTeamTemplates";
+import { toastManager } from "../ui/toast";
 import type { ChatComposerProps } from "./ChatComposer";
 import { cancelHeldComposerSend } from "./preparingComposerImages";
 
@@ -54,6 +63,13 @@ export interface ComposerTeamSkill {
   readonly onToggle: () => void;
 }
 
+/** A team being made from the chat, for the draft it was started in. */
+export interface ComposerAgentTeamCreation {
+  readonly id: number;
+  /** Null starts from an empty form. */
+  readonly template: AgentTeamTemplate | null;
+}
+
 export interface ComposerAgentTeam {
   readonly environmentId: EnvironmentId;
   readonly selectedId: string;
@@ -65,6 +81,49 @@ export interface ComposerAgentTeam {
   readonly skill: ComposerTeamSkill | null;
   readonly disabled: boolean;
   readonly onSelect: (agentTeamId: string) => void;
+  /** This connection may save one more team here. */
+  readonly canCreate: boolean;
+  /** Ready-made teams to start from. Empty on a server that doesn't keep all of their fields. */
+  readonly templates: ReadonlyArray<AgentTeamTemplate>;
+  readonly creation: ComposerAgentTeamCreation | null;
+  readonly onCreate: (template: AgentTeamTemplate | null) => void;
+  /** Picks the team the form just saved. */
+  readonly onCreated: (team: AgentTeam) => void;
+}
+
+/** A team picked as soon as it was saved, until the environment's settings list it. */
+const savedTeamAtom = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make<AgentTeam | null>(null).pipe(Atom.keepAlive),
+);
+
+const configWithSavedTeamAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(serverEnvironment.configValueAtom(environmentId));
+    const saved = get(savedTeamAtom(environmentId));
+    if (config === null || saved === null) return config;
+    const { agentTeams } = config.settings;
+    return agentTeams.some((team) => team.id === saved.id)
+      ? config
+      : { ...config, settings: { ...config.settings, agentTeams: [...agentTeams, saved] } };
+  }),
+);
+
+/** Once the settings list the team they alone decide, so one deleted later reads as deleted. */
+function keepTeamUntilListed(environmentId: EnvironmentId, team: AgentTeam) {
+  const configAtom = serverEnvironment.configValueAtom(environmentId);
+  const savedAtom = savedTeamAtom(environmentId);
+  const isListed = (candidate: AgentTeam) => candidate.id === team.id;
+  if (appAtomRegistry.get(configAtom)?.settings.agentTeams.some(isListed)) return;
+  appAtomRegistry.set(savedAtom, team);
+  // A disconnect can skip the update. Never keep a deleted team's models in the picker indefinitely.
+  void waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: configAtom,
+    predicate: (config) => config === null || config.settings.agentTeams.some(isListed),
+    timeoutMs: 5_000,
+  }).then(() => {
+    if (appAtomRegistry.get(savedAtom) === team) appAtomRegistry.set(savedAtom, null);
+  });
 }
 
 /**
@@ -98,7 +157,23 @@ export function useComposerAgentTeam(input: {
     skillContext,
   } = input;
   const m = useMessages();
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const config = useAtomValue(configWithSavedTeamAtom(environmentId));
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const targetKey = composerTargetKey(composerDraftTarget);
+  const [creation, setCreation] = useState<
+    | (ComposerAgentTeamCreation & {
+        readonly environmentId: EnvironmentId;
+        readonly targetKey: string;
+      })
+    | null
+  >(null);
+  // The composer stays mounted between threads, and this form was for the last one.
+  if (
+    creation !== null &&
+    (creation.environmentId !== environmentId || creation.targetKey !== targetKey)
+  ) {
+    setCreation(null);
+  }
   const pendingId = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.agentTeamId,
   );
@@ -174,7 +249,7 @@ export function useComposerAgentTeam(input: {
 
   const onToggleSkill = useStableCallback(() => {
     if (input.disabled || skillName === undefined) return;
-    cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
+    cancelHeldComposerSend(targetKey);
     if (skillAdded) {
       // Asked for by name, so one the user typed goes too.
       input.onPromptEdit((prompt) => withoutTeamSkill(prompt, skillName));
@@ -183,24 +258,59 @@ export function useComposerAgentTeam(input: {
     }
   });
 
-  const onSelect = useStableCallback((agentTeamId: string) => {
-    if (input.disabled) return;
-    const option = options.find((candidate) => candidate.team.id === agentTeamId);
-    if (option && option.disabledReason !== null) return;
-    cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
-    const lead = option?.team.lead;
+  /** Picks the choice for this draft, or returns false with everything as it was. */
+  const select = (agentTeamId: string, team: AgentTeam | undefined): boolean => {
+    cancelHeldComposerSend(targetKey);
+    const lead = team?.lead;
     if (lead) {
       // The team is only picked with its lead: a refused model change leaves both as they were.
       const switched = input.onProviderModelSelect(lead.instanceId, lead.model, {
         focusComposer: false,
         modelOptions: lead.options ?? [],
       });
-      if (!switched) return;
+      if (!switched) return false;
       input.onMultipleModelSelectionsChange(null);
     }
     useComposerDraftStore.getState().setAgentTeam(composerDraftTarget, agentTeamId);
     // The skill was this team's. The next choice starts without one until the user adds it.
     if (agentTeamId !== selectedId) replaceAddedSkill(null);
+    return true;
+  };
+
+  const onSelect = useStableCallback((agentTeamId: string) => {
+    if (input.disabled) return;
+    const option = options.find((candidate) => candidate.team.id === agentTeamId);
+    if (option && option.disabledReason !== null) return;
+    select(agentTeamId, option?.team);
+  });
+
+  // Runs only while the form, and so the draft it was opened for, is still here.
+  const onCreated = useStableCallback((team: AgentTeam) => {
+    const blockReason = leadBlockReason(team);
+    if (!input.disabled && blockReason === null && select(team.id, team)) {
+      keepTeamUntilListed(environmentId, team);
+      return;
+    }
+    toastManager.add({
+      type: "warning",
+      title: m(msg`${{ team: team.name }} is saved, but not selected`),
+      description: blockReason ?? m(msg("Pick it from the chat's team menu.")),
+    });
+  });
+
+  const canCreate =
+    supported &&
+    canWriteSettings &&
+    config.settings.agentTeams.length < MAX_AGENT_TEAMS &&
+    !(config.managedPolicy && isManagedSettingPath(config.managedPolicy, "agentTeams"));
+  const onCreate = useStableCallback((template: AgentTeamTemplate | null) => {
+    if (input.disabled || !canCreate) return;
+    setCreation((current) => ({
+      environmentId,
+      targetKey,
+      id: (current?.id ?? 0) + 1,
+      template,
+    }));
   });
 
   const skillProblem = skillName === undefined ? null : teamSkillProblem(skillName, skillContext);
@@ -226,6 +336,12 @@ export function useComposerAgentTeam(input: {
           },
     disabled: input.disabled,
     onSelect,
+    canCreate,
+    templates:
+      config?.environment.capabilities.agentTeamStrategies === true ? AGENT_TEAM_TEMPLATES : [],
+    creation,
+    onCreate,
+    onCreated,
   };
 }
 
@@ -239,7 +355,7 @@ export function readComposerAgentTeam(input: {
     .getState()
     .getComposerDraft(input.composerDraftTarget)?.agentTeamId;
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
+  const config = appAtomRegistry.get(configWithSavedTeamAtom(input.environmentId));
   return {
     /** Picked here and not yet on the server. */
     pendingId,

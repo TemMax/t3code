@@ -15,6 +15,7 @@ import {
   agentTeamDraftProblems,
   draftOfTeam,
   draftOfTemplate,
+  membersWithHiddenProblems,
   newMemberDraft,
   newTeamDraft,
   teamOfDraft,
@@ -142,12 +143,18 @@ describe("agent team form", () => {
       id: `team-${index}`,
       name: `Crew ${index}`,
     }));
-    expect(agentTeamDraftProblems(blank, full).map(({ field }) => field)).toEqual([
+    const blankProblems = agentTeamDraftProblems(blank, full);
+    expect(blankProblems.map(({ field }) => field)).toEqual([
       "teams",
       "name",
       "member-name",
       "member-model",
     ]);
+    // The name is in the member's details; a missing model shows without opening them.
+    expect(membersWithHiddenProblems(blankProblems)).toEqual([blank.members[0]!.key]);
+    expect(
+      membersWithHiddenProblems(blankProblems.filter(({ field }) => field !== "member-name")),
+    ).toEqual([]);
     expect(agentTeamDraftProblems({ ...draft, members: [] }, [crew])).toEqual([
       { field: "members", reason: "missing" },
     ]);

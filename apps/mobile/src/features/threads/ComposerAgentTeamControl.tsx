@@ -12,6 +12,7 @@ import type {
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ComponentProps } from "react";
+import { Platform } from "react-native";
 
 import { ComposerInlineControl } from "../../components/ComposerToolbar";
 import { Menu } from "../../components/ui/Menu";
@@ -150,6 +151,25 @@ export function ComposerAgentTeamControl(props: {
         );
 
   const stateOf = (id: string) => (id === currentId ? ("on" as const) : ("off" as const));
+  const extraActions: ComponentProps<typeof Menu>["actions"] =
+    skillAction !== null
+      ? [
+          {
+            id: TEAM_SKILL_ACTION_ID,
+            title: skillAction.title,
+            subtitle: skillAction.subtitle,
+            attributes: { disabled: skillAction.kind === "unavailable" },
+          },
+        ]
+      : teams.length === 0
+        ? [
+            {
+              id: "settings:agent-teams",
+              title: gt`Set up teams on web or desktop`,
+              attributes: { disabled: true },
+            },
+          ]
+        : [];
   const actions: ComponentProps<typeof Menu>["actions"] = [
     {
       id: AUTO_AGENT_TEAM_ID,
@@ -170,22 +190,10 @@ export function ComposerAgentTeamControl(props: {
       state: stateOf(team.id),
       attributes: { disabled: team.id !== currentId && availabilityOf(team).leadProblem !== null },
     })),
-    ...(skillAction === null
-      ? []
-      : [
-          {
-            id: TEAM_SKILL_ACTION_ID,
-            title: skillAction.title,
-            ...(skillAction.subtitle === undefined ? {} : { subtitle: skillAction.subtitle }),
-            attributes: { disabled: skillAction.kind === "unavailable" },
-          },
-        ]),
-    {
-      id: "settings:agent-teams",
-      title: gt`Set up teams`,
-      subtitle: gt`On web or desktop: Settings → Agent Teams`,
-      attributes: { disabled: true },
-    },
+    // Android's menu has no inline sections; it would open this one as a submenu.
+    ...(Platform.OS === "ios" && extraActions.length > 0
+      ? [{ title: "", displayInline: true, subactions: [...extraActions] }]
+      : extraActions),
   ];
 
   const control = (

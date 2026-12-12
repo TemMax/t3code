@@ -96,6 +96,8 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
     : projectScoped
       ? gt`Agent teams apply to the whole environment. Select All projects to change them.`
       : undefined;
+  // The ways to start then stand in the list itself, so the header doesn't repeat them.
+  const empty = loaded && teams.length === 0;
   const atLimit = teams.length >= MAX_AGENT_TEAMS;
 
   const entries = providerInstanceEntriesFor(providers, settings, null);
@@ -127,44 +129,46 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
           </T>
         }
         headerAction={
-          <ManagedControl reason={lockedReason}>
-            <span className="inline-flex items-center gap-1.5">
-              {supportsStrategies ? (
-                <Menu>
-                  <MenuTrigger
-                    render={<Button size="sm" variant="ghost" disabled={!canEdit || atLimit} />}
-                  >
-                    <T context="ready-made agent teams to start from">Templates</T>
-                    <ChevronDownIcon aria-hidden />
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    {AGENT_TEAM_TEMPLATES.map((template) => (
-                      <MenuItem
-                        key={template.id}
-                        onClick={() => dialog.createFromTemplate(template)}
-                      >
-                        <span className="max-w-64 min-w-0">
-                          <span className="block">{m(template.name)}</span>
-                          <span className="block text-xs text-muted-foreground">
-                            {m(template.description)}
+          empty ? null : (
+            <ManagedControl reason={lockedReason}>
+              <span className="inline-flex items-center gap-1.5">
+                {supportsStrategies ? (
+                  <Menu>
+                    <MenuTrigger
+                      render={<Button size="sm" variant="ghost" disabled={!canEdit || atLimit} />}
+                    >
+                      <T context="ready-made agent teams to start from">Templates</T>
+                      <ChevronDownIcon aria-hidden />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      {AGENT_TEAM_TEMPLATES.map((template) => (
+                        <MenuItem
+                          key={template.id}
+                          onClick={() => dialog.createFromTemplate(template)}
+                        >
+                          <span className="max-w-64 min-w-0">
+                            <span className="block">{m(template.name)}</span>
+                            <span className="block text-xs text-muted-foreground">
+                              {m(template.description)}
+                            </span>
                           </span>
-                        </span>
-                      </MenuItem>
-                    ))}
-                  </MenuPopup>
-                </Menu>
-              ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!canEdit || atLimit}
-                onClick={dialog.create}
-              >
-                <PlusIcon aria-hidden />
-                <T>New team</T>
-              </Button>
-            </span>
-          </ManagedControl>
+                        </MenuItem>
+                      ))}
+                    </MenuPopup>
+                  </Menu>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!canEdit || atLimit}
+                  onClick={dialog.create}
+                >
+                  <PlusIcon aria-hidden />
+                  <T>New team</T>
+                </Button>
+              </span>
+            </ManagedControl>
+          )
         }
       >
         {readOnlyReason === undefined ? null : (
@@ -189,15 +193,49 @@ function AgentTeamsSection({ environmentId }: { readonly environmentId: Environm
             aria-busy="true"
           />
         ) : teams.length === 0 ? (
-          <SettingsRow
-            title={<T>No agent teams yet</T>}
-            description={
-              <T>
-                Give your agent named helpers, each with a role, a model and instructions of its
-                own.
-              </T>
-            }
-          />
+          <>
+            <SettingsRow
+              title={<T>No agent teams yet</T>}
+              description={
+                <T>
+                  Give your agent named helpers, each with a role, a model and instructions of its
+                  own.
+                </T>
+              }
+            />
+            {(supportsStrategies ? AGENT_TEAM_TEMPLATES : []).map((template) => (
+              <SettingsRow
+                key={template.id}
+                title={m(template.name)}
+                description={m(template.description)}
+                control={
+                  <ManagedControl reason={lockedReason}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canEdit}
+                      aria-label={gt`Use template: ${{ name: m(template.name) }}`}
+                      onClick={() => dialog.createFromTemplate(template)}
+                    >
+                      <T>Use template</T>
+                    </Button>
+                  </ManagedControl>
+                }
+              />
+            ))}
+            <SettingsRow
+              title={<T>From scratch</T>}
+              description={<T>Choose the roles and models yourself.</T>}
+              control={
+                <ManagedControl reason={lockedReason}>
+                  <Button size="sm" variant="outline" disabled={!canEdit} onClick={dialog.create}>
+                    <PlusIcon aria-hidden />
+                    <T>New team</T>
+                  </Button>
+                </ManagedControl>
+              }
+            />
+          </>
         ) : (
           teams.map((team) => (
             <SettingsRow

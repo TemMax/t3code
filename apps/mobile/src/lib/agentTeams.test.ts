@@ -56,9 +56,12 @@ it.each([
     skills,
     scanning: false,
   };
-  expect(teamSkillAction(input).kind).toBe(kind);
+  expect(teamSkillAction(input)).toMatchObject({ kind, title: "Use Ship" });
   // What is in the draft can come out even after its skill goes away.
-  expect(teamSkillAction({ ...input, inDraft: true }).kind).toBe("remove");
+  expect(teamSkillAction({ ...input, inDraft: true })).toMatchObject({
+    kind: "remove",
+    title: "Remove Ship",
+  });
 
   const offInProject = {
     settings: {

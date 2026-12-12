@@ -352,6 +352,7 @@ import {
   withoutTeamSkill,
   type TeamSkillContext,
 } from "../../agentTeamSkill";
+import { ComposerAgentTeamCreator } from "./ComposerAgentTeamControls";
 import { useComposerAgentTeam } from "./useComposerAgentTeam";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -4267,7 +4268,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
     },
   );
-  return (
+  const composerForm = (
     <form
       ref={composerFormRef}
       onSubmit={submitComposerStable}
@@ -4832,5 +4833,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         </div>
       </div>
     </form>
+  );
+  return (
+    <>
+      {composerForm}
+      {agentTeam ? <ComposerAgentTeamCreator agentTeam={agentTeam} /> : null}
+    </>
   );
 });

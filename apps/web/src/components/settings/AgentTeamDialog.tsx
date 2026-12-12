@@ -6,16 +6,19 @@ import type {
   OrchestratorMcpTaskRole,
   ProviderInstanceId,
   RuntimeMode,
+  ServerProvider,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { PlusIcon, XIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { T, useGT, useMessages } from "gt-react";
+import { ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { AGENT_TEAM_ROLE_COPY, AGENT_TEAM_ROLES, agentTeamModelProblem } from "../../agentTeams";
 import { teamSkillOptions, type TeamSkillOption } from "../../agentTeamSkill";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { cn } from "../../lib/utils";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import {
   isProviderInstancePickerReady,
@@ -44,6 +47,7 @@ import {
   AutocompletePopup,
 } from "../ui/autocomplete";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   Dialog,
   DialogDescription,
@@ -64,6 +68,7 @@ import {
   agentTeamDraftProblems,
   draftOfTeam,
   draftOfTemplate,
+  membersWithHiddenProblems,
   newMemberDraft,
   newTeamDraft,
   strategySkillName,
@@ -81,18 +86,41 @@ const INHERIT_MODE = "inherit";
 
 type ProblemField = AgentTeamDraftProblem["field"];
 
-/** Creating and editing an environment's agent teams. */
-export function useAgentTeamDialog(environmentId: EnvironmentId) {
+/**
+ * Creating and editing an environment's agent teams. With `onCreated`, a new team is also put to
+ * use: the callback gets it once it is saved, unless the dialog was closed or its owner unmounted
+ * first. So unmount the owner when what the team is chosen for changes.
+ */
+export function useAgentTeamDialog(
+  environmentId: EnvironmentId,
+  onCreated?: (team: AgentTeam) => void,
+) {
   const [session, setSession] = useState<{
+    readonly environmentId: EnvironmentId;
     readonly team: AgentTeam | null;
     /** Where a new team starts, when not from a blank form. */
     readonly template: AgentTeamTemplate | null;
     readonly id: number;
   } | null>(null);
+  // A draft's models belong to the environment it was opened on.
+  if (session !== null && session.environmentId !== environmentId) setSession(null);
   // Never reset, so a save that finishes late can't close a dialog opened after it.
   const sessions = useRef(0);
+  const mounted = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save can outlive the owner, and only its unmount says so
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const open = (team: AgentTeam | null, template: AgentTeamTemplate | null) =>
-    setSession({ team, template, id: ++sessions.current });
+    setSession({ environmentId, team, template, id: ++sessions.current });
+  const finish = useStableCallback((id: number, saved: AgentTeam) => {
+    if (!mounted.current || session?.id !== id) return;
+    setSession(null);
+    if (session.team === null) onCreated?.(saved);
+  });
   const dialog = (
     <Dialog
       open={session !== null}
@@ -102,14 +130,16 @@ export function useAgentTeamDialog(environmentId: EnvironmentId) {
         if (!next) setSession(null);
       }}
     >
-      <DialogPopup className="max-w-2xl">
+      <DialogPopup className="max-w-3xl">
         {session === null ? null : (
           <AgentTeamForm
             key={session.id}
             environmentId={environmentId}
             team={session.team}
             template={session.template}
-            onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
+            usedOnCreate={onCreated !== undefined}
+            onClose={() => setSession(null)}
+            onSaved={(saved) => finish(session.id, saved)}
           />
         )}
       </DialogPopup>
@@ -127,16 +157,23 @@ function AgentTeamForm({
   environmentId,
   team,
   template,
+  usedOnCreate,
   onClose,
+  onSaved,
 }: {
   readonly environmentId: EnvironmentId;
   readonly team: AgentTeam | null;
   readonly template: AgentTeamTemplate | null;
+  readonly usedOnCreate: boolean;
   readonly onClose: () => void;
+  readonly onSaved: (team: AgentTeam) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const formId = useId();
+  const requiredHintId = useId();
+  const useHintId = useId();
+  const addMemberRef = useRef<HTMLButtonElement>(null);
   const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -164,9 +201,11 @@ function AgentTeamForm({
           )
         : newTeamDraft(newMemberDraft([], defaultModel(), memberName)),
   );
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const creatingToUse = usedOnCreate && team === null;
   const problems = attempted ? agentTeamDraftProblems(draft, settings.agentTeams) : [];
   const problemText = (field: ProblemField, key?: number) => {
     const problem = problems.find(
@@ -188,6 +227,15 @@ function AgentTeamForm({
       // A name nobody typed follows the role; a typed one stays.
       ...(member.name === memberName(member.role) ? { name: memberName(role) } : {}),
     });
+  const removeMember = (key: number) => {
+    flushSync(() =>
+      setDraft((current) => ({
+        ...current,
+        members: current.members.filter((member) => member.key !== key),
+      })),
+    );
+    addMemberRef.current?.focus();
+  };
   const addMember = () =>
     setDraft((current) => {
       const member = newMemberDraft(
@@ -201,19 +249,24 @@ function AgentTeamForm({
   const submit = async (form: HTMLFormElement) => {
     // Saving replaces the list, so it starts from the newest one, not the one this form opened on.
     const latest = appAtomRegistry.get(settingsAtom);
-    flushSync(() => setAttempted(true));
+    const found = latest === null ? [] : agentTeamDraftProblems(draft, latest.agentTeams);
+    flushSync(() => {
+      setAttempted(true);
+      setFailure(null);
+      setExpanded((current) => new Set([...current, ...membersWithHiddenProblems(found)]));
+    });
     if (latest === null) {
       setFailure(gt`The environment's settings haven't loaded. Try again once it is connected.`);
       return;
     }
-    const saved =
-      agentTeamDraftProblems(draft, latest.agentTeams).length === 0 ? teamOfDraft(draft) : null;
+    const saved = found.length === 0 ? teamOfDraft(draft) : null;
     if (saved === null) {
-      form.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
+      form
+        .querySelector<HTMLElement>("[aria-invalid='true'], [data-invalid] button:not(:disabled)")
+        ?.focus();
       return;
     }
     setSaving(true);
-    setFailure(null);
     const result = await save({
       environmentId,
       input: { patch: { agentTeams: withTeam(latest.agentTeams, saved) } },
@@ -223,7 +276,7 @@ function AgentTeamForm({
       setFailure(formatEnvironmentQueryError(result.cause, m));
       return;
     }
-    onClose();
+    onSaved(saved);
     toastManager.add({
       type: "success",
       title:
@@ -246,7 +299,7 @@ function AgentTeamForm({
       <DialogPanel>
         <form
           id={formId}
-          className="grid gap-5"
+          className="grid gap-4"
           noValidate
           onSubmit={(event) => {
             event.preventDefault();
@@ -269,88 +322,88 @@ function AgentTeamForm({
             )}
           </Field>
 
-          <fieldset className="grid gap-2">
-            <legend className="mb-2 text-sm font-medium">
-              <T context="the agent that runs a team">Lead</T>
-            </legend>
-            <div className="flex flex-wrap items-center gap-2">
-              <ToggleGroup
-                aria-label={gt`Lead model`}
-                value={[draft.lead === null ? "current" : "pinned"]}
-                onValueChange={(values) => {
-                  const choice = values[0];
-                  if (choice === "current") setDraft((current) => ({ ...current, lead: null }));
-                  if (choice === "pinned") {
-                    setDraft((current) => ({ ...current, lead: current.lead ?? defaultModel() }));
-                  }
-                }}
-              >
-                <ToggleGroupItem value="current">
-                  <T>Current model</T>
-                </ToggleGroupItem>
-                <ToggleGroupItem value="pinned">
-                  <T>Specific model</T>
-                </ToggleGroupItem>
-              </ToggleGroup>
+          <div className="divide-y divide-border/60 rounded-lg border border-border/70">
+            <div
+              role="group"
+              aria-label={gt({ context: "the agent that runs a team" })`Lead`}
+              className="grid gap-1.5 rounded-t-lg bg-muted/30 p-3 sm:py-2.5"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium max-sm:basis-full sm:w-40">
+                  <T context="the agent that runs a team">Lead</T>
+                </span>
+                <ToggleGroup
+                  aria-label={gt`Lead model`}
+                  value={[draft.lead === null ? "current" : "pinned"]}
+                  onValueChange={(values) => {
+                    const choice = values[0];
+                    if (choice === "current") setDraft((current) => ({ ...current, lead: null }));
+                    if (choice === "pinned") {
+                      setDraft((current) => ({ ...current, lead: current.lead ?? defaultModel() }));
+                    }
+                  }}
+                >
+                  <ToggleGroupItem value="current">
+                    <T>Current model</T>
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="pinned">
+                    <T>Specific model</T>
+                  </ToggleGroupItem>
+                </ToggleGroup>
+                {draft.lead === null ? null : (
+                  <TeamModelField
+                    environmentId={environmentId}
+                    label={gt`Lead model`}
+                    selection={draft.lead}
+                    hiddenModels="unusable"
+                    onChange={(lead) => setDraft((current) => ({ ...current, lead }))}
+                  />
+                )}
+              </div>
               {draft.lead === null ? null : (
-                <TeamModelField
-                  environmentId={environmentId}
-                  label={gt`Lead model`}
-                  selection={draft.lead}
-                  hiddenModels="unusable"
-                  onChange={(lead) => setDraft((current) => ({ ...current, lead }))}
-                />
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    Picking this team switches the thread to this model once. You can still change
+                    it after that.
+                  </T>
+                </p>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {draft.lead === null ? (
-                <T>The thread keeps the model it already runs on.</T>
-              ) : (
-                <T>
-                  Picking this team switches the thread to this model once. You can still change it
-                  after that.
-                </T>
-              )}
-            </p>
-          </fieldset>
-
-          {supportsStrategies ? (
-            <StrategyField
-              environmentId={environmentId}
-              leadInstanceId={draft.lead?.instanceId}
-              skill={draft.strategySkill}
-              problem={problemText("strategy-skill")}
-              onChange={(strategySkill) => setDraft((current) => ({ ...current, strategySkill }))}
-            />
-          ) : null}
-
-          <fieldset className="grid gap-3">
-            <legend className="mb-2 text-sm font-medium">
-              <T context="the agents in a team">Members</T>
-            </legend>
             {draft.members.map((member) => (
-              <MemberCard
+              <MemberRow
                 key={member.key}
                 environmentId={environmentId}
                 member={member}
+                defaultName={memberName(member.role)}
                 supportsUseWhen={supportsStrategies}
+                requiredHintId={requiredHintId}
                 takenRoles={draft.members
                   .filter((other) => other.key !== member.key)
                   .map((other) => other.role)}
                 problemText={(field) => problemText(field, member.key)}
+                expanded={expanded.has(member.key)}
+                onExpandedChange={(open) =>
+                  setExpanded((current) => {
+                    const next = new Set(current);
+                    if (open) next.add(member.key);
+                    else next.delete(member.key);
+                    return next;
+                  })
+                }
                 onRoleChange={(role) => changeRole(member, role)}
                 onChange={(patch) => updateMember(member.key, patch)}
-                onRemove={() =>
-                  setDraft((current) => ({
-                    ...current,
-                    members: current.members.filter((other) => other.key !== member.key),
-                  }))
-                }
+                onRemove={() => removeMember(member.key)}
               />
             ))}
-            {problemText("members")}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          </div>
+
+          <div className="grid gap-2">
+            <div
+              className="flex flex-wrap items-center gap-x-3 gap-y-1"
+              data-invalid={problemText("members") === null ? undefined : ""}
+            >
               <Button
+                ref={addMemberRef}
                 type="button"
                 size="sm"
                 variant="outline"
@@ -360,33 +413,64 @@ function AgentTeamForm({
                 <PlusIcon aria-hidden />
                 <T>Add member</T>
               </Button>
+              {problemText("members")}
               {draft.members.length >= AGENT_TEAM_ROLES.length ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Every role has a member.</T>
                 </p>
               ) : null}
+              <p id={requiredHintId} className="min-w-0 text-xs text-muted-foreground">
+                <T>The lead must use required members on every task.</T>
+              </p>
             </div>
-          </fieldset>
+            {supportsStrategies ? (
+              <SkillField
+                environmentId={environmentId}
+                leadInstanceId={draft.lead?.instanceId}
+                skill={draft.strategySkill}
+                problem={problemText("strategy-skill")}
+                onChange={(strategySkill) => setDraft((current) => ({ ...current, strategySkill }))}
+              />
+            ) : null}
+          </div>
         </form>
       </DialogPanel>
       <DialogFooter variant="bare">
-        <div className="me-auto min-w-0 self-center text-sm text-destructive" role="alert">
-          {failure ?? problemText("teams")}
+        <div className="min-w-0 self-center text-sm sm:flex-1">
+          <div className="text-destructive" role="alert">
+            {failure ?? problemText("teams")}
+          </div>
+          {creatingToUse ? (
+            <p id={useHintId} className="text-xs text-muted-foreground">
+              <T>Saves the team and chooses it for this thread.</T>
+            </p>
+          ) : null}
         </div>
         <Button type="button" variant="outline" onClick={onClose}>
           <T>Cancel</T>
         </Button>
-        <Button type="submit" form={formId} disabled={saving}>
+        <Button
+          type="submit"
+          form={formId}
+          disabled={saving}
+          aria-describedby={creatingToUse ? useHintId : undefined}
+        >
           {saving ? <Spinner size="sm" /> : null}
-          {team === null ? <T>Create team</T> : <T context="verb, stores changes">Save</T>}
+          {creatingToUse ? (
+            <T>Create and use</T>
+          ) : team === null ? (
+            <T>Create team</T>
+          ) : (
+            <T context="verb, stores changes">Save</T>
+          )}
         </Button>
       </DialogFooter>
     </>
   );
 }
 
-/** What the team offers in the composer: nothing beyond its members, or one of the user's skills. */
-function StrategyField({
+/** The skill the team offers in the composer, folded to one button until someone wants it. */
+function SkillField({
   environmentId,
   leadInstanceId,
   skill,
@@ -401,49 +485,61 @@ function StrategyField({
 }) {
   const gt = useGT();
   const hintId = useId();
-  return (
-    <fieldset className="grid gap-2" aria-describedby={hintId}>
-      <legend className="mb-2 text-sm font-medium">
-        <T context="how an agent team works">Strategy</T>
-      </legend>
-      <div className="flex flex-wrap items-center gap-2">
-        <ToggleGroup
-          aria-label={gt({ context: "how an agent team works" })`Strategy`}
-          value={[skill === null ? "standard" : "skill"]}
-          onValueChange={(values) => {
-            if (values[0] === "standard") onChange(null);
-            if (values[0] === "skill") onChange(skill ?? "");
-          }}
+  const rootRef = useRef<HTMLDivElement>(null);
+  // The button that was pressed goes away, so focus moves to what replaced it.
+  const swap = (next: string | null) => {
+    flushSync(() => onChange(next));
+    rootRef.current?.querySelector<HTMLElement>("input, button")?.focus();
+  };
+  if (skill === null) {
+    return (
+      <div ref={rootRef} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost-muted"
+          aria-describedby={hintId}
+          onClick={() => swap("")}
         >
-          <ToggleGroupItem value="standard">
-            <T context="agent team strategy that uses no skill">Standard</T>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="skill">
-            <T context="agent team strategy that offers an installed skill">Skill</T>
-          </ToggleGroupItem>
-        </ToggleGroup>
-        {skill === null ? null : (
-          <StrategySkillInput
-            environmentId={environmentId}
-            leadInstanceId={leadInstanceId}
-            skill={skill}
-            invalid={problem !== null}
-            onChange={onChange}
-          />
-        )}
+          <PlusIcon aria-hidden />
+          <T context="agent team strategy that offers an installed skill">Skill</T>
+        </Button>
+        <p id={hintId} className="min-w-0 text-xs text-muted-foreground">
+          <T>Optional. One skill you can run on a task from the team menu.</T>
+        </p>
       </div>
-      {problem}
-      <p className="text-xs text-muted-foreground" id={hintId}>
-        {skill === null ? (
-          <T>The lead hands out work by T3 Code's usual team rules.</T>
-        ) : (
-          <T>
-            Use the team menu to add this skill to the start of a message. The strategy runs only
-            for that task.
-          </T>
+    );
+  }
+  return (
+    <div ref={rootRef} className="grid gap-1.5">
+      <div className="flex items-start gap-2">
+        <span className="flex h-8 shrink-0 items-center text-sm font-medium sm:h-7">
+          <T context="agent team strategy that offers an installed skill">Skill</T>
+        </span>
+        <StrategySkillInput
+          environmentId={environmentId}
+          leadInstanceId={leadInstanceId}
+          skill={skill}
+          invalid={problem !== null}
+          describedBy={hintId}
+          onChange={onChange}
+        />
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={gt`Remove skill`}
+          onClick={() => swap(null)}
+        >
+          <XIcon aria-hidden />
+        </Button>
+      </div>
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {problem ?? (
+          <T>Add this skill to a message from the team menu. It runs only for that task.</T>
         )}
       </p>
-    </fieldset>
+    </div>
   );
 }
 
@@ -452,12 +548,14 @@ function StrategySkillInput({
   leadInstanceId,
   skill,
   invalid,
+  describedBy,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly leadInstanceId: ProviderInstanceId | undefined;
   readonly skill: string;
   readonly invalid: boolean;
+  readonly describedBy: string;
   readonly onChange: (skill: string) => void;
 }) {
   const gt = useGT();
@@ -478,7 +576,7 @@ function StrategySkillInput({
   const name = strategySkillName(skill);
   const listed = options.some((option) => option.name === name);
   return (
-    <div className="grid min-w-0 flex-1 basis-60 gap-1.5">
+    <div className="grid min-w-0 max-w-sm flex-1 gap-1.5">
       {entries.map((entry) => (
         <LoadProviderSkills
           key={entry.instanceId}
@@ -499,6 +597,7 @@ function StrategySkillInput({
         <AutocompleteInput
           aria-label={gt`Strategy skill`}
           aria-invalid={invalid}
+          aria-describedby={describedBy}
           autoComplete="off"
           spellCheck={false}
           showTrigger
@@ -550,21 +649,29 @@ function LoadProviderSkills({
   return null;
 }
 
-function MemberCard({
+function MemberRow({
   environmentId,
   member,
+  defaultName,
   supportsUseWhen,
+  requiredHintId,
   takenRoles,
   problemText,
+  expanded,
+  onExpandedChange,
   onRoleChange,
   onChange,
   onRemove,
 }: {
   readonly environmentId: EnvironmentId;
   readonly member: AgentTeamMemberDraft;
+  readonly defaultName: string;
   readonly supportsUseWhen: boolean;
+  readonly requiredHintId: string;
   readonly takenRoles: ReadonlyArray<OrchestratorMcpTaskRole>;
   readonly problemText: (field: ProblemField) => ReactNode;
+  readonly expanded: boolean;
+  readonly onExpandedChange: (expanded: boolean) => void;
   readonly onRoleChange: (role: OrchestratorMcpTaskRole) => void;
   readonly onChange: (patch: Partial<AgentTeamMemberDraft>) => void;
   readonly onRemove: () => void;
@@ -572,184 +679,228 @@ function MemberCard({
   const gt = useGT();
   const m = useMessages();
   const requiredId = useId();
+  const roleProblemId = useId();
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const roleItems = AGENT_TEAM_ROLES.map((role) => ({
     value: role,
     label: m(AGENT_TEAM_ROLE_COPY[role].label),
+    description: m(AGENT_TEAM_ROLE_COPY[role].description),
   }));
-  const memberLabel = member.name.trim() || m(AGENT_TEAM_ROLE_COPY[member.role].label);
+  const typedName = member.name.trim();
+  const memberLabel = typedName || m(AGENT_TEAM_ROLE_COPY[member.role].label);
+  const roleProblem = problemText("member-role");
+  const modelProblem = problemText("member-model");
+  const { runtimeMode } = member;
+  const modes = memberModes(providers, member.modelSelection?.instanceId);
+  // What the collapsed row would otherwise hide.
+  const changes = [
+    ...(typedName === "" || typedName === defaultName ? [] : [typedName]),
+    ...(runtimeMode === null
+      ? []
+      : [gt`Permissions: ${{ mode: resolveRuntimeModeOption(runtimeMode, m).label }}`]),
+  ];
   return (
-    <div
+    <Collapsible
+      open={expanded}
+      onOpenChange={onExpandedChange}
       role="group"
       aria-label={memberLabel}
-      className="grid gap-3 rounded-lg border border-border/70 p-3"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field
-            label={<T context="what a team member does">Role</T>}
-            problem={problemText("member-role")}
-          >
-            {(describedBy) => (
-              <Select
-                items={roleItems}
-                value={member.role}
-                onValueChange={(role) => {
-                  if (role !== null) onRoleChange(role);
-                }}
+      <div className="grid gap-1.5 p-3 sm:py-2.5">
+        <div className="flex flex-wrap items-start gap-2">
+          <div className="grid gap-1.5 max-sm:basis-full sm:w-40">
+            <Select
+              items={roleItems}
+              value={member.role}
+              onValueChange={(role) => {
+                if (role !== null) onRoleChange(role);
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label={gt`Role of ${{ member: memberLabel }}`}
+                aria-invalid={roleProblem !== null}
+                aria-describedby={roleProblem === null ? undefined : roleProblemId}
               >
-                <SelectTrigger
-                  aria-label={gt`Role of ${{ member: memberLabel }}`}
-                  aria-invalid={describedBy !== undefined}
-                  aria-describedby={describedBy}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {roleItems.map((item) => (
-                    <SelectItem
-                      key={item.value}
-                      value={item.value}
-                      disabled={takenRoles.includes(item.value)}
-                    >
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            )}
-          </Field>
-          <Field
-            label={<T context="a team member's display name">Name</T>}
-            problem={problemText("member-name")}
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {roleItems.map((item) => (
+                  <SelectItem
+                    key={item.value}
+                    value={item.value}
+                    disabled={takenRoles.includes(item.value)}
+                  >
+                    <span className="block">{item.label}</span>
+                    <span className="block text-xs text-muted-foreground">{item.description}</span>
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+            {roleProblem === null ? null : <span id={roleProblemId}>{roleProblem}</span>}
+          </div>
+          <div
+            className="grid min-w-0 gap-1.5 max-sm:basis-full sm:flex-1"
+            data-invalid={modelProblem === null ? undefined : ""}
           >
-            {(describedBy) => (
-              <Input
-                value={member.name}
-                autoComplete="off"
-                aria-invalid={describedBy !== undefined}
-                aria-describedby={describedBy}
-                onChange={(event) => onChange({ name: event.target.value })}
-              />
-            )}
-          </Field>
-        </div>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={gt`Remove ${{ member: memberLabel }}`}
-          onClick={onRemove}
-        >
-          <XIcon aria-hidden />
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {m(AGENT_TEAM_ROLE_COPY[member.role].description)}
-      </p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="grid content-start gap-1.5 text-sm">
-          <span className="font-medium">
-            <T context="the AI model a team member runs on">Model</T>
-          </span>
-          <TeamModelField
-            environmentId={environmentId}
-            label={gt`Model of ${{ member: memberLabel }}`}
-            selection={member.modelSelection}
-            suggestedModel={member.suggestedModel}
-            hiddenModels="usable"
-            onChange={(modelSelection) => onChange({ modelSelection })}
-          />
-          {problemText("member-model")}
-        </div>
-        <MemberModeField
-          environmentId={environmentId}
-          memberLabel={memberLabel}
-          instanceId={member.modelSelection?.instanceId}
-          runtimeMode={member.runtimeMode}
-          onChange={(runtimeMode) => onChange({ runtimeMode })}
-        />
-      </div>
-      {supportsUseWhen ? (
-        <Field
-          label={<T context="when the lead should use a team member">When to use</T>}
-          hint={<T>The lead reads this to decide when to hand this member work.</T>}
-          problem={problemText("member-use-when")}
-        >
-          {(describedBy) => (
-            <Input
-              value={member.useWhen}
-              autoComplete="off"
-              placeholder={gt`Optional. For example, after a change is finished.`}
-              aria-invalid={problemText("member-use-when") !== null}
-              aria-describedby={describedBy}
-              onChange={(event) => onChange({ useWhen: event.target.value })}
+            <TeamModelField
+              environmentId={environmentId}
+              label={gt`Model of ${{ member: memberLabel }}`}
+              selection={member.modelSelection}
+              suggestedModel={member.suggestedModel}
+              hiddenModels="usable"
+              onChange={(modelSelection) => onChange({ modelSelection })}
             />
-          )}
-        </Field>
-      ) : null}
-      <Field
-        label={<T context="standing instructions for a team member">Instructions</T>}
-        hint={supportsUseWhen ? <T>Only this member reads these, not the lead.</T> : undefined}
-        problem={problemText("member-instructions")}
-      >
-        {(describedBy) => (
-          <Textarea
-            value={member.instructions}
-            rows={2}
-            className="[&_textarea]:max-h-48"
-            placeholder={gt`Optional. How this member should work, every time.`}
-            aria-invalid={problemText("member-instructions") !== null}
-            aria-describedby={describedBy}
-            onChange={(event) => onChange({ instructions: event.target.value })}
-          />
+            {modelProblem}
+          </div>
+          <div className="flex min-h-7 items-center gap-1.5 max-sm:flex-1">
+            <label
+              htmlFor={requiredId}
+              className="cursor-pointer text-xs text-muted-foreground select-none"
+            >
+              <T context="the lead must use this team member">Required</T>
+            </label>
+            <Switch
+              id={requiredId}
+              size="sm"
+              checked={member.required}
+              aria-label={gt`Required: ${{ member: memberLabel }}`}
+              aria-describedby={requiredHintId}
+              onCheckedChange={(required) => onChange({ required })}
+            />
+            <span className="max-sm:ms-auto">
+              <CollapsibleTrigger
+                render={<Button type="button" size="sm" variant="ghost-muted" />}
+                aria-label={gt`Details for ${{ member: memberLabel }}`}
+              >
+                <T>Details</T>
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "transition-transform motion-reduce:transition-none",
+                    expanded && "rotate-180",
+                  )}
+                />
+              </CollapsibleTrigger>
+            </span>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Remove ${{ member: memberLabel }}`}
+              onClick={onRemove}
+            >
+              <XIcon aria-hidden />
+            </Button>
+          </div>
+        </div>
+        {expanded || changes.length === 0 ? null : (
+          <p
+            className={cn(
+              "text-xs wrap-anywhere",
+              runtimeMode !== null && !modes.includes(runtimeMode)
+                ? "text-warning"
+                : "text-muted-foreground",
+            )}
+          >
+            {changes.join(" · ")}
+          </p>
         )}
-      </Field>
-      <div className="flex items-start justify-between gap-4">
-        <label htmlFor={requiredId} className="grid min-w-0 gap-0.5 text-sm">
-          <span className="font-medium">
-            <T context="the lead must use this team member">Required</T>
-          </span>
-          <span className="text-xs text-muted-foreground" id={`${requiredId}-description`}>
-            <T>
-              The lead must use this member on every task you give it. T3 Code warns you when it
-              didn't.
-            </T>
-          </span>
-        </label>
-        <Switch
-          id={requiredId}
-          size="sm"
-          checked={member.required}
-          aria-describedby={`${requiredId}-description`}
-          onCheckedChange={(required) => onChange({ required })}
-        />
+        {/* Unanimated, so a problem found inside takes focus where it stays. */}
+        <CollapsiblePanel animate={false}>
+          <div className="grid gap-3 pt-1.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field
+                label={<T context="a team member's display name">Name</T>}
+                problem={problemText("member-name")}
+              >
+                {(describedBy) => (
+                  <Input
+                    value={member.name}
+                    autoComplete="off"
+                    aria-invalid={describedBy !== undefined}
+                    aria-describedby={describedBy}
+                    onChange={(event) => onChange({ name: event.target.value })}
+                  />
+                )}
+              </Field>
+              <MemberModeField
+                memberLabel={memberLabel}
+                supportedModes={modes}
+                runtimeMode={runtimeMode}
+                onChange={(next) => onChange({ runtimeMode: next })}
+              />
+            </div>
+            {supportsUseWhen ? (
+              <Field
+                label={<T context="when the lead should use a team member">When to use</T>}
+                hint={<T>The lead reads this to decide when to hand this member work.</T>}
+                problem={problemText("member-use-when")}
+              >
+                {(describedBy) => (
+                  <Input
+                    value={member.useWhen}
+                    autoComplete="off"
+                    placeholder={gt`Optional. For example, after a change is finished.`}
+                    aria-invalid={problemText("member-use-when") !== null}
+                    aria-describedby={describedBy}
+                    onChange={(event) => onChange({ useWhen: event.target.value })}
+                  />
+                )}
+              </Field>
+            ) : null}
+            <Field
+              label={<T context="standing instructions for a team member">Instructions</T>}
+              hint={
+                supportsUseWhen ? <T>Only this member reads these, not the lead.</T> : undefined
+              }
+              problem={problemText("member-instructions")}
+            >
+              {(describedBy) => (
+                <Textarea
+                  value={member.instructions}
+                  rows={2}
+                  className="[&_textarea]:max-h-48"
+                  placeholder={gt`Optional. How this member should work, every time.`}
+                  aria-invalid={problemText("member-instructions") !== null}
+                  aria-describedby={describedBy}
+                  onChange={(event) => onChange({ instructions: event.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </CollapsiblePanel>
       </div>
-    </div>
+    </Collapsible>
   );
 }
 
+/** The permission modes the member's provider offers. */
+function memberModes(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: ProviderInstanceId | undefined,
+): ReadonlyArray<RuntimeMode> {
+  return resolveCompatibleRuntimeMode(
+    "approval-required",
+    providers.find((provider) => provider.instanceId === instanceId)?.supportedRuntimeModes,
+  ).modes;
+}
+
 function MemberModeField({
-  environmentId,
   memberLabel,
-  instanceId,
+  supportedModes,
   runtimeMode,
   onChange,
 }: {
-  readonly environmentId: EnvironmentId;
   readonly memberLabel: string;
-  readonly instanceId: ProviderInstanceId | undefined;
+  readonly supportedModes: ReadonlyArray<RuntimeMode>;
   readonly runtimeMode: RuntimeMode | null;
   readonly onChange: (runtimeMode: RuntimeMode | null) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const hintId = useId();
-  const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const supportedModes = resolveCompatibleRuntimeMode(
-    "approval-required",
-    providers.find((provider) => provider.instanceId === instanceId)?.supportedRuntimeModes,
-  ).modes;
   const unsupported = runtimeMode !== null && !supportedModes.includes(runtimeMode);
   const items = [
     { value: INHERIT_MODE, label: gt`Same as the thread` },
@@ -874,12 +1025,7 @@ function TeamModelField({
         ) : null}
       </div>
       {selection === null && suggestedModel !== undefined ? (
-        <p className="text-xs text-warning">
-          <T>
-            The template suggests <Var>{suggestedModel}</Var>, but T3 Code didn't find it on exactly
-            one ready Claude account. Choose a model.
-          </T>
-        </p>
+        <p className="text-xs text-warning">{gt`Suggested: ${{ model: suggestedModel }}`}</p>
       ) : null}
       {problem === null ? null : (
         <p className="text-xs text-warning">
@@ -944,7 +1090,7 @@ function ProblemMessage({ problem }: { readonly problem: AgentTeamDraftProblem }
       );
     case "strategy-skill":
       return problem.reason === "missing" ? (
-        <T>Choose a skill, or go back to Standard.</T>
+        <T>Choose a skill, or remove it.</T>
       ) : (
         <T>
           Use the skill's exact name, such as <code>orchestration:ship</code>.
