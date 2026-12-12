@@ -82,11 +82,18 @@ describe("searchSettings", () => {
     }
   });
 
-  it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
+  it.each([
+    { path: "/settings/tools", query: "mcp", flag: "hasMcpGatewayEnvironment" },
+    { path: "/settings/agent-teams", query: "agent teams", flag: "hasAgentTeamsEnvironment" },
+  ] as const)("shows $path in nav and search only with $flag", ({ path, query, flag }) => {
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(
+        false,
+        enabled && flag === "hasMcpGatewayEnvironment",
+        enabled && flag === "hasAgentTeamsEnvironment",
+      ).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
-        "mcp",
+        query,
         filterAvailableSettingsSearchItems({
           hasCloudPublicConfig: false,
           hasEnvironment: true,
@@ -94,11 +101,11 @@ describe("searchSettings", () => {
           canManageLocalBackend: false,
           isWslSettingsRowVisible: false,
           hasThreadAutoSettlement: false,
-          hasMcpGatewayEnvironment: enabled,
+          [flag]: enabled,
         }),
       ).map((item) => item.to);
-      expect(navPaths.includes("/settings/tools")).toBe(enabled);
-      expect(searchPaths.includes("/settings/tools")).toBe(enabled);
+      expect(navPaths.includes(path)).toBe(enabled);
+      expect(searchPaths.includes(path)).toBe(enabled);
     }
   });
 

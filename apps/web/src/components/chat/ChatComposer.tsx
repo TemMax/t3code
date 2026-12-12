@@ -345,6 +345,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { useComposerAgentTeam } from "./useComposerAgentTeam";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -452,6 +453,8 @@ export interface ChatComposerProps {
 
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
+  /** The agent team the server holds for the thread. */
+  threadAgentTeamId: string | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
@@ -573,8 +576,11 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
-  ) => void;
+    options?: {
+      focusComposer?: boolean;
+      modelOptions?: NonNullable<ModelSelection["options"]>;
+    },
+  ) => boolean;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -2911,6 +2917,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const agentTeam = useComposerAgentTeam({
+    environmentId,
+    composerDraftTarget,
+    threadAgentTeamId: props.threadAgentTeamId,
+    providerInstanceEntries,
+    modelOptionsByInstance,
+    lockedProvider,
+    lockedContinuationGroupKey,
+    getModelDisabledReason,
+    onProviderModelSelect,
+    onMultipleModelSelectionsChange: handleMultipleModelSelectionsChangeStable,
+    // An edited queued message keeps the thread's team, whatever is picked here.
+    disabled: isSendBusy || isEditingQueuedMessage,
+  });
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
@@ -2959,6 +2979,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        agentTeam={agentTeam}
       />
     </RuntimeModeLimitsTargetContext>
   );

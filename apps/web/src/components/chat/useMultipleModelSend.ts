@@ -95,6 +95,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     branch,
     selections,
     targets,
+    agentTeamId,
     sendSnapshot,
     createdAt,
     attachmentsPromise,
@@ -109,6 +110,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly branch: string;
     readonly selections: ReadonlyArray<ModelSelection>;
     readonly targets: ReadonlyArray<MultipleModelTarget>;
+    /** The draft's team, which every started thread gets. */
+    readonly agentTeamId: string | undefined;
     readonly sendSnapshot: ComposerSendSnapshot;
     readonly createdAt: string;
     readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
@@ -208,6 +211,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
                     },
                     runSetupScript: true,
+                    ...(agentTeamId === undefined ? {} : { agentTeamId }),
                   },
                   createdAt: createdAt,
                 },

@@ -1,0 +1,417 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  type AgentTeam,
+  NodeId,
+  ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  type ServerSettingsPatch,
+  ThreadId,
+  TurnItemId,
+  WS_METHODS,
+} from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "../index.css";
+
+import { AppRoot } from "~/AppRoot";
+// The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
+// takes 6-11s; importing it here keeps that out of the test's timeout.
+import "~/components/ChatView";
+import "~/components/settings/AgentTeamsSettingsPanel";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { readAttachmentUpload } from "~/lib/attachmentUploadQueue";
+import { getRouter } from "~/router";
+import {
+  answerRpc,
+  CODEX_PROVIDER,
+  dispatchedCommands,
+  ENVIRONMENT_ID,
+  installFakeEnvironment,
+  PROJECT_ID,
+  publishServerSettings,
+  threadWithHistory,
+  type FakeDriver,
+  type FakeThread,
+} from "../../test/fakeEnvironment";
+import { render } from "../../test/render";
+
+// The socket is the only fake layer.
+vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+  ...(await original()),
+  trackRpcRequestSent: () => {},
+}));
+
+const codex = ProviderInstanceId.make("codex");
+const lead = {
+  instanceId: codex,
+  model: "gpt-5.5",
+  options: [{ id: "reasoningEffort", value: "high" }],
+};
+const crew: AgentTeam = {
+  id: "team-crew",
+  name: "Feature crew",
+  lead,
+  members: [
+    {
+      role: "review",
+      name: "Careful reviewer",
+      modelSelection: { instanceId: codex, model: "gpt-5.4" },
+      required: true,
+    },
+  ],
+};
+// A lead's saved effort is sent only to a model that offers it.
+const codexWithEffort = {
+  ...CODEX_PROVIDER,
+  models: CODEX_PROVIDER.models.map((model) => ({
+    ...model,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: "reasoningEffort",
+          label: "Reasoning",
+          type: "select",
+          options: [
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    },
+  })),
+};
+const first = threadWithHistory("thread-team-first", 1);
+const second = threadWithHistory("thread-team-second", 1);
+const approvalHistory = threadWithHistory("thread-team-approval", 1);
+const approval: FakeThread = {
+  ...approvalHistory,
+  items: [
+    ...approvalHistory.items,
+    {
+      ...approvalHistory.items[0]!,
+      id: TurnItemId.make("team-approval-item"),
+      ordinal: 2,
+      type: "approval_request",
+      requestId: RuntimeRequestId.make("team-approval"),
+      requestKind: "command",
+      prompt: "Run the release script?",
+    } as FakeThread["items"][number],
+  ],
+  runtimeRequests: [
+    {
+      id: RuntimeRequestId.make("team-approval"),
+      nodeId: NodeId.make("team-approval-node"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "command",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("team-approval-session"),
+      },
+      createdAt: approvalHistory.runs[0]!.requestedAt,
+      resolvedAt: null,
+    },
+  ],
+};
+
+async function install(teams: ReadonlyArray<AgentTeam>) {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  // Wide enough for the chip next to the model and the settings sidebar beside its page.
+  await page.viewport(1280, 900);
+  localStorage.clear();
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  // One set of threads for the file: the app's shell subscription outlives a test.
+  const environment = installFakeEnvironment([first, second, approval], {
+    acceptCommands: true,
+    agentTeams: true,
+    providers: [codexWithEffort],
+    settings: { agentTeams: teams },
+  });
+  return {
+    [Symbol.asyncDispose]: async () => {
+      environment[Symbol.dispose]();
+      await page.viewport(viewport.width, viewport.height);
+    },
+  };
+}
+
+async function openApp(path: string) {
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  await router.load();
+  // AppRoot brings its own router.
+  return { router, app: await render(<AppRoot router={router} />, { router: false }) };
+}
+
+const teamChip = (name: string) =>
+  page.getByRole("button", { name: `Agent team: ${name}`, exact: true });
+
+async function send(text: string) {
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard(text);
+  await userEvent.keyboard("{Enter}");
+}
+
+// Visits are sent on navigation and say nothing about a message.
+const commandsFor = (threadId: string) =>
+  dispatchedCommands().filter(
+    (command) =>
+      command.type !== "thread.visit" &&
+      "threadId" in command &&
+      (command.threadId as string) === threadId,
+  );
+
+/** Accepts uploads without sending bytes, and holds the send's check that they still exist. */
+function holdUploadCheck() {
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  const checks = vi.fn();
+  const stack = new DisposableStack();
+  stack.use(
+    answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+      Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.assetsCreateUrl, () => {
+      checks();
+      return Effect.promise(() => held).pipe(Effect.as({ relativeUrl: "/upload-1", expiresAt: 0 }));
+    }),
+  );
+  stack.use(vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200));
+  stack.use(
+    vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (this: XMLHttpRequest) {
+      queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    }),
+  );
+  return { checks, finish, [Symbol.dispose]: () => stack.dispose() };
+}
+
+it("a team picked while a sent message checks its upload stops that message and stays picked", async () => {
+  await using _environment = await install([crew]);
+  using uploads = holdUploadCheck();
+  const { app } = await openApp(`/${ENVIRONMENT_ID}/${approval.id}`);
+  await using _app = app;
+  await expect.element(page.getByText("Run the release script?").first()).toBeVisible();
+
+  const target = scopeThreadRef(ENVIRONMENT_ID, approval.id);
+  const file = new File([new Uint8Array([1])], "shot.png", { type: "image/png" });
+  useComposerDraftStore.getState().addImage(target, {
+    type: "image",
+    id: "team-shot",
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    previewUrl: URL.createObjectURL(file),
+    file,
+  });
+  await vi.waitFor(() => expect(readAttachmentUpload("team-shot")?.status).toBe("ready"));
+  await send("Do this instead");
+  await vi.waitFor(() => expect(uploads.checks).toHaveBeenCalled());
+  await teamChip("Auto").click();
+  await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  uploads.finish();
+
+  await expect
+    .element(
+      page.getByText("Draft changed while preparing this message. Review it and send again."),
+    )
+    .toBeVisible();
+  // Only the lead's model went out: the approval, the thread's team and the message are untouched.
+  expect(commandsFor(approval.id).map((command) => command.type)).toEqual([
+    "thread.model-selection.set",
+  ]);
+  expect(useComposerDraftStore.getState().getComposerDraft(target)?.agentTeamId).toBe(crew.id);
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(commandsFor(approval.id).at(-1)).toMatchObject({
+      type: "message.dispatch",
+      modelSelection: lead,
+    }),
+  );
+  expect(commandsFor(approval.id)).toContainEqual(
+    expect.objectContaining({ type: "thread.metadata.update", agentTeamId: crew.id }),
+  );
+});
+
+it("a new thread starts with the team and lead picked in its draft", async () => {
+  await using _environment = await install([crew]);
+  const launches: Array<unknown> = [];
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (input) => {
+    launches.push(input);
+    return Effect.never;
+  });
+  const draftId = DraftId.make("draft-team");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-team-draft"),
+    });
+  const { app } = await openApp(`/draft/${draftId}`);
+  await using _app = app;
+  await teamChip("Auto").click();
+  await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  await send("Build it");
+  await vi.waitFor(() =>
+    expect(launches).toEqual([
+      expect.objectContaining({
+        threadId: "thread-team-draft",
+        agentTeamId: crew.id,
+        modelSelection: lead,
+      }),
+    ]),
+  );
+});
+
+it("a team picked in one thread stays there and reaches the server before its next message", async () => {
+  await using _environment = await install([crew]);
+  const { router, app } = await openApp(`/${ENVIRONMENT_ID}/${first.id}`);
+  await using _app = app;
+  await expect.element(page.getByText("Answer 0 for thread-team-first.")).toBeVisible();
+
+  await teamChip("Auto").click();
+  await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  // The pinned lead is an ordinary, visible model change. The team itself waits for a message.
+  await vi.waitFor(() =>
+    expect(commandsFor(first.id)).toContainEqual(
+      expect.objectContaining({ type: "thread.model-selection.set", modelSelection: lead }),
+    ),
+  );
+  expect(commandsFor(first.id).some((command) => command.type === "thread.metadata.update")).toBe(
+    false,
+  );
+
+  await router.navigate({ href: `/${ENVIRONMENT_ID}/${second.id}` });
+  await expect.element(page.getByText("Answer 0 for thread-team-second.")).toBeVisible();
+  await expect.element(teamChip("Auto")).toBeVisible();
+  await send("Without a team");
+  await vi.waitFor(() =>
+    expect(commandsFor(second.id).map((command) => command.type)).toContain("message.dispatch"),
+  );
+  expect(commandsFor(second.id).some((command) => "agentTeamId" in command)).toBe(false);
+
+  await router.navigate({ href: `/${ENVIRONMENT_ID}/${first.id}` });
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+  await send("With the team");
+  await vi.waitFor(() =>
+    expect(
+      commandsFor(first.id)
+        .filter(
+          (command) =>
+            command.type === "thread.metadata.update" || command.type === "message.dispatch",
+        )
+        .map((command) => [command.type, "agentTeamId" in command && command.agentTeamId]),
+    ).toEqual([
+      ["thread.metadata.update", crew.id],
+      ["message.dispatch", false],
+    ]),
+  );
+});
+
+it("a deleted team blocks the message until another choice is made", async () => {
+  const { lead: _lead, ...plainCrew } = crew;
+  await using _environment = await install([plainCrew]);
+  const { app } = await openApp(`/${ENVIRONMENT_ID}/${second.id}`);
+  await using _app = app;
+  await teamChip("Auto").click();
+  await page.getByRole("menuitemradio", { name: /Feature crew/ }).click();
+  await expect.element(teamChip("Feature crew")).toBeVisible();
+
+  publishServerSettings({ agentTeams: [] });
+  await expect.element(teamChip("Team unavailable")).toBeVisible();
+  await send("Who does this?");
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  expect(commandsFor(second.id)).toEqual([]);
+
+  await teamChip("Team unavailable").click();
+  await page.getByRole("menuitemradio", { name: /^Auto/ }).click();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(commandsFor(second.id).map((command) => command.type)).toContain("message.dispatch"),
+  );
+  expect(commandsFor(second.id)[0]).toMatchObject({
+    type: "thread.metadata.update",
+    agentTeamId: "auto",
+  });
+});
+
+it("creates, edits and deletes teams without dropping one saved elsewhere", async () => {
+  await using _environment = await install([]);
+  const saves: Array<ReadonlyArray<AgentTeam> | undefined> = [];
+  using _save = answerRpc(WS_METHODS.serverUpdateSettings, ((input: {
+    readonly patch: ServerSettingsPatch;
+  }) =>
+    Effect.sync(() => {
+      const { agentTeams } = input.patch;
+      saves.push(agentTeams);
+      if (agentTeams) publishServerSettings({ agentTeams });
+      return { ...DEFAULT_SERVER_SETTINGS, agentTeams: agentTeams ?? [] };
+    })) as never);
+  const { app } = await openApp(`/settings/agent-teams?machine=${ENVIRONMENT_ID}`);
+  await using _app = app;
+
+  await page.getByRole("button", { name: "New team" }).click();
+  const dialog = page.getByRole("dialog", { name: "New agent team" });
+  await dialog.getByRole("button", { name: "Create team" }).click();
+  await expect.element(dialog.getByText("Name the team.")).toBeVisible();
+  expect(saves).toEqual([]);
+
+  await dialog.getByLabelText("Team name").fill("Feature crew");
+  await dialog.getByRole("button", { name: "Add member" }).click();
+  await dialog.getByRole("switch").nth(1).click();
+  // Another client saves its own team while this form is open.
+  const elsewhere: AgentTeam = { ...crew, id: "team-elsewhere", name: "Elsewhere" };
+  publishServerSettings({ agentTeams: [elsewhere] });
+  await dialog.getByRole("button", { name: "Create team" }).click();
+  await vi.waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]?.map((team) => team.name)).toEqual(["Elsewhere", "Feature crew"]);
+  expect(saves[0]?.[1]?.members).toMatchObject([
+    { role: "implementation", name: "Implementer", required: false },
+    { role: "research", name: "Researcher", required: true },
+  ]);
+
+  await page.getByRole("button", { name: "Edit Feature crew" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit Feature crew" });
+  await editor.getByLabelText("Team name").fill("Elsewhere");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect.element(editor.getByText("Another team already has this name.")).toBeVisible();
+  await editor.getByLabelText("Team name").fill("Release crew");
+  await editor.getByRole("button", { name: "Remove Researcher" }).click();
+  await editor.getByRole("button", { name: "Save" }).click();
+  await vi.waitFor(() => expect(saves).toHaveLength(2));
+  expect(saves[1]?.[0]).toEqual(elsewhere);
+  expect(saves[1]?.[1]).toMatchObject({ id: saves[0]?.[1]?.id, name: "Release crew" });
+  expect(saves[1]?.[1]?.members).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Delete Release crew" }).click();
+  expect(saves).toHaveLength(2);
+  await page.getByRole("button", { name: "Delete team" }).click();
+  await vi.waitFor(() => expect(saves[2]).toEqual([elsewhere]));
+});

@@ -1,0 +1,198 @@
+import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+import { PlusIcon, Settings2Icon, TriangleAlertIcon, UserIcon, UsersIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { AUTO_AGENT_TEAM_ID, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRadioItemIndicator,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
+import { useComposerMenuProps } from "./composerEventScope";
+import type { ComposerAgentTeam } from "./useComposerAgentTeam";
+import { useComposerMenuState } from "./useComposerMenuState";
+
+/** The team chip next to the model: an icon for Auto, a name for anything else. */
+export function ComposerAgentTeamControl({
+  agentTeam,
+  size,
+  hidden,
+}: {
+  readonly agentTeam: ComposerAgentTeam;
+  readonly size: "sm" | "xs";
+  readonly hidden: boolean;
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useComposerMenuState(hidden);
+  const menuProps = useComposerMenuProps();
+  const { choice } = agentTeam;
+  const unavailable = choice.kind === "unavailable";
+  const name =
+    choice.kind === "team"
+      ? choice.team.name
+      : choice.kind === "solo"
+        ? gt({ context: "agent team choice, the agent works alone" })`Solo`
+        : choice.kind === "auto"
+          ? gt({ context: "agent team choice, the agent decides" })`Auto`
+          : choice.kind === "unknown"
+            ? gt`Loading team…`
+            : gt`Team unavailable`;
+  const label = gt`Agent team: ${{ team: name }}`;
+  return (
+    <Menu open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MenuTrigger
+              render={
+                <ComposerControl
+                  size={size}
+                  disabled={agentTeam.disabled}
+                  aria-label={label}
+                  data-composer-agent-team={choice.kind}
+                />
+              }
+            />
+          }
+        >
+          <ComposerControlIcon
+            icon={unavailable ? TriangleAlertIcon : choice.kind === "solo" ? UserIcon : UsersIcon}
+            size={size}
+            {...(unavailable ? { className: "text-warning" } : {})}
+          />
+          {choice.kind === "auto" ? null : (
+            // The measured label holds the capped one, so its width is what it can really take.
+            <span data-composer-control-label>
+              <span className="block max-w-32 truncate">{name}</span>
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipPopup side="top">{label}</TooltipPopup>
+      </Tooltip>
+      <MenuPopup align="start" {...menuProps}>
+        <ComposerAgentTeamSection agentTeam={agentTeam} />
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+/** The team choices, inside the chip's menu or the overflow menu. */
+export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: ComposerAgentTeam }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { choice, options, supported } = agentTeam;
+  return (
+    <div className="w-72 max-w-full">
+      <MenuGroup>
+        <MenuGroupLabel>
+          <T>Agent team</T>
+        </MenuGroupLabel>
+        <MenuRadioGroup
+          aria-label={gt`Agent team`}
+          value={agentTeam.selectedId}
+          onValueChange={agentTeam.onSelect}
+        >
+          {choice.kind === "unavailable" ? (
+            <TeamItem
+              value={agentTeam.selectedId}
+              disabled
+              name={<T>Team unavailable</T>}
+              description={
+                choice.reason === "deleted" ? (
+                  <T>It isn't on this environment. Pick another team, or Auto.</T>
+                ) : (
+                  <T>This environment's T3 Code doesn't support agent teams. Pick Auto.</T>
+                )
+              }
+              warning
+            />
+          ) : null}
+          <TeamItem
+            value={AUTO_AGENT_TEAM_ID}
+            disabled={agentTeam.disabled}
+            name={<T context="agent team choice, the agent decides">Auto</T>}
+            description={<T>The agent decides when to use helpers.</T>}
+          />
+          {supported ? (
+            <TeamItem
+              value={SOLO_AGENT_TEAM_ID}
+              disabled={agentTeam.disabled}
+              name={<T context="agent team choice, the agent works alone">Solo</T>}
+              description={<T>The agent does the work itself.</T>}
+            />
+          ) : null}
+          {options.map(({ team, disabledReason, warning }) => (
+            <TeamItem
+              key={team.id}
+              value={team.id}
+              disabled={agentTeam.disabled || disabledReason !== null}
+              name={team.name}
+              description={
+                disabledReason ?? warning ?? team.members.map((member) => member.name).join(", ")
+              }
+              warning={disabledReason !== null || warning !== null}
+            />
+          ))}
+        </MenuRadioGroup>
+      </MenuGroup>
+      {supported ? (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            onClick={() =>
+              void navigate({
+                to: "/settings/agent-teams",
+                search: { machine: agentTeam.environmentId },
+              })
+            }
+          >
+            {options.length === 0 ? <PlusIcon aria-hidden /> : <Settings2Icon aria-hidden />}
+            {options.length === 0 ? <T>Create a team…</T> : <T>Manage teams…</T>}
+          </MenuItem>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function TeamItem({
+  value,
+  disabled,
+  name,
+  description,
+  warning = false,
+}: {
+  readonly value: string;
+  readonly disabled: boolean;
+  readonly name: ReactNode;
+  readonly description: ReactNode;
+  readonly warning?: boolean;
+}) {
+  return (
+    <MenuRadioItem value={value} disabled={disabled} closeOnClick>
+      <span className="flex items-center justify-between gap-2">
+        <span className="truncate">{name}</span>
+        <MenuRadioItemIndicator />
+      </span>
+      <span
+        className={
+          warning
+            ? "line-clamp-2 text-xs text-warning"
+            : "line-clamp-2 text-xs text-muted-foreground"
+        }
+      >
+        {description}
+      </span>
+    </MenuRadioItem>
+  );
+}

@@ -175,6 +175,7 @@ function setup() {
   };
   const input: Parameters<typeof useDraftEnvironmentRouting>[0] = {
     draftId,
+    agentTeamId: undefined,
     draftThread: store.getDraftSession(draftId),
     envLocked: false,
     automaticEnvironment: true,
@@ -312,7 +313,7 @@ it("refreshes a stored automatic choice before sending an unsent draft", async (
   expect(appAtomRegistry.get(destinationSelections)).toEqual(selections);
 });
 
-it.each(["manual", "attachments", "promoted"] as const)(
+it.each(["manual", "attachments", "promoted", "named team"] as const)(
   "keeps the machine for %s drafts",
   async (kind) => {
     const { a, draftId, input, store } = setup();
@@ -321,6 +322,7 @@ it.each(["manual", "attachments", "promoted"] as const)(
       ...input,
       automaticEnvironment: kind !== "manual",
       composerHasAttachments: kind === "attachments",
+      agentTeamId: kind === "named team" ? "team-crew" : undefined,
       draftThread:
         kind === "promoted"
           ? {
@@ -331,7 +333,8 @@ it.each(["manual", "attachments", "promoted"] as const)(
     };
     await using screen = await render(<Harness input={guardedInput} />);
     await screen.getByRole("button", { name: "Send" }).click();
-    expect(resources.refreshSelection).not.toHaveBeenCalled();
+    // A team lives on one machine, so balancing may only check that one.
+    expect(resources.refreshSelection.mock.calls).toEqual(kind === "named team" ? [[[a]]] : []);
     expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
   },
 );

@@ -30,6 +30,7 @@ import {
   type ScopedThreadRef,
   ThreadId,
   SnapShotSource,
+  ThreadAgentTeamId,
 } from "@t3tools/contracts";
 import {
   parseScopedProjectKey,
@@ -108,6 +109,7 @@ import { UnifiedSettings } from "@t3tools/contracts/settings";
 const isElementContextDetails = Schema.is(ElementContextDetails);
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";
 const isRuntimeMode = Schema.is(RuntimeMode);
+const isThreadAgentTeamId = Schema.is(ThreadAgentTeamId);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 const isReviewCommentContext = Schema.is(ReviewCommentContextSchema);
 const isThreadContextRecord = Schema.is(ThreadContextRecord);
@@ -351,6 +353,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  agentTeamId: Schema.optionalKey(ThreadAgentTeamId),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -482,6 +485,8 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  /** A team picked for the next message. Absent leaves the thread's own team as it is. */
+  agentTeamId?: string;
 }
 
 export function composerDraftHasUserContent(
@@ -679,6 +684,9 @@ interface ComposerDraftStoreState {
     threadRef: ComposerThreadTarget,
     interactionMode: ProviderInteractionMode | null | undefined,
   ) => void;
+  setAgentTeam: (threadRef: ComposerThreadTarget, agentTeamId: string) => void;
+  /** Lets the thread's team show again once the server accepted this exact pick. */
+  releaseAgentTeam: (threadRef: ComposerThreadTarget, agentTeamId: string) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
   addImages: (
     threadRef: ComposerThreadTarget,
@@ -946,6 +954,7 @@ function composerDraftContent({
   modelSelectionExplicit: _modelSelectionExplicit,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
+  agentTeamId: _agentTeamId,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -1049,7 +1058,8 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.runtimeMode === null &&
-    draft.interactionMode === null
+    draft.interactionMode === null &&
+    draft.agentTeamId === undefined
   );
 }
 
@@ -2222,6 +2232,9 @@ function normalizePersistedDraftsByThreadId(
       draftCandidate.interactionMode === "plan" || draftCandidate.interactionMode === "default"
         ? draftCandidate.interactionMode
         : null;
+    const agentTeamId = isThreadAgentTeamId(draftCandidate.agentTeamId)
+      ? draftCandidate.agentTeamId
+      : undefined;
     const contextIds = new Map<string, string>();
     for (const [kind, entries] of [
       ["image", attachments],
@@ -2313,7 +2326,8 @@ function normalizePersistedDraftsByThreadId(
       replyTo === null &&
       !hasModelData &&
       !runtimeMode &&
-      !interactionMode
+      !interactionMode &&
+      agentTeamId === undefined
     ) {
       continue;
     }
@@ -2348,6 +2362,7 @@ function normalizePersistedDraftsByThreadId(
         : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
+      ...(agentTeamId ? { agentTeamId } : {}),
     };
   }
 
@@ -2388,7 +2403,9 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
         modelSelectionExplicit: _modelSelectionExplicit,
         ...retained
       } = draft;
-      return retained.runtimeMode || retained.interactionMode ? [[threadKey, retained]] : [];
+      return retained.runtimeMode || retained.interactionMode || retained.agentTeamId
+        ? [[threadKey, retained]]
+        : [];
     }),
   );
 }
@@ -2447,7 +2464,8 @@ export function partializeComposerDraftStoreState(
       draft.replyTo === null &&
       !hasModelData &&
       draft.runtimeMode === null &&
-      draft.interactionMode === null
+      draft.interactionMode === null &&
+      draft.agentTeamId === undefined
     ) {
       continue;
     }
@@ -2517,6 +2535,7 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.agentTeamId ? { agentTeamId: draft.agentTeamId } : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2795,6 +2814,7 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
+    ...(persistedDraft.agentTeamId ? { agentTeamId: persistedDraft.agentTeamId } : {}),
   };
 }
 
@@ -3627,6 +3647,33 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setAgentTeam: (threadRef, agentTeamId) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          set((state) => {
+            const base = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
+            if (base.agentTeamId === agentTeamId) return state;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [threadKey]: { ...base, agentTeamId },
+              },
+            };
+          });
+        },
+        releaseAgentTeam: (threadRef, agentTeamId) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[threadKey];
+            if (draft?.agentTeamId !== agentTeamId) return state;
+            const { agentTeamId: _applied, ...next } = draft;
+            const draftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(next)) delete draftsByThreadKey[threadKey];
+            else draftsByThreadKey[threadKey] = next;
+            return { draftsByThreadKey };
           });
         },
         addImage: (threadRef, image) => {

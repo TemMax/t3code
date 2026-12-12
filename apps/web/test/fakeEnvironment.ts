@@ -114,11 +114,12 @@ const makeServerConfig = (
   supportsIssues = false,
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
+  agentTeams = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues },
+      capabilities: { ...descriptor.capabilities, issues: supportsIssues, agentTeams },
     },
     auth,
     cwd: "/workspace/render",
@@ -657,6 +658,8 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    /** Serves the capability; the teams themselves go in `settings`. */
+    readonly agentTeams?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -666,6 +669,7 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
       options?.scratchWorkspaceRoot,
+      options?.agentTeams,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
@@ -728,6 +732,15 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/** Changes settings as another client's save would, and pushes them to the app. */
+export function publishServerSettings(patch: Partial<ServerConfig["settings"]>): void {
+  baseServerConfig = {
+    ...baseServerConfig,
+    settings: { ...baseServerConfig.settings, ...patch },
+  };
+  publishServerConfig();
 }
 
 /** Commands the app dispatched to the environment, oldest first. */
