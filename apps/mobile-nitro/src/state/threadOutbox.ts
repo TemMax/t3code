@@ -31,10 +31,11 @@ import { msg } from "gt-i18n";
 
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
+import { agentTeamBlockReason } from "./agentTeams.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { environmentSession, sessionHasScope } from "./server.ts";
+import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
 import { environmentThreadShells, threadEnvironment } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
@@ -70,6 +71,7 @@ const QueuedNewChat = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  agentTeamId: Schema.optional(Schema.String),
   projectId: ProjectId,
   projectTitle: Schema.String,
   projectCwd: Schema.String,
@@ -271,6 +273,11 @@ async function deliver(chat: QueuedNewChat) {
       await finish(chat);
       return;
     }
+    const teamBlockReason = queuedChatTeamBlockReason(chat);
+    if (teamBlockReason !== null) {
+      await fail(chat, teamBlockReason);
+      return;
+    }
     const uploaded = await uploadAttachmentsForSend(chat.environmentId, chat.attachments);
     if (uploaded._tag === "Failed") {
       if (readEnvironmentReady(chat.environmentId)) await fail(chat, uploaded.message);
@@ -301,6 +308,7 @@ async function deliver(chat: QueuedNewChat) {
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
           bootstrap: {
+            ...(chat.agentTeamId === undefined ? {} : { agentTeamId: chat.agentTeamId }),
             createThread: {
               projectId: chat.projectId,
               title: chat.title,
@@ -443,10 +451,21 @@ export async function enqueueNewChat(
   return outcome;
 }
 
-/** Sends a refused chat again. */
-export function retryQueuedChat(messageId: MessageId): Promise<void> {
+/** Why the chat's team keeps it from being sent; `null` when it can go. */
+export function queuedChatTeamBlockReason(chat: QueuedNewChat): string | null {
+  return agentTeamBlockReason(
+    appAtomRegistry.get(serverEnvironment.configValueAtom(chat.environmentId)),
+    chat.agentTeamId,
+  );
+}
+
+/** Sends a refused chat again, with another team when one is given. */
+export function retryQueuedChat(messageId: MessageId, agentTeamId?: string): Promise<void> {
   attempts.delete(messageId);
-  return replaceChat(messageId, ({ failure: _failure, ...chat }) => chat);
+  return replaceChat(messageId, ({ failure: _failure, ...chat }) => ({
+    ...chat,
+    ...(agentTeamId === undefined ? {} : { agentTeamId }),
+  }));
 }
 
 /** Keeps an unsent chat from sending, e.g. while its delete is confirmed; returns the release. */

@@ -16,8 +16,10 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthOrchestrationOperateScope,
   type ChatAttachment,
   type EnvironmentId,
   MessageId,
@@ -29,16 +31,21 @@ import {
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { Atom } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { msg } from "gt-i18n";
 
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
+import { m as mNow } from "../i18n/messages.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
+import { showAlert } from "../ui/uikit.ts";
+import { agentTeamBlockReason, offersAgentTeams } from "./agentTeams.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { serverEnvironment } from "./server.ts";
+import { readEnvironmentScope, serverEnvironment } from "./server.ts";
 
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
@@ -174,6 +181,8 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  /** Its own object per pick, so an older reply for the same team cannot release a newer one. */
+  readonly agentTeam?: { readonly id: string };
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
@@ -209,6 +218,95 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
     if (result._tag !== "Success") return;
     updateComposerSettings(ref, ({ modelSelection: current, ...rest }) =>
       current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
+    );
+  });
+}
+
+type AgentTeamPick = { readonly id: string };
+
+/** Drops this pick from the composer; a newer one stays. */
+export function clearAgentTeamPick(ref: ThreadRef, pick: AgentTeamPick) {
+  updateComposerSettings(ref, ({ agentTeam: current, ...rest }) =>
+    current === pick ? rest : { ...rest, ...(current ? { agentTeam: current } : {}) },
+  );
+}
+
+/**
+ * Drops a saved pick once the thread list includes its command, at `sequence`. The reply can come
+ * first, and the composer would flash the previous team in between.
+ */
+function releaseAgentTeam(ref: ThreadRef, pick: AgentTeamPick, sequence: number) {
+  const snapshotAtom = threadEnvironment.snapshotAtom(ref.environmentId);
+  const settle = () => {
+    const replaced = appAtomRegistry.get(composerSettingsAtom(ref)).agentTeam !== pick;
+    const snapshot = appAtomRegistry.get(snapshotAtom);
+    if (!replaced && snapshot !== null && snapshot.snapshotSequence < sequence) return;
+    unsubscribe();
+    clearAgentTeamPick(ref, pick);
+  };
+  const unsubscribe = appAtomRegistry.subscribe(snapshotAtom, settle);
+  settle();
+}
+
+const readConfig = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+
+/** The last team save or send of each thread still waiting for the server. */
+const teamStepTails = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs a thread's team saves and sends one after another. A send is several commands, and a team
+ * saved between them would reach a turn that was sent with another one.
+ */
+function afterTeamSteps<A>(ref: ThreadRef, step: () => Promise<A>): Promise<A> {
+  const key = `${ref.environmentId}:${ref.threadId}`;
+  const previous = teamStepTails.get(key);
+  const result = previous === undefined ? step() : previous.then(step, step);
+  teamStepTails.set(key, result);
+  const leave = () => {
+    if (teamStepTails.get(key) === result) teamStepTails.delete(key);
+  };
+  void result.then(leave, leave);
+  return result;
+}
+
+async function saveAgentTeam(ref: ThreadRef, pick: AgentTeamPick) {
+  const result = await runAtomCommand(appAtomRegistry, threadEnvironment.updateMetadata, {
+    environmentId: ref.environmentId,
+    input: { threadId: ref.threadId, agentTeamId: pick.id },
+  });
+  if (result._tag === "Success") releaseAgentTeam(ref, pick, result.value.sequence);
+  return result;
+}
+
+/**
+ * Sets one thread's team, on the server once the messages already sent have their turns. A pick
+ * made offline or refused stays in the composer, and the next message saves it before it goes.
+ */
+export function selectThreadAgentTeam(ref: ThreadRef, agentTeamId: string) {
+  const pick = { id: agentTeamId };
+  updateComposerSettings(ref, (current) => ({ ...current, agentTeam: pick }));
+  // A new-thread draft has no thread to save it on; its first message carries the pick.
+  if (
+    appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)) === null ||
+    !offersAgentTeams(readConfig(ref.environmentId)) ||
+    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
+  ) {
+    return;
+  }
+  const isCurrent = () => appAtomRegistry.get(composerSettingsAtom(ref)).agentTeam === pick;
+  void afterTeamSteps(ref, async () => {
+    if (!isCurrent()) return;
+    const result = await saveAgentTeam(ref, pick);
+    if (result._tag === "Success" || !isCurrent()) return;
+    void showAlert(
+      mNow(msg("Could not change the agent team")),
+      [
+        errorDisplayMessage(squashAtomCommandFailure(result), mNow),
+        mNow(msg("Your choice will be sent with your next message.")),
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
   });
 }
@@ -249,6 +347,15 @@ export function sendMessage(
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
+  const teamPick = settings.agentTeam;
+  const config = readConfig(input.environmentId);
+  const teamBlockReason = agentTeamBlockReason(
+    config,
+    teamPick?.id ?? thread.projection.thread.agentTeamId,
+  );
+  if (teamBlockReason !== null) {
+    return Promise.resolve(AsyncResult.failure(Cause.fail(new Error(teamBlockReason))));
+  }
   const pick = settings.modelSelection;
   const modelSelection =
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
@@ -266,25 +373,24 @@ export function sendMessage(
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
-  const compaction = input.compactFirst
-    ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
-        environmentId: input.environmentId,
-        input: {
-          threadId: input.threadId,
-          message: {
-            messageId: MessageId.make(randomUUID()),
-            role: "user",
-            text: "/compact",
-            attachments: [],
-            idleCompaction: "onReturn",
-          },
-          ...(modelSelection ? { modelSelection } : {}),
-          runtimeMode,
-          interactionMode,
-          dispatchMode: "queue",
+  const compact = () =>
+    runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+      environmentId: input.environmentId,
+      input: {
+        threadId: input.threadId,
+        message: {
+          messageId: MessageId.make(randomUUID()),
+          role: "user",
+          text: "/compact",
+          attachments: [],
+          idleCompaction: "onReturn",
         },
-      })
-    : null;
+        ...(modelSelection ? { modelSelection } : {}),
+        runtimeMode,
+        interactionMode,
+        dispatchMode: "queue",
+      },
+    });
   const send = () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
       environmentId: input.environmentId,
@@ -307,11 +413,17 @@ export function sendMessage(
         ...(input.freshContext ? { freshContext: true } : {}),
       },
     });
-  return (
-    compaction === null
-      ? send()
-      : compaction.then((result) => (result._tag === "Success" ? send() : result))
-  ).then((result) => {
+  const compactAndSend = () =>
+    input.compactFirst
+      ? compact().then((result) => (result._tag === "Success" ? send() : result))
+      : send();
+  return afterTeamSteps(input, async () => {
+    if (teamPick !== undefined && offersAgentTeams(config)) {
+      const saved = await saveAgentTeam(input, teamPick);
+      if (saved._tag !== "Success") return saved;
+    }
+    return compactAndSend();
+  }).then((result) => {
     if (result._tag === "Success" && pick !== undefined) {
       updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
         current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },

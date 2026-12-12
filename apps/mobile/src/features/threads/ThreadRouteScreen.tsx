@@ -1351,6 +1351,9 @@ function ThreadRouteContent(
         modelSelection: selectedThread.modelSelection,
         runtimeMode: selectedThread.runtimeMode,
         interactionMode: selectedThread.interactionMode,
+        ...(selectedThread.source.agentTeamId === undefined
+          ? {}
+          : { agentTeamId: selectedThread.source.agentTeamId }),
         workspaceMode: "local",
         branch: null,
         worktreePath: null,

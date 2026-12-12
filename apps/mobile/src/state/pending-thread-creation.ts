@@ -170,8 +170,11 @@ export function pendingThreadCreationShell(
   if (!creation || !modelSelection) {
     return null;
   }
-  return sharedPendingThreadCreationShell(
+  const shell = sharedPendingThreadCreationShell(
     { ...message, modelSelection, creation },
     deriveUnsentThreadTitle(message, resolve),
   );
+  return message.agentTeamId === undefined
+    ? shell
+    : { ...shell, source: { ...shell.source, agentTeamId: message.agentTeamId } };
 }

@@ -30,7 +30,7 @@ import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
 import { takeReviewComments } from "./reviewComments.ts";
 import { enqueueNewChat } from "./threadOutbox.ts";
-import { composerSettingsAtom, environmentProjects } from "./threads.ts";
+import { clearAgentTeamPick, composerSettingsAtom, environmentProjects } from "./threads.ts";
 
 /**
  * The new-thread draft, like apps/mobile's new-task flow: where it runs and on which branch. The
@@ -261,6 +261,7 @@ export async function startNewChat(input: {
     modelSelection,
     runtimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    ...(settings.agentTeam === undefined ? {} : { agentTeamId: settings.agentTeam.id }),
     projectId: project.id,
     projectTitle: project.title,
     projectCwd: project.workspaceRoot,
@@ -275,6 +276,11 @@ export async function startNewChat(input: {
   if (outcome._tag === "Failed") {
     chips.restore();
     return { failure: outcome.message };
+  }
+  // The outbox owns the pick now and may start the thread with another team. Kept here too, a team
+  // deleted meanwhile would block the thread's composer.
+  if (settings.agentTeam !== undefined) {
+    clearAgentTeamPick({ environmentId, threadId: draft.threadId }, settings.agentTeam);
   }
   armLiveActivityForLocalWork({
     environmentId,

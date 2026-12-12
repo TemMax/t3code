@@ -127,7 +127,7 @@ const pendingAtom = Atom.make<{
  */
 const searchInBarAtom = Atom.make(false).pipe(Atom.keepAlive);
 
-/** The thread's model and permissions as the next message uses them: the composer's picks first. */
+/** The thread's model, permissions and agent team as the next message uses them: the composer's picks first. */
 export function useThreadPicks(ref: ThreadRef | null) {
   const shell = useAtomValue(ref ? environmentThreadShells.threadShellAtom(ref) : NO_SHELL);
   const settings = useAtomValue(ref ? composerSettingsAtom(ref) : NO_SETTINGS);
@@ -161,6 +161,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
       settings.runtimeMode ??
       shell?.runtimeMode ??
       (draftProjectId ? defaultNewThreadRuntimeMode(config, draftProject) : "full-access"),
+    agentTeamId: settings.agentTeam?.id ?? shell?.source.agentTeamId,
   };
 }
 const NO_SHELL = Atom.make(null);

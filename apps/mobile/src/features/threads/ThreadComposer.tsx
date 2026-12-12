@@ -44,6 +44,8 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { selectThreadAgentTeam } from "../../state/thread-agent-team-selection";
+import { selectThreadModel } from "../../state/thread-model-selection";
 import {
   getComposerDraftSnapshot,
   setComposerDraftText,
@@ -51,6 +53,7 @@ import {
   countComposerDraftAttachmentsAfterSelection,
   useComposerDraft,
   useComposerDraftResetGeneration,
+  updateComposerDraftSettings,
 } from "../../state/use-composer-drafts";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { keptQueuedEditAttachments, type QueuedRunEdit } from "../../state/queued-run-edit";
@@ -86,11 +89,13 @@ import {
 } from "../../components/ComposerToolbar";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
+import { ComposerAgentTeamControl, type AgentTeamPick } from "./ComposerAgentTeamControl";
 import {
   composerStripAttachments,
   type DraftComposerFileAttachment,
   type ComposerMediaSource,
 } from "../../lib/composerImages";
+import { AUTO_AGENT_TEAM_ID, agentTeamBlockReason, offersAgentTeams } from "../../lib/agentTeams";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import {
   buildModelOptions,
@@ -311,8 +316,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     text: draftMessage,
     attachments: draftAttachments,
     context: draftContext,
+    agentTeamId: draftAgentTeamId,
   } = useComposerDraft(composerDraftKey);
   const queuedEdit = props.queuedEdit ?? null;
+  const agentTeamId = draftAgentTeamId ?? props.selectedThread.source.agentTeamId;
   const queuedEditAttachments =
     queuedEdit === null ? [] : keptQueuedEditAttachments(queuedEdit.edit, draftContext);
   const hasContent =
@@ -516,12 +523,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
     messages,
   );
+  // A queued message keeps the team it was sent with, and `/usage-limits` starts no turn.
+  const teamBlockReason =
+    queuedEdit === null && !draftRunsLocally && props.connectionState === "connected"
+      ? agentTeamBlockReason(props.serverConfig, agentTeamId, messages)
+      : null;
   const contextImports = useAtomValue(composerContextImportsAtom);
   const sendBlockedReason =
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
     props.sendBlockedReason ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
-    attachmentBlockReason;
+    attachmentBlockReason ??
+    teamBlockReason;
   const canSend =
     (props.canOperateThread || props.connectionState !== "connected") &&
     hasContent &&
@@ -736,6 +749,37 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </View>
   );
 
+  const teamConfig =
+    queuedEdit === null && offersAgentTeams(props.serverConfig) ? props.serverConfig : null;
+  const selectTeam = (pick: AgentTeamPick) => {
+    if (props.isDraft) {
+      updateComposerDraftSettings(composerDraftKey, pick);
+      return;
+    }
+    const ref = { environmentId: props.environmentId, threadId: props.selectedThread.id };
+    if (pick.modelSelection) selectThreadModel(ref, pick.modelSelection);
+    if (pick.runtimeMode) {
+      updateComposerDraftSettings(composerOwnerKey, { runtimeMode: pick.runtimeMode });
+    }
+    selectThreadAgentTeam(ref, pick.agentTeamId);
+  };
+  const teamControl =
+    teamConfig === null ? null : (
+      <ComposerAgentTeamControl
+        size={usesLargeControls ? "large" : "regular"}
+        config={teamConfig}
+        projectId={props.selectedThread.projectId}
+        agentTeamId={agentTeamId}
+        runtimeMode={props.selectedThread.runtimeMode}
+        lockedProviderInstanceId={lockedProviderInstanceId}
+        iconOnly={!compactEditor.isExpanded}
+        disabled={
+          isSubmissionLocked || (props.connectionState === "connected" && !props.canOperateThread)
+        }
+        onSelect={selectTeam}
+      />
+    );
+
   const compactBeforeSend =
     props.compactBeforeSend && !showResumeAction && queuedEdit === null
       ? props.compactBeforeSend
@@ -829,6 +873,28 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             onPress={openSettings}
           />
         ) : null}
+        {teamBlockReason !== null ? (
+          <View className="flex-row items-center gap-1.5 px-4 py-1.5">
+            <SymbolView
+              name="exclamationmark.triangle"
+              size={13}
+              tintColorClassName="accent-warning-foreground"
+              type="monochrome"
+            />
+            <Text
+              accessibilityRole="alert"
+              className="min-w-0 flex-1 text-xs text-warning-foreground"
+            >
+              {teamBlockReason}
+            </Text>
+            <Button
+              label={gt`Use Auto`}
+              tone="text"
+              disabled={isSubmissionLocked || !props.canOperateThread}
+              onPress={() => selectTeam({ agentTeamId: AUTO_AGENT_TEAM_ID })}
+            />
+          </View>
+        ) : null}
 
         <ComposerSurface
           animateLayout={false}
@@ -886,7 +952,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     minWidth:
                       compactEditor.isExpanded ||
                       stripAttachments.length > 0 ||
-                      compactControl !== null
+                      compactControl !== null ||
+                      teamControl !== null
                         ? 0
                         : INLINE_EDITOR_MIN_WIDTH,
                   },
@@ -1075,6 +1142,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
+                  {teamControl}
                   {modelControl}
                 </Animated.View>
                 <ComposerDictationStartAction
@@ -1100,7 +1168,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     size={usesLargeControls ? "large" : "regular"}
                     accessibilityLabel={gt`Resume thread`}
                     icon="play"
-                    disabled={!props.canOperateThread || resumingQueue}
+                    disabled={!props.canOperateThread || resumingQueue || teamBlockReason !== null}
                     onPress={() => void handleResumeQueue()}
                   />
                 ) : (
@@ -1171,7 +1239,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       size={usesLargeControls ? "large" : "regular"}
                       accessibilityLabel={gt`Resume thread`}
                       icon="play"
-                      disabled={!props.canOperateThread || resumingQueue}
+                      disabled={
+                        !props.canOperateThread || resumingQueue || teamBlockReason !== null
+                      }
                       onPress={() => void handleResumeQueue()}
                     />
                   ) : voicePresentation.showsSend ? (
