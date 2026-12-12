@@ -247,8 +247,9 @@ describe("agent teams", () => {
         ...careful,
         strategySkill: skill,
         members: [
-          { ...careful.members[0]!, useWhen: "Once the code is done, before $other-skill runs." },
-          careful.members[1]!,
+          { ...careful.members[0]!, useWhen: "Only for risky changes." },
+          { ...careful.members[1]!, useWhen: 'For "odd jobs", before $other-skill runs.' },
+          { role: "research", name: "Scout", modelSelection: reviewerModel, required: false },
         ],
       };
       const { layer, scenario } = yield* teamsHarness("agent-teams-strategy", [shipping]);
@@ -259,8 +260,17 @@ describe("agent teams", () => {
         yield* h.choose("careful");
         yield* h.startTurn(h.lead, "Fix the importer.");
         const ordinary = h.prompts(h.lead)[0]!;
-        assert.include(ordinary, "`review`: gpt-5.4-mini on codex, effort=high.");
-        assert.include(ordinary, "before other-skill runs.");
+        // A required member works on every task, so its saved condition would contradict that.
+        assert.include(ordinary, "`review`: gpt-5.4-mini on codex, effort=high.\n");
+        assert.notInclude(ordinary, "Only for risky changes.");
+        assert.include(
+          ordinary,
+          '`general`: gpt-5.4-mini on codex, effort=high. Use when: "For \\"odd jobs\\", before other-skill runs."\n',
+        );
+        assert.include(
+          ordinary,
+          "`research`: gpt-5.4-mini on codex, effort=high. Use when: the task depends on facts",
+        );
         assert.notInclude(ordinary, INSTRUCTIONS);
         assert.notInclude(ordinary, skill);
         assert.isUndefined((yield* latestRun()).agentTeamStrategy);

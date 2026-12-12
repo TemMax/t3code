@@ -38,24 +38,34 @@ On web or desktop, you can start in a chat while writing a message.
 
 The team is available on every device connected to this environment. Go to **Settings → Agent Teams** on web or desktop to edit it or create more teams.
 
-Expand a member to set permissions or add instructions. **When to use** helps the lead decide who gets a task. **Instructions** go to the member doing the work. You can also choose a specific lead model. The composer selects it when you pick the team, and you can change it later.
+You can also choose a specific lead model. The composer selects it when you pick the team, and you can change it later.
+
+### Choose when a member helps
+
+By default, the lead brings in members as needed. It can answer a quick question on its own, ask a researcher to find missing information, or bring in a reviewer once a change is ready.
+
+Open a member's **Details** to adjust how the lead uses that role.
+
+- **When to use** gives the lead your own condition in place of the role's default. For example, you can ask for a review only after changes to the database. The lead interprets this guidance.
+- **Always involve** asks the lead to include the member in every task, even a question. Turning it off restores the previous condition. Teams saved with **Required** keep this setting.
+- **Instructions** tell the member how to do the work. Only the member sees them. You can also set the member's permissions here.
+
+If a member marked **Always involve** doesn't finish its part, T3 Code shows an **Agent team incomplete** warning. This check covers participation only. You can ask the lead for the missing work. Nothing restarts automatically.
 
 ### How the team works
 
 - A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
 - A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
 - The agent's later messages to a member are held to the same model, options and permissions, whether the member is still working or done. If the member's thread was switched to something else, they are refused.
-- A member you message directly keeps its role in its own team. A subagent started on **Auto** or by another team joins the current team only when the agent itself sends it work. Until then it gets no member instructions, can change model, and does not count toward a **Required** role.
+- A member you message directly keeps its role in its own team. A subagent started on **Auto** or by another team joins the current team only when the agent itself sends it work. Until then it gets no member instructions, can change model, and does not count toward the team's participation check.
 - No agent can switch the model or options of a member's thread while the member has unfinished or queued work. You still can, in the member's own composer.
-- Only the member sees its instructions. People watching through a guest link do not.
-- The agent is told to use every **Required** member for each message you send, and the others when useful. If the work ends without a required member finishing its part, the conversation shows an **Agent team incomplete** warning. Nothing restarts on its own: check the answer, or ask for the missing role.
+- People watching through a guest link cannot see member instructions.
 
 Good to know:
 
 - Work in progress keeps the team it started with. If you change or edit the team meanwhile, results that come back to the agent still use the old one. After a switch to Solo, a member already at work finishes, but the agent cannot queue more for it.
 - A fork or side chat starts on **Auto**, whatever its source used. Pick the team again if you want it there.
 - A delegated subagent also starts on **Auto**. Pick Solo or a team in its own composer and it applies to that subagent's next messages, whether from you or the agent that started it, on top of any instructions it has as a member. The subagents it starts are on **Auto** again.
-- Required means the member finished a task in that role, not that T3 Code judged its work. A quick question counts as work too, so it can also end with the warning.
 - T3 Code tells the agent not to use its provider's own subagents with a team or Solo, but cannot block them.
 - Teams and Solo do not delegate to linked machines. Switch to **Auto** for that.
 - Commands such as `/compact` or `/goal` are sent as you typed them, without the team's rules.

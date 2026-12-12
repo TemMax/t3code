@@ -623,7 +623,26 @@ it("creates, edits and deletes teams without dropping one saved elsewhere", asyn
 
   await dialog.getByLabelText("Team name").fill("Feature crew");
   await dialog.getByRole("button", { name: "Add member" }).click();
-  await dialog.getByRole("switch").nth(1).click();
+  // Nobody is involved by default, and the choice waits in the member's details.
+  expect(dialog.getByRole("switch").elements()).toEqual([]);
+  expect(dialog.getByText("Every task").elements()).toEqual([]);
+  await dialog.getByRole("button", { name: "Details for Researcher" }).click();
+  const involve = dialog.getByRole("switch", { name: "Always involve Researcher" });
+  await expect.element(involve).not.toBeChecked();
+  const useWhen = dialog.getByLabelText("When to use");
+  await useWhen.fill("x".repeat(501));
+  await involve.click();
+  await expect.element(involve).toBeChecked();
+  // A note that blocks saving stays to be fixed, and doesn't go away while it is.
+  await expect.element(dialog.getByText("Shorten this to 500 characters.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Create team" }).click();
+  await expect.element(useWhen).toHaveFocus();
+  await useWhen.fill("For questions about the code.");
+  await expect.element(dialog.getByText("Shorten this to 500 characters.")).not.toBeInTheDocument();
+  await expect.element(useWhen).toHaveFocus();
+  expect(saves).toEqual([]);
+  await dialog.getByRole("button", { name: "Details for Researcher" }).click();
+  await expect.element(dialog.getByText("Every task", { exact: true })).toBeVisible();
   // Another client saves its own team while this form is open.
   const elsewhere: AgentTeam = { ...crew, id: "team-elsewhere", name: "Elsewhere" };
   publishServerSettings({ agentTeams: [elsewhere] });
@@ -632,11 +651,38 @@ it("creates, edits and deletes teams without dropping one saved elsewhere", asyn
   expect(saves[0]?.map((team) => team.name)).toEqual(["Elsewhere", "Feature crew"]);
   expect(saves[0]?.[1]?.members).toMatchObject([
     { role: "implementation", name: "Implementer", required: false },
-    { role: "research", name: "Researcher", required: true },
+    {
+      role: "research",
+      name: "Researcher",
+      useWhen: "For questions about the code.",
+      required: true,
+    },
   ]);
+  const everyTaskBadge = page.getByText(/^Researcher · [^·]+ · Every task$/);
+  await expect.element(everyTaskBadge).toBeVisible();
+  expect(page.getByText(/^Implementer · [^·]+ · Every task$/).elements()).toEqual([]);
 
   await page.getByRole("button", { name: "Edit Feature crew" }).click();
   const editor = page.getByRole("dialog", { name: "Edit Feature crew" });
+  await expect.element(editor.getByText("Every task", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Details for Researcher" }).click();
+  const involved = editor.getByRole("switch", { name: "Always involve Researcher" });
+  await expect.element(involved).toBeChecked();
+  expect(editor.getByLabelText("When to use").elements()).toEqual([]);
+  await involved.click();
+  await expect
+    .element(editor.getByLabelText("When to use"))
+    .toHaveValue("For questions about the code.");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await vi.waitFor(() => expect(saves).toHaveLength(2));
+  expect(saves[1]?.[1]?.members[1]).toEqual({
+    ...saves[0]?.[1]?.members[1],
+    required: false,
+  });
+  await expect.element(everyTaskBadge).not.toBeInTheDocument();
+  await expect.element(editor).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Edit Feature crew" }).click();
   await editor.getByLabelText("Team name").fill("Elsewhere");
   await editor.getByRole("button", { name: "Save" }).click();
   await expect.element(editor.getByText("Another team already has this name.")).toBeVisible();
@@ -646,17 +692,17 @@ it("creates, edits and deletes teams without dropping one saved elsewhere", asyn
   await page.getByRole("option", { name: /orchestration:ship/ }).click();
   await editor.getByRole("button", { name: "Remove Researcher" }).click();
   await editor.getByRole("button", { name: "Save" }).click();
-  await vi.waitFor(() => expect(saves).toHaveLength(2));
-  expect(saves[1]?.[0]).toEqual(elsewhere);
-  expect(saves[1]?.[1]).toMatchObject({
+  await vi.waitFor(() => expect(saves).toHaveLength(3));
+  expect(saves[2]?.[0]).toEqual(elsewhere);
+  expect(saves[2]?.[1]).toMatchObject({
     id: saves[0]?.[1]?.id,
     name: "Release crew",
     strategySkill: "orchestration:ship",
   });
-  expect(saves[1]?.[1]?.members).toHaveLength(1);
+  expect(saves[2]?.[1]?.members).toHaveLength(1);
 
   await page.getByRole("button", { name: "Delete Release crew" }).click();
-  expect(saves).toHaveLength(2);
+  expect(saves).toHaveLength(3);
   await page.getByRole("button", { name: "Delete team" }).click();
-  await vi.waitFor(() => expect(saves[2]).toEqual([elsewhere]));
+  await vi.waitFor(() => expect(saves[3]).toEqual([elsewhere]));
 });

@@ -171,7 +171,6 @@ function AgentTeamForm({
   const gt = useGT();
   const m = useMessages();
   const formId = useId();
-  const requiredHintId = useId();
   const useHintId = useId();
   const addMemberRef = useRef<HTMLButtonElement>(null);
   const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
@@ -376,7 +375,6 @@ function AgentTeamForm({
                 member={member}
                 defaultName={memberName(member.role)}
                 supportsUseWhen={supportsStrategies}
-                requiredHintId={requiredHintId}
                 takenRoles={draft.members
                   .filter((other) => other.key !== member.key)
                   .map((other) => other.role)}
@@ -419,9 +417,6 @@ function AgentTeamForm({
                   <T>Every role has a member.</T>
                 </p>
               ) : null}
-              <p id={requiredHintId} className="min-w-0 text-xs text-muted-foreground">
-                <T>The lead must use required members on every task.</T>
-              </p>
             </div>
             {supportsStrategies ? (
               <SkillField
@@ -654,7 +649,6 @@ function MemberRow({
   member,
   defaultName,
   supportsUseWhen,
-  requiredHintId,
   takenRoles,
   problemText,
   expanded,
@@ -667,7 +661,6 @@ function MemberRow({
   readonly member: AgentTeamMemberDraft;
   readonly defaultName: string;
   readonly supportsUseWhen: boolean;
-  readonly requiredHintId: string;
   readonly takenRoles: ReadonlyArray<OrchestratorMcpTaskRole>;
   readonly problemText: (field: ProblemField) => ReactNode;
   readonly expanded: boolean;
@@ -679,7 +672,10 @@ function MemberRow({
   const gt = useGT();
   const m = useMessages();
   const requiredId = useId();
+  const requiredHintId = useId();
   const roleProblemId = useId();
+  // Keeps the note in place while a rejected one is being fixed.
+  const [editingUseWhen, setEditingUseWhen] = useState(false);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const roleItems = AGENT_TEAM_ROLES.map((role) => ({
@@ -691,6 +687,10 @@ function MemberRow({
   const memberLabel = typedName || m(AGENT_TEAM_ROLE_COPY[member.role].label);
   const roleProblem = problemText("member-role");
   const modelProblem = problemText("member-model");
+  const useWhenProblem = problemText("member-use-when");
+  // A member used on every task needs no condition, but a note that blocks saving must be reachable.
+  const showUseWhen =
+    supportsUseWhen && (!member.required || editingUseWhen || useWhenProblem !== null);
   const { runtimeMode } = member;
   const modes = memberModes(providers, member.modelSelection?.instanceId);
   // What the collapsed row would otherwise hide.
@@ -699,6 +699,9 @@ function MemberRow({
     ...(runtimeMode === null
       ? []
       : [gt`Permissions: ${{ mode: resolveRuntimeModeOption(runtimeMode, m).label }}`]),
+    ...(member.required
+      ? [gt({ context: "how often the lead uses a team member" })`Every task`]
+      : []),
   ];
   return (
     <Collapsible
@@ -755,20 +758,6 @@ function MemberRow({
             {modelProblem}
           </div>
           <div className="flex min-h-7 items-center gap-1.5 max-sm:flex-1">
-            <label
-              htmlFor={requiredId}
-              className="cursor-pointer text-xs text-muted-foreground select-none"
-            >
-              <T context="the lead must use this team member">Required</T>
-            </label>
-            <Switch
-              id={requiredId}
-              size="sm"
-              checked={member.required}
-              aria-label={gt`Required: ${{ member: memberLabel }}`}
-              aria-describedby={requiredHintId}
-              onCheckedChange={(required) => onChange({ required })}
-            />
             <span className="max-sm:ms-auto">
               <CollapsibleTrigger
                 render={<Button type="button" size="sm" variant="ghost-muted" />}
@@ -832,20 +821,51 @@ function MemberRow({
                 onChange={(next) => onChange({ runtimeMode: next })}
               />
             </div>
-            {supportsUseWhen ? (
+            <div className="grid gap-1.5 text-sm">
+              <div className="flex items-center gap-2">
+                <Switch
+                  id={requiredId}
+                  size="sm"
+                  checked={member.required}
+                  aria-label={gt`Always involve ${{ member: memberLabel }}`}
+                  aria-describedby={requiredHintId}
+                  onCheckedChange={(required) => {
+                    setEditingUseWhen(false);
+                    onChange({ required });
+                  }}
+                />
+                <label htmlFor={requiredId} className="cursor-pointer font-medium select-none">
+                  <T context="the lead uses this team member on every task">Always involve</T>
+                </label>
+              </div>
+              <div id={requiredHintId} className="grid gap-1 text-xs text-muted-foreground">
+                <p>
+                  <T>Include this member on every task, even a quick question.</T>
+                </p>
+                {member.required && supportsUseWhen && member.useWhen !== "" ? (
+                  <p>
+                    <T>Your condition applies again when you turn this off.</T>
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            {showUseWhen ? (
               <Field
                 label={<T context="when the lead should use a team member">When to use</T>}
-                hint={<T>The lead reads this to decide when to hand this member work.</T>}
-                problem={problemText("member-use-when")}
+                hint={<T>Leave blank to let the lead decide based on the role.</T>}
+                problem={useWhenProblem}
               >
                 {(describedBy) => (
                   <Input
                     value={member.useWhen}
                     autoComplete="off"
-                    placeholder={gt`Optional. For example, after a change is finished.`}
-                    aria-invalid={problemText("member-use-when") !== null}
+                    placeholder={m(AGENT_TEAM_ROLE_COPY[member.role].description)}
+                    aria-invalid={useWhenProblem !== null}
                     aria-describedby={describedBy}
-                    onChange={(event) => onChange({ useWhen: event.target.value })}
+                    onChange={(event) => {
+                      setEditingUseWhen(true);
+                      onChange({ useWhen: event.target.value });
+                    }}
                   />
                 )}
               </Field>

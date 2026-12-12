@@ -331,7 +331,7 @@ function MemberBadge({
             member.name,
             model.unavailable ? gt`${{ model: model.name }} (unavailable)` : model.name,
             ...(member.required
-              ? [gt({ context: "the lead must use this team member" })`Required`]
+              ? [gt({ context: "how often the lead uses a team member" })`Every task`]
               : []),
           ].join(" · ")}
         </span>

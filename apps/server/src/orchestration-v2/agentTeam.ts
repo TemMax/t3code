@@ -147,10 +147,20 @@ const quoted = (text: string) =>
 const memberList = (members: ReadonlyArray<AgentTeamMember>) =>
   members.map((member) => `\`${member.role}\` (${quoted(member.name)})`).join(", ");
 
-function memberLine({ role, modelSelection, useWhen }: AgentTeamMember): string {
+const DEFAULT_USE_WHEN: Readonly<Record<OrchestratorMcpTaskRole, string>> = {
+  implementation: "the task needs code changes.",
+  research: "the task depends on facts you need to look up.",
+  review: "there is finished work or a diff to check.",
+  design: "the task needs UX or visual design decisions.",
+  test: "you need to run the code to verify its behavior.",
+  general: "a separate part of the work fits no other member.",
+};
+
+function memberLine({ role, modelSelection, useWhen, required }: AgentTeamMember): string {
   const { instanceId, model, options = [] } = modelSelection;
   const runsOn = [`${model} on ${instanceId}`, ...options.map(({ id, value }) => `${id}=${value}`)];
-  return `  - \`${role}\`: ${runsOn.join(", ")}.${useWhen ? ` Use when: ${quoted(useWhen)}` : ""}`;
+  const condition = useWhen ? quoted(useWhen) : DEFAULT_USE_WHEN[role];
+  return `  - \`${role}\`: ${runsOn.join(", ")}.${required ? "" : ` Use when: ${condition}`}`;
 }
 
 /**
@@ -226,9 +236,13 @@ export function leadTeamContext(
     ...(required.length === 0
       ? []
       : [
-          `- Required: ${memberList(required)}. Each must finish a part of the user's task before you call that task done. Once per task is enough: results you already have for it count.`,
+          `- Required: ${memberList(required)}. Involve each member in every task, even a simple question. Wait for each to finish its part. Results you already have for this task count.`,
         ]),
-    ...(optional.length === 0 ? [] : [`- Optional, when useful: ${memberList(optional)}.`]),
+    ...(optional.length === 0
+      ? []
+      : [
+          `- Optional: ${memberList(optional)}. Involve these members only when their conditions below apply and their help is useful. You can answer simple questions without them.`,
+        ]),
     "- What each member runs on:",
     ...team.members.map(memberLine),
     "- If a member is refused or fails, retry that role or tell the user. Never hand its part to another model or claim it took part.",
