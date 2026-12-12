@@ -19,3 +19,29 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 - **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
 - **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
 - **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).
+
+## Choose who the agent delegates to
+
+Pick an option under the composer. It applies to the thread and takes effect with your next message.
+
+- **Auto** (default): the agent decides when to delegate and to which model.
+- **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
+- **A team**: the agent leads, and delegates by role to the models you saved for the team.
+
+Create teams on web or desktop in **Settings → Agent Teams**. Each member has a role, a model with its options, and optionally a permission mode and instructions. A team can also name a lead model, which the composer selects when you pick the team; you can still change it.
+
+In a thread with a team:
+
+- A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
+- A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
+- Only the member sees its instructions. People watching through a guest link do not.
+- The agent is told to use every **Required** member for each message you send, and the others when useful. If the work ends without a required member finishing its part, the conversation shows an **Agent team incomplete** warning. Nothing restarts on its own: check the answer, or ask for the missing role.
+
+Good to know:
+
+- Work in progress keeps the team it started with. If you change or edit the team meanwhile, results that come back to the agent still use the old one.
+- A fork or side chat starts on **Auto**, whatever its source used. Pick the team again if you want it there.
+- Required means the member finished a task in that role, not that T3 Code judged its work. A quick question counts as work too, so it can also end with the warning.
+- T3 Code tells the agent not to use its provider's own subagents with a team or Solo, but cannot block them.
+- Teams and Solo do not delegate to linked machines. Switch to **Auto** for that.
+- Commands such as `/compact` or `/goal` are sent as you typed them, without the team's rules.

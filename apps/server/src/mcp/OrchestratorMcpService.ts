@@ -145,6 +145,7 @@ import {
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import * as AgentTeams from "../orchestration-v2/agentTeam.ts";
 import {
   assertTargetWithinLimits,
   isLiveCallerShell,
@@ -3209,19 +3210,56 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const delegation = isRetryOfAcceptedDelegation
+        ? undefined
+        : AgentTeams.teamDelegation(parent.thread, parentRun, input.role);
+      if (delegation?.type === "refused") {
+        return yield* failure("invalid_request", delegation.reason);
+      }
+      const member = delegation?.type === "member" ? delegation.member : undefined;
+      if (member !== undefined && AgentTeams.conflictsWithMember(member, input.target)) {
+        return yield* failure("invalid_request", AgentTeams.memberConflictRefusal(member));
+      }
+      const resolved = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target:
+          member === undefined
+            ? input.target
+            : {
+                driverKind: input.target?.driverKind,
+                providerInstanceId: member.modelSelection.instanceId,
+                model: member.modelSelection.model,
+                options: member.modelSelection.options ?? [],
+              },
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        skipAgentModeRefusal: isRetryOfAcceptedDelegation || member !== undefined,
       });
-      const runtimeMode = yield* resolveRuntimeMode(
+      // Exactly what the user saved, so an option left out stays at the provider's default.
+      const target =
+        member === undefined ? resolved : { ...resolved, modelSelection: member.modelSelection };
+      const requestedMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
         target,
       );
+      const runtimeMode =
+        member === undefined
+          ? requestedMode
+          : yield* resolveRuntimeMode(
+              AgentTeams.narrowerRuntimeMode(requestedMode, member.runtimeMode),
+              "inherit",
+              target,
+            );
+      if (member !== undefined) {
+        yield* AgentTeams.refuseMemberModePick({
+          member,
+          runtimeMode,
+          parent: parent.thread,
+          providers: yield* loadProviders,
+        });
+      }
       const interactionMode = yield* resolveInteractionMode(
         parent.thread.interactionMode,
         input.interactionMode,
@@ -3314,6 +3352,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: taskPrompt(input),
+              role: input.role ?? "general",
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,

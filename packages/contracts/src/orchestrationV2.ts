@@ -1041,8 +1041,13 @@ export const OrchestrationV2Run = Schema.Struct({
   output: Schema.optional(OrchestrationV2RunOutput),
   /** The thread's choice when the turn started. A later change reaches only the next turn. */
   agentTeamId: Schema.optional(ThreadAgentTeamId),
-  /** The team as it was then, so later edits leave this turn alone. An unreadable one drops. */
+  /**
+   * The team as it was then, so later edits leave this turn alone. An unreadable one drops.
+   * It holds the members' private instructions, so the server never sends it to a client.
+   */
   agentTeam: ForwardCompatibleOptional(AgentTeam),
+  /** On an automatic follow-up, the run that took the task; its team's roles count across them. */
+  agentTeamTaskRunId: Schema.optional(RunId),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 

@@ -22,9 +22,9 @@ const AGENT_TEAM_NAME_MAX_CHARS = 80;
 const AGENT_TEAM_INSTRUCTIONS_MAX_CHARS = 4_000;
 
 /** The agent picks its helpers itself, as in a thread that names no team. */
-const AGENT_TEAM_AUTO = "auto";
+export const AGENT_TEAM_AUTO = "auto";
 /** The thread works alone. */
-const AGENT_TEAM_SOLO = "solo";
+export const AGENT_TEAM_SOLO = "solo";
 
 /**
  * What a thread chose: `auto`, `solo`, or a team's id. The team may since have been deleted, so

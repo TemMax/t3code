@@ -1,0 +1,406 @@
+import {
+  AGENT_TEAM_AUTO,
+  AGENT_TEAM_SOLO,
+  type AgentTeam,
+  type AgentTeamMember,
+  isOrchestrationV2WorkActive,
+  type ModelSelection,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpTarget,
+  type OrchestratorMcpTaskRole,
+  type RunId,
+  type RuntimeMode,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as Effect from "effect/Effect";
+
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  runtimeModeRank,
+} from "../mcp/delegatedTaskModes.ts";
+
+export type RunAgentTeam = Pick<
+  OrchestrationV2Run,
+  "agentTeamId" | "agentTeam" | "agentTeamTaskRunId"
+>;
+
+const isAuto = (run: RunAgentTeam) =>
+  run.agentTeamId === undefined || run.agentTeamId === AGENT_TEAM_AUTO;
+
+export const usesNamedTeam = (run: RunAgentTeam) =>
+  !isAuto(run) && run.agentTeamId !== AGENT_TEAM_SOLO;
+
+/** The run that took the task `run` works on. */
+const teamTaskRunId = (run: OrchestrationV2Run): RunId => run.agentTeamTaskRunId ?? run.id;
+
+/** What the thread chose, as its turn starts: the team itself, so a later edit leaves the turn alone. */
+export function chosenAgentTeam(
+  agentTeamId: string,
+  teams: ReadonlyArray<AgentTeam>,
+): RunAgentTeam {
+  return { agentTeamId, agentTeam: teams.find((team) => team.id === agentTeamId) };
+}
+
+/**
+ * The team a starting run already has, or undefined when it takes the thread's choice. A restarted
+ * turn keeps its own; a wake or a continuation keeps the one of the run it follows, so a choice
+ * made meanwhile waits for the next message. A delegated child never has one.
+ */
+export function keptAgentTeam(input: {
+  readonly thread: Pick<OrchestrationV2AppThread, "lineage">;
+  readonly run: OrchestrationV2Run;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly message: Pick<
+    OrchestrationV2ConversationMessage,
+    "creationSource" | "delegatedCompletion" | "notification"
+  >;
+}): RunAgentTeam | undefined {
+  const { run, runs, message } = input;
+  if (run.startedAt !== null || input.thread.lineage.relationshipToParent === "subagent") {
+    return {};
+  }
+  const followedRunId =
+    run.restartContinuationOfRunId ??
+    run.usageLimitContinuationOfRunId ??
+    run.manualContinuationOfRunId ??
+    message.delegatedCompletion?.parentRunId;
+  const followed =
+    followedRunId !== undefined
+      ? runs.find((source) => source.id === followedRunId)
+      : message.notification !== undefined || message.creationSource === "provider"
+        ? runs.findLast((source) => source.ordinal < run.ordinal && source.startedAt !== null)
+        : undefined;
+  if (followed === undefined || followed.startedAt === null) return undefined;
+  return {
+    agentTeamId: followed.agentTeamId,
+    agentTeam: followed.agentTeam,
+    agentTeamTaskRunId: usesNamedTeam(followed) ? teamTaskRunId(followed) : undefined,
+  };
+}
+
+const block = (lines: ReadonlyArray<string>) =>
+  ["<agent_team>", ...lines, "</agent_team>"].join("\n");
+
+const memberList = (members: ReadonlyArray<AgentTeamMember>) =>
+  members.map((member) => `\`${member.role}\` (${JSON.stringify(member.name)})`).join(", ");
+
+/**
+ * The team the agent last heard about before `run`. A failed or stopped Auto turn may not have
+ * delivered its notice, so the search goes past it.
+ */
+export const lastToldAgentTeam = (
+  run: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  slashCommandMessageIds: ReadonlySet<string>,
+): RunAgentTeam | undefined =>
+  runs.findLast(
+    (earlier) =>
+      earlier.ordinal < run.ordinal &&
+      earlier.startedAt !== null &&
+      earlier.status !== "rolled_back" &&
+      !slashCommandMessageIds.has(earlier.userMessageId) &&
+      (!isAuto(earlier) || earlier.status === "completed"),
+  );
+
+/**
+ * Sent ahead of the user's text on every turn of a team or Solo thread, so it survives compaction
+ * and always replaces what an earlier turn said. An Auto thread gets it once, on the way back, or
+ * when its native history is "inherited" from a thread that may have had a team.
+ */
+export function leadTeamContext(
+  run: RunAgentTeam,
+  previous: RunAgentTeam | "inherited" | undefined,
+): string {
+  if (isAuto(run)) {
+    return previous === undefined || (previous !== "inherited" && isAuto(previous))
+      ? ""
+      : block([
+          "The user set agent teams to Auto. Earlier team and Solo instructions in this thread no longer apply; use your usual delegation rules.",
+        ]);
+  }
+  if (run.agentTeamId === AGENT_TEAM_SOLO) {
+    return block([
+      "The user set this thread to Solo. This replaces earlier team instructions and your usual delegation rules.",
+      "Do all the work yourself: no `delegate_task`, native subagents or agent workflows. A new top-level thread the user asks for is still fine.",
+    ]);
+  }
+  const team = run.agentTeam;
+  if (team === undefined) {
+    return block([
+      "The agent team the user chose for this thread no longer exists. This replaces earlier team instructions.",
+      "Do the work yourself without `delegate_task` or native subagents, and tell the user to pick another team.",
+    ]);
+  }
+  const required = team.members.filter((member) => member.required);
+  const optional = team.members.filter((member) => !member.required);
+  return block([
+    `The user chose the agent team ${JSON.stringify(team.name)} for this thread. You lead it. This replaces earlier team instructions and your usual delegation rules.`,
+    "- Delegate only with `delegate_task`, passing the member's `role`. Omit `target` and `runtimeMode`: T3 Code sets the member's model, options and permissions. No native subagents or agent workflows, even for a member on your own provider.",
+    ...(required.length === 0
+      ? []
+      : [
+          `- Required: ${memberList(required)}. Each must finish a part of the user's task before you call that task done. Once per task is enough: results you already have for it count.`,
+        ]),
+    ...(optional.length === 0 ? [] : [`- Optional, when useful: ${memberList(optional)}.`]),
+    "- If a member is refused or fails, retry that role or tell the user. Never hand its part to another model or claim it took part.",
+  ]);
+}
+
+/** The member's own instructions, for its child alone. The lead and clients never see them. */
+export function memberTeamContext(member: AgentTeamMember | undefined): string {
+  if (!member?.instructions) return "";
+  return [
+    "<agent_team_member>",
+    `The user's instructions for you as ${JSON.stringify(member.name)}, the \`${member.role}\` member of an agent team:`,
+    member.instructions,
+    "</agent_team_member>",
+  ].join("\n");
+}
+
+const refused = (message: string) =>
+  Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message }));
+
+type TeamDelegation =
+  | { readonly type: "unrestricted" }
+  | { readonly type: "refused"; readonly reason: string }
+  | { readonly type: "member"; readonly member: AgentTeamMember };
+
+const TEAM_UNSETTLED =
+  "This thread's turn is still starting, so its agent team is not set yet and nothing was delegated. Try again, as a new request, once the turn runs.";
+
+/**
+ * A turn takes its team as it starts, so until then its run says nothing about who may work for it.
+ * Only a thread that never chose a team, as a delegated child, is known to start on Auto.
+ */
+const teamUnsettled = (
+  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
+  run: Pick<OrchestrationV2Run, "startedAt">,
+) => run.startedAt === null && thread.agentTeamId !== undefined;
+
+const SOLO_DELEGATION_REFUSED =
+  "The user set this thread to Solo, so it starts no subagents. Do the work yourself.";
+
+/** Who may take a task delegated from `run`. */
+export function teamDelegation(
+  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
+  run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
+  requestedRole: OrchestratorMcpTaskRole | undefined,
+): TeamDelegation {
+  if (teamUnsettled(thread, run)) return { type: "refused", reason: TEAM_UNSETTLED };
+  if (run.agentTeamId === AGENT_TEAM_SOLO) {
+    return { type: "refused", reason: SOLO_DELEGATION_REFUSED };
+  }
+  if (!usesNamedTeam(run)) return { type: "unrestricted" };
+  if (run.agentTeam === undefined) {
+    return {
+      type: "refused",
+      reason:
+        "The agent team chosen for this thread no longer exists, so nothing was delegated. Ask the user to pick another team.",
+    };
+  }
+  const role = requestedRole ?? "general";
+  const member = run.agentTeam.members.find((candidate) => candidate.role === role);
+  return member === undefined
+    ? {
+        type: "refused",
+        reason: `This thread's agent team has no \`${role}\` member${requestedRole === undefined ? " (the role when none is passed)" : ""}. Its roles: ${memberList(run.agentTeam.members)}.`,
+      }
+    : { type: "member", member };
+}
+
+/** Why a linked environment cannot take a task from `run`: a member's model and limits live here. */
+export function remoteTeamRefusal(
+  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
+  run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
+): string | undefined {
+  if (teamUnsettled(thread, run)) return TEAM_UNSETTLED;
+  if (run.agentTeamId === AGENT_TEAM_SOLO) return SOLO_DELEGATION_REFUSED;
+  return usesNamedTeam(run)
+    ? "This thread's agent team runs on this machine, so a linked environment cannot take its roles. Omit target.environmentId, or ask the user to switch the thread to Auto."
+    : undefined;
+}
+
+/** A target may repeat the member's own model and options, but not change them. */
+export function conflictsWithMember(
+  member: AgentTeamMember,
+  target: OrchestratorMcpTarget | undefined,
+): boolean {
+  const { instanceId, model, options } = member.modelSelection;
+  return (
+    (target?.providerInstanceId !== undefined && target.providerInstanceId !== instanceId) ||
+    (target?.model !== undefined && target.model !== model) ||
+    (target?.options ?? []).some(
+      (asked) => options?.find((option) => option.id === asked.id)?.value !== asked.value,
+    )
+  );
+}
+
+export const memberConflictRefusal = (member: AgentTeamMember) =>
+  `The \`${member.role}\` member of this thread's agent team runs ${member.modelSelection.model} on ${member.modelSelection.instanceId} with its own options, which only the user can change. Call delegate_task with this role and no target.`;
+
+export const narrowerRuntimeMode = (mode: RuntimeMode, limit: RuntimeMode | undefined) =>
+  limit !== undefined && runtimeModeRank(limit) < runtimeModeRank(mode) ? limit : mode;
+
+/**
+ * A member's saved options can set an agent's own mode, which its runtime mode cannot hold. Only a
+ * full-access child, or one as broad as a parent that already runs in that mode, may have it. An
+ * option its provider does not describe, as before the first probe, could be that mode too.
+ */
+export const refuseMemberModePick = Effect.fn("orchestrationV2.refuseMemberModePick")(
+  function* (input: {
+    readonly member: AgentTeamMember;
+    readonly runtimeMode: RuntimeMode;
+    readonly parent: Pick<OrchestrationV2AppThread, "runtimeMode" | "modelSelection">;
+    readonly providers: ReadonlyArray<ServerProvider>;
+  }) {
+    const { instanceId, options } = input.member.modelSelection;
+    const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
+    const descriptors = [
+      ...providerOptionDescriptors(provider),
+      ...(provider?.workspaceSnapshots ?? []).flatMap((snapshot) => [
+        ...(snapshot.optionDescriptors ?? []),
+        ...providerOptionDescriptors({ models: snapshot.models ?? [] }),
+      ]),
+    ];
+    const held =
+      input.runtimeMode === input.parent.runtimeMode &&
+      instanceId === input.parent.modelSelection.instanceId
+        ? input.parent.modelSelection.options
+        : undefined;
+    yield* refuseAgentModePick({
+      callerRuntimeMode: input.runtimeMode,
+      picked: options,
+      descriptors,
+      held,
+    });
+    if (input.runtimeMode === "full-access") return;
+    const unknown = options?.find(
+      (option) =>
+        !descriptors.some((descriptor) => descriptor.id === option.id) &&
+        !held?.some((own) => own.id === option.id && own.value === option.value),
+    );
+    if (unknown !== undefined) {
+      return yield* refused(
+        `Provider ${instanceId} does not describe option ${unknown.id} of the \`${input.member.role}\` member now, so T3 cannot hold that member to ${input.runtimeMode}. Try again once the provider is ready, or ask the user to update the team.`,
+      );
+    }
+  },
+);
+
+/** Why work delegated from `run` may not start as given, for every path that skips the tool's checks. */
+export const refuseTeamMismatch = Effect.fn("orchestrationV2.refuseTeamMismatch")(
+  function* (input: {
+    readonly run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">;
+    readonly parent: Pick<
+      OrchestrationV2AppThread,
+      "agentTeamId" | "runtimeMode" | "modelSelection"
+    >;
+    readonly providers: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    readonly role: OrchestratorMcpTaskRole | undefined;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+  }) {
+    const delegation = teamDelegation(input.parent, input.run, input.role);
+    if (delegation.type === "unrestricted") return undefined;
+    if (delegation.type === "refused") return yield* refused(delegation.reason);
+    const { member } = delegation;
+    if (!modelSelectionsEqual(input.modelSelection, member.modelSelection)) {
+      return yield* refused(memberConflictRefusal(member));
+    }
+    const ceiling = narrowerRuntimeMode(input.parent.runtimeMode, member.runtimeMode);
+    if (runtimeModeRank(input.runtimeMode) > runtimeModeRank(ceiling)) {
+      return yield* refused(
+        `The \`${member.role}\` member of this thread's agent team runs as ${ceiling} at most, not ${input.runtimeMode}.`,
+      );
+    }
+    yield* refuseMemberModePick({ ...input, member, providers: yield* input.providers });
+    return member.role;
+  },
+);
+
+type RoleTask = Pick<
+  OrchestrationV2Subagent,
+  "id" | "runId" | "origin" | "role" | "status" | "modelSelection" | "completionDelivery"
+>;
+
+/**
+ * What to tell the user when a team's task ends without its required members. While one of the
+ * task's subagents still runs, or its result has yet to reach the lead, a later turn settles it.
+ * A result steered into another task's turn settles its own task there.
+ */
+export function missingTeamRoles(input: {
+  readonly run: OrchestrationV2Run;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly subagents: ReadonlyArray<RoleTask>;
+  readonly messages: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
+  >;
+}): ReadonlyArray<{ readonly taskRunId: RunId; readonly message: string }> {
+  const runsById = new Map(input.runs.map((run) => [run.id, run]));
+  const deliveries = input.messages.flatMap((message) =>
+    message.runId === input.run.id && message.delegatedCompletion !== undefined
+      ? [message.delegatedCompletion]
+      : [],
+  );
+  const deliveredTaskIds = new Set<string>(deliveries.flatMap((delivery) => delivery.taskIds));
+  const taskRunIds = new Set([
+    teamTaskRunId(input.run),
+    ...deliveries.flatMap(({ parentRunId }) => {
+      const owner = runsById.get(parentRunId);
+      return owner === undefined ? [] : [teamTaskRunId(owner)];
+    }),
+  ]);
+  return [...taskRunIds].flatMap((taskRunId) => {
+    const taskRun = runsById.get(taskRunId);
+    if (taskRun === undefined || !usesNamedTeam(taskRun)) return [];
+    if (taskRun.agentTeam === undefined) {
+      return [
+        {
+          taskRunId,
+          message:
+            "The agent team chosen for this thread no longer exists, so the work was done without it. Pick another team.",
+        },
+      ];
+    }
+    const tasks = input.subagents.filter((task) => {
+      const owner = task.runId === null ? undefined : runsById.get(task.runId);
+      return (
+        task.origin === "app_owned" && owner !== undefined && teamTaskRunId(owner) === taskRunId
+      );
+    });
+    const undecided = tasks.some(
+      (task) =>
+        (task.status !== "idle" && isOrchestrationV2WorkActive(task.status)) ||
+        ((task.completionDelivery?.state === "pending" ||
+          task.completionDelivery?.state === "claimed") &&
+          !deliveredTaskIds.has(task.id)),
+    );
+    if (undecided) return [];
+    const missing = taskRun.agentTeam.members.flatMap((member) => {
+      if (!member.required) return [];
+      const taken = tasks.filter(
+        (task) =>
+          task.role === member.role &&
+          task.modelSelection !== undefined &&
+          modelSelectionsEqual(task.modelSelection, member.modelSelection),
+      );
+      return taken.some((task) => task.status === "completed")
+        ? []
+        : [`${member.role} (${taken.length === 0 ? "not used" : "did not finish"})`];
+    });
+    return missing.length === 0
+      ? []
+      : [
+          {
+            taskRunId,
+            message: `The work ended without every required role of the agent team: ${missing.join(", ")}. Check the answer, or ask for the missing role.`,
+          },
+        ];
+  });
+}

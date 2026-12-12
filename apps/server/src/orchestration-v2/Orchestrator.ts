@@ -155,6 +155,7 @@ import {
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
+import { refuseTeamMismatch } from "./agentTeam.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
   ContextHandoffServiceV2,
@@ -247,6 +248,7 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -2302,6 +2304,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const providerAdapters = yield* ProviderAdapterRegistryV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
@@ -11965,6 +11968,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      // The tool checks first with more to say; this holds for clients that dispatch the command.
+      const role =
+        (yield* refuseTeamMismatch({
+          run: parentRun,
+          parent: parentProjection.thread,
+          providers: providerRegistry.getProviders,
+          role: command.role,
+          modelSelection: command.modelSelection,
+          runtimeMode: command.runtimeMode,
+        }).pipe(
+          Effect.mapError(
+            ({ message }) =>
+              new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: message,
+              }),
+          ),
+        )) ?? command.role;
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -12028,7 +12051,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
-        ...(command.role === undefined ? {} : { role: command.role }),
+        ...(role === undefined ? {} : { role }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
         status: "running",
@@ -12298,6 +12321,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const owner = followUpOwnerRun(parent.runs);
     if (owner === null || owner.rootNodeId === null) return;
+    // The lead's own follow-up is delegation too. The user's, or a sibling's, is not its doing.
+    if (command.createdBy === "agent" && command.senderThreadId === parentThreadId) {
+      yield* refuseTeamMismatch({
+        run: owner,
+        parent: yield* projectionStore.getThread(parentThreadId),
+        providers: providerRegistry.getProviders,
+        role: original.role,
+        modelSelection: run.modelSelection,
+        runtimeMode: child.runtimeMode,
+      }).pipe(
+        Effect.mapError(
+          ({ message }) =>
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: message,
+            }),
+        ),
+      );
+    }
     const ownerRecords = yield* projectionStore
       .getRunProviderRecords(parentThreadId, owner.id, owner.rootNodeId)
       .pipe(mapDispatchError(command));
@@ -20714,6 +20757,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
+  | ProviderRegistry.ProviderRegistry
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2

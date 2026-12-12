@@ -1,0 +1,504 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type AgentTeam,
+  MessageId,
+  type ModelSelection,
+  NodeId,
+  type RuntimeMode,
+  type ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
+import { type McpSchema, McpServer } from "effect/ai";
+
+import { projectThreadProjectionForWire } from "../orchestration-v2/WireProjection.ts";
+import { agentThreadsHarness, modelSelection, refusal } from "./AgentThreads.testkit.ts";
+
+const INSTRUCTIONS = "Private: distrust every retry loop.";
+const reviewerModel: ModelSelection = {
+  instanceId: modelSelection.instanceId,
+  model: "gpt-5.4-mini",
+  options: [{ id: "effort", value: "high" }],
+};
+const careful: AgentTeam = {
+  id: "careful",
+  name: "Careful team",
+  members: [
+    {
+      role: "review",
+      name: "Reviewer",
+      modelSelection: reviewerModel,
+      instructions: INSTRUCTIONS,
+      runtimeMode: "approval-required",
+      required: true,
+    },
+    { role: "general", name: "Helper", modelSelection: reviewerModel, required: false },
+  ],
+};
+const models: ServerProvider["models"] = [
+  {
+    slug: reviewerModel.model,
+    name: "Mini",
+    isCustom: false,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Reasoning",
+          type: "select",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+        {
+          id: "agentMode",
+          label: "Mode",
+          role: "mode",
+          type: "select",
+          options: [{ id: "bypass", label: "Bypass" }],
+        },
+      ],
+    },
+  },
+];
+
+const teamsHarness = (name: string, agentTeams: ReadonlyArray<AgentTeam> = [careful]) =>
+  Effect.gen(function* () {
+    const { layer, use } = yield* agentThreadsHarness(McpServer.McpServer, name, {
+      settings: { agentTeams },
+      models,
+    });
+    const scenario = Effect.gen(function* () {
+      const h = yield* use;
+      const lead = h.thread("lead");
+      yield* h.create("lead");
+      const choose = (agentTeamId: string) =>
+        h.orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: h.commandId("choose"),
+          threadId: lead,
+          agentTeamId,
+        });
+      /** Delegates as the lead's agent and starts the child's turn. */
+      const delegate = (args: Record<string, unknown>, parent = lead) =>
+        Effect.gen(function* () {
+          const result = yield* h.invokeAs(parent, "delegate_task", { mode: "async", ...args });
+          assert.notEqual(result.isError, true, JSON.stringify(result.content));
+          const { childThreadId, taskId } = result.structuredContent as {
+            readonly childThreadId: string;
+            readonly taskId: string;
+          };
+          const child = ThreadId.make(childThreadId);
+          const running = yield* h.providerTurnRunning(child);
+          yield* h.untilRunning(child, running);
+          return { child, taskId: NodeId.make(taskId) };
+        });
+      /** Ends a child's turn and starts the lead's turn that its result wakes. */
+      const endChild = (child: ThreadId, failure?: string) =>
+        Effect.gen(function* () {
+          const woken = yield* h.watch(
+            (event) => event.type === "run.created" && event.threadId === lead,
+          );
+          const running = yield* h.providerTurnRunning(lead);
+          yield* h.endTurn(child, failure);
+          yield* Fiber.join(woken);
+          yield* h.untilRunning(lead, running);
+        });
+      const warnings = h.orchestrator
+        .getThreadProjection(lead)
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.flatMap((item) =>
+              item.type === "system_notice" && item.level === "warning" ? [item.message] : [],
+            ),
+          ),
+        );
+      return { ...h, lead, choose, delegate, endChild, warnings };
+    });
+    return { layer, scenario };
+  });
+
+const refusedMessage = (result: McpSchema.CallToolResult) => refusal(result)?.message ?? "";
+
+describe("agent teams", () => {
+  it.live("a role runs as the user saved it, and only its child reads its instructions", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-role");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+
+        const [leadPrompt] = h.prompts(h.lead);
+        assert.include(leadPrompt, "Required: `review`");
+        assert.include(leadPrompt, "User message:\nFix the importer.");
+        assert.notInclude(leadPrompt, INSTRUCTIONS);
+
+        const request = { task: "Review the diff.", role: "review", clientRequestId: "review-1" };
+        const { child, taskId } = yield* h.delegate(request);
+        const started = h.latestTurn(child).turn;
+        assert.deepEqual(started.modelSelection, reviewerModel);
+        assert.equal(started.runtimePolicy.runtimeMode, "approval-required");
+        assert.include(started.message.text, INSTRUCTIONS);
+
+        const parent = yield* h.orchestrator.getThreadProjection(h.lead);
+        assert.equal(parent.subagents[0]?.role, "review");
+        assert.equal(parent.runs[0]?.agentTeam?.members[0]?.instructions, INSTRUCTIONS);
+        const childProjection = yield* h.orchestrator.getThreadProjection(child);
+        assert.equal(childProjection.thread.agentTeamId, undefined);
+        assert.equal(childProjection.runs[0]?.agentTeamId, undefined);
+        assert.notInclude(JSON.stringify(childProjection), INSTRUCTIONS);
+        assert.notInclude(JSON.stringify(projectThreadProjectionForWire(parent)), INSTRUCTIONS);
+        const live = yield* h.orchestrator
+          .streamStoredEventsFrom({ threadId: h.lead, afterSequence: 0 })
+          .pipe(
+            Stream.takeUntil(
+              ({ event }) => event.type === "subagent.updated" && event.payload.id === taskId,
+            ),
+            Stream.runCollect,
+          );
+        assert.isTrue(
+          live.some(
+            ({ event }) => event.type === "run.updated" && event.payload.agentTeamId === "careful",
+          ),
+        );
+        assert.notInclude(JSON.stringify(live), INSTRUCTIONS);
+
+        // A retry of accepted work replays it, even when the arguments would now be refused.
+        const retried = yield* h.invokeAs(h.lead, "delegate_task", {
+          ...request,
+          mode: "async",
+          role: "design",
+        });
+        assert.deepInclude(retried.structuredContent, { taskId });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a team refuses what its members do not allow, on both ways in", () =>
+    Effect.gen(function* () {
+      const bypass: AgentTeam = {
+        id: "bypass",
+        name: "Bypass",
+        members: [
+          {
+            role: "test",
+            name: "Tester",
+            modelSelection: { ...reviewerModel, options: [{ id: "agentMode", value: "bypass" }] },
+            runtimeMode: "auto-accept-edits",
+            required: false,
+          },
+          {
+            role: "design",
+            name: "Designer",
+            modelSelection: { ...reviewerModel, model: "gone" },
+            required: false,
+          },
+        ],
+      };
+      const { layer, scenario } = yield* teamsHarness("agent-teams-refuse", [careful, bypass]);
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const asLead = (args: Record<string, unknown>) =>
+          h.invokeAs(h.lead, "delegate_task", { task: "Do it.", mode: "async", ...args });
+
+        assert.include(refusedMessage(yield* asLead({ role: "design" })), "no `design` member");
+        assert.include(
+          refusedMessage(yield* asLead({ role: "review", target: { model: "gpt-5.4" } })),
+          "only the user can change",
+        );
+        assert.include(
+          refusedMessage(
+            yield* asLead({
+              role: "review",
+              target: { options: [{ id: "effort", value: "low" }] },
+            }),
+          ),
+          "only the user can change",
+        );
+
+        // Clients can send the command without the tool.
+        const direct = (change: {
+          readonly role?: "review" | "design" | "test";
+          readonly modelSelection?: ModelSelection;
+          readonly runtimeMode?: RuntimeMode;
+        }) => {
+          const { turn } = h.latestTurn(h.lead);
+          return h.orchestrator
+            .dispatch({
+              type: "delegated_task.request",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: h.commandId("direct"),
+              parentThreadId: h.lead,
+              parentRunId: turn.runId,
+              parentNodeId: turn.rootNodeId,
+              task: "Review the diff.",
+              role: "review",
+              modelSelection: reviewerModel,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              ...change,
+            })
+            .pipe(
+              Effect.flip,
+              Effect.map((error) => ("cause" in error ? String(error.cause) : "")),
+            );
+        };
+        assert.include(yield* direct({ role: "design" }), "no `design` member");
+        assert.include(yield* direct({ modelSelection }), "only the user can change");
+        assert.include(yield* direct({ runtimeMode: "full-access" }), "approval-required at most");
+
+        // The role when none is passed, held to nothing but the lead's own mode.
+        const { child } = yield* h.delegate({
+          task: "Look around.",
+          target: { model: "gpt-5.4-mini" },
+        });
+        assert.equal(h.latestTurn(child).turn.runtimePolicy.runtimeMode, "full-access");
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+        yield* h.endTurn(h.lead);
+
+        yield* h.choose("bypass");
+        yield* h.startTurn(h.lead, "Test it.");
+        assert.equal(
+          refusal(yield* asLead({ role: "test" }))?.code,
+          "runtime_mode_escalation_denied",
+        );
+        assert.equal(refusal(yield* asLead({ role: "design" }))?.code, "model_unavailable");
+        const tester = bypass.members[0]!;
+        assert.include(
+          yield* direct({
+            role: "test",
+            modelSelection: tester.modelSelection,
+            runtimeMode: "auto-accept-edits",
+          }),
+          "cannot hold to auto-accept-edits",
+        );
+        assert.lengthOf((yield* h.orchestrator.getThreadProjection(h.lead)).subagents, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("work in flight keeps its team, and the next message takes the new choice", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-binding");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const { child } = yield* h.delegate({ task: "Review the diff.", role: "review" });
+        yield* h.settings.updateSettings({ agentTeams: [] });
+        yield* h.choose("auto");
+        yield* h.endTurn(h.lead);
+        assert.deepEqual(yield* h.warnings, []);
+
+        yield* h.endChild(child);
+        yield* h.endTurn(h.lead);
+        const [first, wake] = yield* h.runs(h.lead);
+        assert.deepEqual(wake?.agentTeam, careful);
+        assert.equal(wake?.agentTeamTaskRunId, first?.id);
+        assert.include(h.prompts(h.lead)[1], "Required: `review`");
+        assert.deepEqual(yield* h.warnings, []);
+
+        yield* h.startTurn(h.lead, "Now the exporter.");
+        yield* h.endTurn(h.lead);
+        yield* h.startTurn(h.lead, "And the docs.");
+        yield* h.endTurn(h.lead);
+        const prompts = h.prompts(h.lead);
+        assert.include(prompts[2], "no longer apply");
+        assert.equal(prompts[3], "And the docs.");
+        assert.deepEqual(yield* h.warnings, []);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a turn that has yet to take its team delegates nothing new", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-unsettled");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const request = { task: "Look around.", clientRequestId: "look-1" };
+        const { child, taskId } = yield* h.delegate(request);
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+        yield* h.endTurn(h.lead);
+
+        yield* h.choose("careful");
+        const running = yield* h.providerTurnRunning(h.lead);
+        yield* h.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: h.commandId("unsettled"),
+          threadId: h.lead,
+          messageId: MessageId.make("message:unsettled"),
+          text: "Fix the exporter.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const run = (yield* h.runs(h.lead)).at(-1)!;
+        assert.isNull(run.startedAt);
+
+        const asLead = (tool: string, args: Record<string, unknown>) =>
+          h.invokeAs(h.lead, tool, args);
+        const delegated = yield* asLead("delegate_task", { task: "Anyone?", mode: "async" });
+        assert.include(refusedMessage(delegated), "still starting");
+        const followUp = yield* asLead("t3_thread_send", {
+          threadId: child,
+          message: "Look again.",
+          mode: "queue",
+        });
+        assert.include(refusedMessage(followUp), "still starting");
+        const direct = yield* h.orchestrator
+          .dispatch({
+            type: "delegated_task.request",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: h.commandId("unsettled-direct"),
+            parentThreadId: h.lead,
+            parentRunId: run.id,
+            parentNodeId: run.rootNodeId!,
+            task: "Anyone?",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          })
+          .pipe(Effect.flip);
+        assert.include("cause" in direct ? String(direct.cause) : "", "still starting");
+        const retried = yield* asLead("delegate_task", { ...request, mode: "async" });
+        assert.deepInclude(retried.structuredContent, { taskId });
+        assert.lengthOf((yield* h.orchestrator.getThreadProjection(h.lead)).subagents, 1);
+
+        yield* h.untilRunning(h.lead, running);
+        yield* h.delegate({ task: "Review the diff.", role: "review" });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a native fork or side chat of a Solo thread hears once that it is on Auto", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-fork");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const fork = (label: string, sourceThreadId: ThreadId, sideChat: boolean) =>
+          Effect.gen(function* () {
+            const targetThreadId = h.thread(label);
+            yield* h.orchestrator.dispatch({
+              type: "thread.fork",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: h.commandId("fork"),
+              sourceThreadId,
+              targetThreadId,
+              sourcePoint: { type: "latest_stable" },
+              ...(sideChat ? { sideChat } : {}),
+            });
+            return targetThreadId;
+          });
+        yield* h.create("plain");
+        yield* h.startTurn(h.thread("plain"), "Fix the importer.");
+        yield* h.endTurn(h.thread("plain"));
+        const clean = yield* fork("plain-fork", h.thread("plain"), false);
+        yield* h.startTurn(clean, "Try another way.");
+        assert.isNotNull(h.latestTurn(clean).turn.providerThread.forkedFrom);
+        assert.equal(h.prompts(clean)[0], "Try another way.");
+
+        yield* h.choose("solo");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        yield* h.endTurn(h.lead);
+        // The source's own choice by now says nothing about the history the fork took.
+        yield* h.choose("auto");
+        for (const sideChat of [false, true]) {
+          const forked = yield* fork(`solo-fork-${sideChat}`, h.lead, sideChat);
+          yield* h.startTurn(forked, "Try another way.");
+          assert.isNotNull(h.latestTurn(forked).turn.providerThread.forkedFrom);
+          yield* h.endTurn(forked, "The provider crashed.");
+          yield* h.startTurn(forked, "Try again.");
+          const { child } = yield* h.delegate({ task: "Look around." }, forked);
+          assert.equal(h.latestTurn(child).turn.runtimePolicy.runtimeMode, "full-access");
+          yield* h.endTurn(forked);
+          yield* h.startTurn(forked, "And the docs.");
+          const told = h.prompts(forked).map((prompt) => prompt.includes("no longer apply"));
+          assert.deepEqual(told, [true, true, false]);
+        }
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a task that ends without a required role warns once", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-required");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("careful");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        yield* h.endTurn(h.lead);
+        assert.match((yield* h.warnings).join(), /review \(not used\)/u);
+
+        yield* h.startTurn(h.lead, "Fix the exporter.");
+        const { child } = yield* h.delegate({ task: "Review the diff.", role: "review" });
+        yield* h.endTurn(h.lead);
+        assert.lengthOf(yield* h.warnings, 1);
+        yield* h.endChild(child, "The reviewer crashed.");
+        yield* h.endTurn(h.lead);
+        const warnings = yield* h.warnings;
+        assert.lengthOf(warnings, 2);
+        assert.match(warnings[1] ?? "", /review \(did not finish\)/u);
+        // It tells the user and starts nothing.
+        yield* h.worker.drain();
+        assert.lengthOf(yield* h.runs(h.lead), 3);
+
+        yield* h.settings.updateSettings({ agentTeams: [] });
+        yield* h.startTurn(h.lead, "Fix the docs.");
+        assert.include(h.prompts(h.lead).at(-1), "no longer exists");
+        const refused = yield* h.invokeAs(h.lead, "delegate_task", {
+          task: "Review the diff.",
+          role: "review",
+        });
+        assert.include(refusedMessage(refused), "no longer exists");
+        yield* h.endTurn(h.lead);
+        assert.include((yield* h.warnings).at(-1), "no longer exists");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("Solo starts no subagent work, and leaves commands alone", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* teamsHarness("agent-teams-solo");
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        assert.equal(h.prompts(h.lead)[0], "Fix the importer.");
+        const { child } = yield* h.delegate({ task: "Look around." });
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+        yield* h.endTurn(h.lead);
+
+        yield* h.choose("solo");
+        yield* h.startTurn(h.lead, "Finish alone.");
+        assert.include(h.prompts(h.lead).at(-1), "to Solo");
+        const delegated = yield* h.invokeAs(h.lead, "delegate_task", { task: "Look around." });
+        assert.include(refusedMessage(delegated), "to Solo");
+        const followUp = yield* h.invokeAs(h.lead, "t3_thread_send", {
+          threadId: child,
+          message: "Look again.",
+          mode: "queue",
+        });
+        assert.include(refusedMessage(followUp), "to Solo");
+        assert.lengthOf(yield* h.runs(child), 1);
+        yield* h.endTurn(h.lead);
+
+        yield* h.startTurn(h.lead, "/review main");
+        assert.equal(h.prompts(h.lead).at(-1), "/review main");
+        assert.deepEqual(yield* h.warnings, []);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});

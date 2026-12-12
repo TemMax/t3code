@@ -11,6 +11,7 @@ import {
   withMessageSenderNote,
   type CheckpointId,
   type MessageId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -80,10 +81,12 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { groupSummaryMember, groupTurnSummary } from "./GroupTurnSummary.ts";
 import { agentNotesContext } from "./AgentNotesContext.ts";
+import * as AgentTeams from "./agentTeam.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
@@ -449,6 +452,7 @@ export const layer: Layer.Layer<
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const deliveredGroupSummaries = yield* Ref.make(
       new Map<
         string,
@@ -578,6 +582,61 @@ export const layer: Layer.Layer<
       ),
     );
 
+    const bindAgentTeam = Effect.fn("ProviderTurnStartService.bindAgentTeam")(function* (
+      { agentTeamId }: OrchestrationV2AppThread,
+      input: Parameters<typeof AgentTeams.keptAgentTeam>[0],
+    ) {
+      const kept = AgentTeams.keptAgentTeam(input);
+      if (kept !== undefined || agentTeamId === undefined) return kept ?? {};
+      const { agentTeams } = yield* serverSettings.getSettings;
+      return AgentTeams.chosenAgentTeam(agentTeamId, agentTeams);
+    });
+
+    /**
+     * A fork starts on Auto, but a native one keeps what its source's agent was told. Only a thread
+     * that never chose a team is known to be clean; one that cannot be read is not.
+     */
+    const inheritsAgentTeam = Effect.fn("ProviderTurnStartService.inheritsAgentTeam")(function* (
+      thread: OrchestrationV2AppThread,
+    ) {
+      let origin = thread.forkedFrom;
+      while (origin?.type === "run") {
+        const source = yield* projectionStore
+          .getThread(origin.threadId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (source === undefined || source.agentTeamId !== undefined) return true;
+        origin = source.forkedFrom;
+      }
+      return false;
+    });
+
+    // Read from the parent's run, since the child's own records reach clients.
+    const loadMemberContext = Effect.fn("ProviderTurnStartService.loadMemberContext")(function* (
+      thread: OrchestrationV2AppThread,
+      run: OrchestrationV2Run,
+    ) {
+      const parentThreadId = thread.lineage.parentThreadId;
+      const taskId =
+        run.delegatedTaskId ??
+        (thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
+      if (
+        thread.lineage.relationshipToParent !== "subagent" ||
+        parentThreadId === null ||
+        taskId === undefined
+      ) {
+        return "";
+      }
+      const { subagents } = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentIds: [taskId],
+      });
+      const task = subagents.find((candidate) => candidate.id === taskId);
+      if (task?.role === undefined || task.runId === null) return "";
+      const parentRun = yield* projectionStore.getRun(parentThreadId, task.runId);
+      return AgentTeams.memberTeamContext(
+        parentRun?.agentTeam?.members.find((member) => member.role === task.role),
+      );
+    });
+
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
       readonly threadId: ThreadId;
@@ -658,6 +717,50 @@ export const layer: Layer.Layer<
               }),
               Effect.catchCause(() => Effect.undefined),
             ),
+        loadMissingTeamRoles: Effect.fn("ProviderTurnStartService.loadMissingTeamRoles")(
+          function* () {
+            const records = yield* projectionStore.getThreadRecords(
+              input.threadId,
+              ["runs", "subagents", "messages", "providerThreads"],
+              {
+                messageRoles: ["user"],
+                delegatedTaskMessagesOnly: true,
+                providerThreadsWithPendingBackgroundTasksOnly: true,
+              },
+            );
+            const run = records.runs.find((candidate) => candidate.id === input.runId);
+            // Work that will wake the agent leaves the task open, as a running member does.
+            if (
+              run === undefined ||
+              records.providerThreads.some((thread) =>
+                backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+              )
+            ) {
+              return [];
+            }
+            const missing = AgentTeams.missingTeamRoles({ ...records, run });
+            if (missing.length === 0) return [];
+            const notices = yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+              turnItemTypes: ["system_notice"],
+            });
+            const noticeIds = new Set(notices.turnItems.map((item) => item.id));
+            return missing
+              .map(({ taskRunId, message }) => ({
+                id: idAllocator.derive.runSignalTurnItem({
+                  runId: taskRunId,
+                  signal: "agent-team-roles",
+                }),
+                message,
+              }))
+              .filter((notice) => !noticeIds.has(notice.id));
+          },
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to check an agent team's required roles", {
+              runId: input.runId,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as([])),
+          ),
+        ),
       };
     };
 
@@ -2555,10 +2658,36 @@ export const layer: Layer.Layer<
       };
       const runningRun: OrchestrationV2Run = {
         ...run,
+        ...(yield* bindAgentTeam(projection.thread, {
+          thread: projection.thread,
+          run,
+          runs: projection.runs,
+          message,
+        })),
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,
       };
+      const toldAgentTeam = AgentTeams.lastToldAgentTeam(
+        run,
+        projection.runs,
+        compactionMessageIds(),
+      );
+      const teamContext = slashCommand
+        ? ""
+        : [
+            AgentTeams.leadTeamContext(
+              runningRun,
+              toldAgentTeam === undefined &&
+                runningProviderThread.forkedFrom !== null &&
+                (yield* inheritsAgentTeam(projection.thread))
+                ? "inherited"
+                : toldAgentTeam,
+            ),
+            yield* loadMemberContext(projection.thread, run),
+          ]
+            .filter((part) => part !== "")
+            .join("\n\n");
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
@@ -2811,15 +2940,13 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [
+          const pendingContext = [
             notesContext,
             groupContext,
             delivery.context,
             sideChatContext,
             restartNote,
-          ]
-            .filter((part) => part !== "")
-            .join("\n\n");
+          ].filter((part) => part !== "");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
@@ -2832,7 +2959,14 @@ export const layer: Layer.Layer<
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
+          const prompted = pendingContext.length > 0 || missedAttachments.length > 0;
+          // The team never turns a resume into a prompt: the resumed turn already holds it.
+          const context = [
+            ...pendingContext,
+            ...(teamContext === "" || compact || (turnInput.resume && !prompted)
+              ? []
+              : [teamContext]),
+          ].join("\n\n");
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
@@ -3070,7 +3204,10 @@ export const layer: Layer.Layer<
         ),
       );
       const deliverySession =
-        carriesPendingContext || groupSummary !== undefined || pendingNotes.text !== ""
+        carriesPendingContext ||
+        groupSummary !== undefined ||
+        pendingNotes.text !== "" ||
+        teamContext !== ""
           ? makeDeliverySession(session, startWithHandoffs)
           : session;
       return runExecution.startRootRun({
@@ -3110,6 +3247,9 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
+        ...(slashCommand || !AgentTeams.usesNamedTeam(runningRun)
+          ? {}
+          : { loadMissingTeamRoles: runControls.loadMissingTeamRoles }),
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(

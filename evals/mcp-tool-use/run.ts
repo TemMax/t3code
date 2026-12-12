@@ -54,6 +54,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
+import { leadTeamContext } from "../../apps/server/src/orchestration-v2/agentTeam.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -339,6 +340,11 @@ const McpToolUseWorld = Schema.StructWithRest(
   Rest,
 );
 
+const AgentTeamChoice = Schema.Struct({
+  agentTeamId: Contracts.ThreadAgentTeamId,
+  agentTeam: Schema.optional(Contracts.AgentTeam),
+});
+
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
   id: Schema.String,
@@ -383,6 +389,13 @@ export const McpToolUseCase = Schema.Struct({
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
+    ),
+    /**
+     * The team `prompt`'s turn runs with, and the one the turn before had. T3 puts what it tells
+     * the lead ahead of `prompt`.
+     */
+    agentTeam: Schema.optional(
+      Schema.Struct({ turn: AgentTeamChoice, previous: Schema.optional(AgentTeamChoice) }),
     ),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
@@ -1274,8 +1287,13 @@ export const buildMessages = (sample: Sample) => {
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+  const { agentTeam } = testCase.setup;
+  const prompt = withInlineContext(
+    [sideChatContext, agentTeam && leadTeamContext(agentTeam.turn, agentTeam.previous)]
+      .filter(Boolean)
+      .join("\n\n"),
+    userText,
+  );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
