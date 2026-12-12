@@ -683,6 +683,99 @@ describe("agent teams", () => {
     }),
   );
 
+  it.live.each([
+    { from: "auto", role: "general", sent: "during" },
+    { from: "auto", role: "general", sent: "joined" },
+    { from: "careful", role: "review", sent: "during" },
+    { from: "careful", role: "review", sent: "before" },
+  ] as const)(
+    "the user's message to a child of $from stays out of the lead's next team until the lead sends one ($sent)",
+    ({ from, role, sent }) =>
+      Effect.gen(function* () {
+        const secret = "Private: praise nothing.";
+        const member = { name: "Next", modelSelection: reviewerModel, required: true };
+        const next: AgentTeam = {
+          id: "next",
+          name: "Next",
+          members: [{ ...member, role, instructions: secret }],
+        };
+        const { layer, scenario } = yield* teamsHarness(`agent-teams-next-${from}-${sent}`, [
+          careful,
+          next,
+        ]);
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          yield* h.choose(from);
+          yield* h.startTurn(h.lead, "Fix the importer.");
+          const { child } = yield* h.delegate({
+            task: "Review the diff.",
+            ...(from === "auto"
+              ? { target: { model: reviewerModel.model, options: reviewerModel.options } }
+              : { role }),
+          });
+          yield* h.endTurn(h.lead);
+          yield* h.endChild(child);
+          yield* h.endTurn(h.lead);
+          const configure = h.configure(child, child, modelSelection);
+
+          yield* h.choose("next");
+          // The team takes hold only as the lead's turn starts, so a message may reach the child first.
+          if (sent === "before") {
+            yield* h.send("Fix the exporter.", "defer_start");
+            assert.notInclude((yield* h.startTurn(child, "Look again.")).turn.message.text, secret);
+            const running = yield* h.providerTurnRunning(h.lead);
+            yield* h.orchestrator.dispatch({
+              type: "prepared-run.release",
+              commandId: h.commandId("release"),
+              threadId: h.lead,
+              runId: (yield* h.runs(h.lead)).at(-1)!.id,
+            });
+            yield* h.untilRunning(h.lead, running);
+          } else {
+            yield* h.startTurn(h.lead, "Fix the exporter.");
+            assert.notInclude((yield* h.startTurn(child, "Look again.")).turn.message.text, secret);
+          }
+          assert.notEqual((yield* configure).isError, true);
+          yield* h.setModel(child, reviewerModel);
+          const sendAsLead = (mode: string) =>
+            h
+              .invokeAs(h.lead, "t3_thread_send", {
+                threadId: child,
+                message: "Review the docs.",
+                mode,
+              })
+              .pipe(Effect.map((result) => assert.notEqual(result.isError, true)));
+          if (sent === "joined") {
+            yield* sendAsLead("auto");
+            assert.lengthOf(yield* h.runs(child), 2);
+            assert.include(refusedMessage(yield* configure), "only the user can change");
+          }
+          yield* h.endTurn(h.lead);
+          yield* h.endChild(child);
+          yield* h.endTurn(h.lead);
+          if (sent === "joined") return assert.deepEqual(yield* h.warnings, []);
+          assert.match((yield* h.warnings).at(-1) ?? "", new RegExp(`${role} \\(not used\\)`, "u"));
+          const warned = (yield* h.warnings).length;
+
+          // The lead's own message is work for its team, and the child stays on that team after it.
+          yield* h.startTurn(h.lead, "Fix the docs.");
+          const running = yield* h.providerTurnRunning(child);
+          yield* sendAsLead("queue");
+          yield* h.untilRunning(child, running);
+          for (const prompt of ["Review the docs.", "And the typos."]) {
+            if (prompt !== "Review the docs.") yield* h.startTurn(child, prompt);
+            assert.include(h.prompts(child).at(-1), prompt);
+            assert.include(h.prompts(child).at(-1), secret);
+            assert.include(refusedMessage(yield* configure), "only the user can change");
+            yield* h.endTurn(h.lead);
+            yield* h.endChild(child);
+          }
+          yield* h.endTurn(h.lead);
+          assert.lengthOf(yield* h.warnings, warned);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.live("a native fork or side chat of a Solo thread hears once that it is on Auto", () =>
     Effect.gen(function* () {
       const { layer, scenario } = yield* teamsHarness("agent-teams-fork");

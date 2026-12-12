@@ -1237,6 +1237,11 @@ export const OrchestrationV2Subagent = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   /** The role the parent delegated this task to. A newer server's unknown role reads as absent. */
   role: ForwardCompatibleOptional(OrchestratorMcpTaskRole),
+  /**
+   * The team whose lead gave the child this role. `runId` cannot tell: a follow-up from anyone else
+   * goes to the parent's current run, which may lead another team or have yet to take one.
+   */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   /** The parent asked for this result at once instead of with its other delegates' results. */

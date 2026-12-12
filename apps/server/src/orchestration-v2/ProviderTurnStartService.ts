@@ -632,11 +632,11 @@ export const layer: Layer.Layer<
         subagentIds: [taskId],
       });
       const task = subagents.find((candidate) => candidate.id === taskId);
-      if (task?.role === undefined || task.runId === null) return "";
+      if (task?.agentTeamId === undefined || task.runId === null) return "";
       const parentRun = yield* projectionStore.getRun(parentThreadId, task.runId);
-      return AgentTeams.memberTeamContext(
-        parentRun?.agentTeam?.members.find((member) => member.role === task.role),
-      );
+      return parentRun === undefined
+        ? ""
+        : AgentTeams.memberTeamContext(AgentTeams.taskMember(task, parentRun));
     });
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.

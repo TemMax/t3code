@@ -160,6 +160,7 @@ import {
   delegationRefusal,
   memberModelChangeRefusal,
   refuseTeamMismatch,
+  taskMember,
   usesNamedTeam,
 } from "./agentTeam.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
@@ -11979,24 +11980,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       // The tool checks first with more to say; this holds for clients that dispatch the command.
-      const role =
-        (yield* refuseTeamMismatch({
-          run: parentRun,
-          parent: parentProjection.thread,
-          providers: providerRegistry.getProviders,
-          role: command.role,
-          modelSelection: command.modelSelection,
-          runtimeMode: command.runtimeMode,
-        }).pipe(
-          Effect.mapError(
-            ({ message }) =>
-              new OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause: message,
-              }),
-          ),
-        )) ?? command.role;
+      const memberRole = yield* refuseTeamMismatch({
+        run: parentRun,
+        parent: parentProjection.thread,
+        providers: providerRegistry.getProviders,
+        role: command.role,
+        modelSelection: command.modelSelection,
+        runtimeMode: command.runtimeMode,
+      }).pipe(
+        Effect.mapError(
+          ({ message }) =>
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: message,
+            }),
+        ),
+      );
+      const role = memberRole ?? command.role;
 
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -12062,6 +12063,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(role === undefined ? {} : { role }),
+        ...(memberRole === undefined ? {} : { agentTeamId: parentRun.agentTeamId }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
         status: "running",
@@ -12251,7 +12253,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /**
    * A lead's message to its child is delegation too, so it runs as the team's member, whatever the
-   * child was switched to since. The user's, or a sibling's, is not the lead's doing.
+   * child was switched to since. The user's, or a sibling's, is not the lead's doing. Returns the
+   * member the child works as from now on, when the message makes it one.
    */
   const holdLeadMessageToTeam = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
@@ -12304,7 +12307,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause,
       });
     let teamRun = currentRun;
-    if (task.result === null && task.cancelledRunId === undefined) {
+    const openTask = task.result === null && task.cancelledRunId === undefined;
+    if (openTask) {
       // Open work stays with the team that started it. The lead's turn since then only decides
       // whether it may add a turn to that work.
       const refusal = startsRun ? delegationRefusal(parent.thread, currentRun) : undefined;
@@ -12329,7 +12333,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : (command.modelSelection ?? child.modelSelection),
       runtimeMode: child.runtimeMode,
     }).pipe(Effect.mapError((error) => refused(error.message)));
-    if (role === undefined || message.followsThreadSelection === undefined) return;
+    if (role === undefined) return;
+    const member = { role, agentTeamId: teamRun.agentTeamId };
+    if (openTask && !startsRun && task.agentTeamId !== member.agentTeamId) {
+      // The lead joined work somebody else gave the child, so it is the team's work from here.
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "subagent.updated",
+        threadId: command.senderThreadId,
+        ...(task.runId === null ? {} : { runId: task.runId }),
+        nodeId: task.id,
+        occurredAt: message.createdAt,
+        payload: { ...task, ...member, updatedAt: message.createdAt },
+      });
+    }
+    if (message.followsThreadSelection === undefined) return member;
     // Queued, it would start on whatever the child is set to by then.
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = message;
     yield* emit(
@@ -12344,6 +12364,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: message.createdAt,
       payload: pinnedMessage,
     });
+    return member;
   });
 
   /**
@@ -12381,10 +12402,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (task.result === null && task.cancelledRunId === undefined);
         if (task.origin !== "app_owned" || task.runId === null || !unfinished) continue;
         const startedBy = yield* projectionStore.getRun(parentThreadId, task.runId);
+        const member = startedBy === undefined ? undefined : taskMember(task, startedBy);
         const refusal =
-          startedBy === undefined
+          member === undefined
             ? undefined
-            : memberModelChangeRefusal(parent.thread, startedBy, task.role, command.modelSelection);
+            : memberModelChangeRefusal(member, command.modelSelection);
         if (refusal !== undefined) return refusal;
       }
       return undefined;
@@ -12401,6 +12423,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const recordSubagentFollowup = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    leadMember?: Pick<OrchestrationV2Subagent, "role" | "agentTeamId">,
   ) {
     if (!mayStartSubagentFollowup(command)) return;
     const pending = yield* Ref.get(events);
@@ -12428,30 +12451,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     const run = yield* dispatchedRun(pending, command.threadId, message.runId);
     if (run === undefined || run.delegatedTaskId !== undefined) return;
+    const { runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"])
+      .pipe(mapDispatchError(command));
+    const { providerThreads } =
+      command.notification === undefined
+        ? { providerThreads: [] }
+        : yield* projectionStore
+            .getThreadRecords(command.threadId, ["providerThreads"])
+            .pipe(mapDispatchError(command));
+    const workRunIds = new Set(
+      providerThreads.flatMap((thread) =>
+        (thread.pendingBackgroundTasks ?? []).flatMap((task) =>
+          task.runId !== undefined && backgroundWorkHoldsCompletion([task]) ? [task.runId] : [],
+        ),
+      ),
+    );
+    const followups = runs
+      .filter((row) => row.id !== run.id && row.delegatedTaskId !== undefined)
+      .toSorted((a, b) => b.ordinal - a.ordinal);
     // A wake continues the follow-up whose run started the held work, else the latest, while it
     // is open, as it continues the original task.
-    const latestFollowupId =
-      command.notification === undefined
-        ? undefined
-        : yield* Effect.gen(function* () {
-            const records = yield* projectionStore
-              .getThreadRecords(command.threadId, ["runs", "providerThreads"])
-              .pipe(mapDispatchError(command));
-            const workRunIds = new Set(
-              records.providerThreads.flatMap((thread) =>
-                (thread.pendingBackgroundTasks ?? []).flatMap((task) =>
-                  task.runId !== undefined && backgroundWorkHoldsCompletion([task])
-                    ? [task.runId]
-                    : [],
-                ),
-              ),
-            );
-            const followups = records.runs
-              .filter((row) => row.id !== run.id && row.delegatedTaskId !== undefined)
-              .toSorted((a, b) => b.ordinal - a.ordinal);
-            return (followups.find((row) => workRunIds.has(row.id)) ?? followups[0])
-              ?.delegatedTaskId;
-          });
+    const latestFollowupId = (followups.find((row) => workRunIds.has(row.id)) ?? followups[0])
+      ?.delegatedTaskId;
     const parent = yield* projectionStore
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
         // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
@@ -12470,15 +12492,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
     if (original === undefined || original.result === null) return;
-    const openFollowup = parent.subagents.find(
+    const latestFollowup = parent.subagents.find(
       (task) =>
         task.id === latestFollowupId &&
         task.origin === "app_owned" &&
-        task.childThreadId === child.id &&
-        task.cancelledRunId === undefined &&
-        task.result === null,
+        task.childThreadId === child.id,
     );
-    if (openFollowup !== undefined) {
+    if (
+      command.notification !== undefined &&
+      latestFollowup?.cancelledRunId === undefined &&
+      latestFollowup?.result === null
+    ) {
       yield* emit(
         events,
         command,
@@ -12487,7 +12511,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: child.id,
         runId: run.id,
         occurredAt: message.createdAt,
-        payload: { ...run, delegatedTaskId: openFollowup.id },
+        payload: { ...run, delegatedTaskId: latestFollowup.id },
       });
       return;
     }
@@ -12499,8 +12523,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    // Only the lead makes the child a member; anyone else's message leaves it what it last was.
+    const { role, agentTeamId } = leadMember ?? latestFollowup ?? original;
     const task: OrchestrationV2Subagent = {
       ...original,
+      role,
+      agentTeamId,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -18994,8 +19022,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
-        yield* holdLeadMessageToTeam(dispatched, events).pipe(mapDispatchError(command));
-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        const leadMember = yield* holdLeadMessageToTeam(dispatched, events).pipe(
+          mapDispatchError(command),
+        );
+        yield* recordSubagentFollowup(dispatched, events, leadMember).pipe(
+          mapDispatchError(command),
+        );
         break;
       }
       case "notification.delivery.accept":

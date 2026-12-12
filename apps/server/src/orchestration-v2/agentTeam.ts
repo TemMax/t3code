@@ -163,6 +163,18 @@ export function leadTeamContext(
   ]);
 }
 
+/**
+ * The member a task's child works as for `owner`, the run the task reports to, or undefined when
+ * it is not that team's work.
+ */
+export const taskMember = (
+  task: Pick<OrchestrationV2Subagent, "role" | "agentTeamId">,
+  owner: RunAgentTeam,
+): AgentTeamMember | undefined =>
+  task.agentTeamId !== undefined && task.agentTeamId === owner.agentTeamId
+    ? owner.agentTeam?.members.find((member) => member.role === task.role)
+    : undefined;
+
 /** The member's own instructions, for its child alone. The lead and clients never see them. */
 export function memberTeamContext(member: AgentTeamMember | undefined): string {
   if (!member?.instructions) return "";
@@ -258,16 +270,11 @@ export function conflictsWithMember(
 export const memberConflictRefusal = (member: AgentTeamMember) =>
   `The \`${member.role}\` member of this thread's agent team runs ${member.modelSelection.model} on ${member.modelSelection.instanceId} with its own options, which only the user can change. Call delegate_task with this role and no target.`;
 
-/** Why an agent may not set `modelSelection` on a thread still doing the work `run` gave to `role`. */
+/** Why an agent may not set `modelSelection` on a thread still working as `member`. */
 export function memberModelChangeRefusal(
-  thread: Pick<OrchestrationV2AppThread, "agentTeamId">,
-  run: RunAgentTeam & Pick<OrchestrationV2Run, "startedAt">,
-  role: OrchestratorMcpTaskRole | undefined,
+  member: AgentTeamMember,
   modelSelection: ModelSelection,
 ): string | undefined {
-  const delegation = teamDelegation(thread, run, role);
-  if (delegation.type !== "member") return undefined;
-  const { member } = delegation;
   return modelSelectionsEqual(modelSelection, member.modelSelection)
     ? undefined
     : `This thread has unfinished work as the \`${member.role}\` member of an agent team. Until that ends it runs ${member.modelSelection.model} on ${member.modelSelection.instanceId} with its own options, which only the user can change.`;
@@ -355,7 +362,14 @@ export const refuseTeamMismatch = Effect.fn("orchestrationV2.refuseTeamMismatch"
 
 type RoleTask = Pick<
   OrchestrationV2Subagent,
-  "id" | "runId" | "origin" | "role" | "status" | "modelSelection" | "completionDelivery"
+  | "id"
+  | "runId"
+  | "origin"
+  | "role"
+  | "agentTeamId"
+  | "status"
+  | "modelSelection"
+  | "completionDelivery"
 >;
 
 /**
@@ -415,7 +429,7 @@ export function missingTeamRoles(input: {
       if (!member.required) return [];
       const taken = tasks.filter(
         (task) =>
-          task.role === member.role &&
+          taskMember(task, taskRun) === member &&
           task.modelSelection !== undefined &&
           modelSelectionsEqual(task.modelSelection, member.modelSelection),
       );

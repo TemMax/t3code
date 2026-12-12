@@ -47,6 +47,7 @@ const task = (
   runId: runId(owner),
   origin: "app_owned" as const,
   role: "review" as const,
+  agentTeamId: team.id,
   status,
   modelSelection,
   ...(completionDelivery === undefined ? {} : { completionDelivery }),
