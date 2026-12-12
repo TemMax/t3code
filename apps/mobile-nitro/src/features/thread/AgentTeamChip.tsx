@@ -92,26 +92,27 @@ export function AgentTeamChip(props: {
       ? theme.muted
       : theme.foreground;
 
+  const teamGroup = m(msg("Agent team"));
   const items: ReadonlyArray<MenuItem> = [
     {
       id: AUTO_AGENT_TEAM_ID,
       title: autoLabel,
       subtitle: m(msg("The agent picks its own helpers")),
-      group: "team",
+      group: teamGroup,
       on: currentId === AUTO_AGENT_TEAM_ID,
     },
     {
       id: SOLO_AGENT_TEAM_ID,
       title: soloLabel,
       subtitle: m(msg("The agent works alone")),
-      group: "team",
+      group: teamGroup,
       on: currentId === SOLO_AGENT_TEAM_ID,
     },
     ...teams.map((team) => ({
       id: team.id,
       title: team.name,
       subtitle: describeTeam(team),
-      group: "team",
+      group: teamGroup,
       on: team.id === currentId,
       disabled: team.id !== currentId && leadUnavailable(team),
     })),
@@ -119,7 +120,7 @@ export function AgentTeamChip(props: {
       id: "settings:agent-teams",
       title: m(msg("Set up teams")),
       subtitle: m(msg("On web or desktop: Settings → Agent Teams")),
-      group: "settings",
+      group: m(msg("Settings")),
       on: false,
       disabled: true,
     },
