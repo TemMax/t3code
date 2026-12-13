@@ -844,6 +844,7 @@ export function NewTaskFlowProvider(
         managedPolicy,
       ),
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(draft.agentTeamId === undefined ? {} : { agentTeamId: draft.agentTeamId }),
       creation: {
         projectId: selectedProject.id,
         projectTitle: selectedProject.title,

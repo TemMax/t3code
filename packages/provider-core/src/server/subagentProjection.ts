@@ -69,6 +69,8 @@ export function makeSubagentChildThread(input: {
     // The parent asked its lead, not its subagents.
     leadQuestionAskedAt: _leadQuestionAskedAt,
     leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
+    // The team choice is the parent's; a child starts on Auto.
+    agentTeamId: _agentTeamId,
     ...inherited
   } = input.parentThread;
   return {

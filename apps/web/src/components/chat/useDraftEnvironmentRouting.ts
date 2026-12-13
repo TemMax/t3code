@@ -1,6 +1,7 @@
 import { msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
+import { AUTO_AGENT_TEAM_ID, resolveAgentTeamChoice, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -66,6 +67,8 @@ interface DraftEnvironmentRoutingInput {
   readonly activeProjectIsScratch: boolean;
   readonly projectGroupingSettings: ReturnType<typeof selectProjectGroupingSettings>;
   readonly sendInFlightRef: { readonly current: boolean };
+  /** The team picked for the draft. Teams belong to one machine, so a named one keeps it there. */
+  readonly agentTeamId: string | undefined;
 }
 
 // Multiple-model selections are kept per route, so a draft moving machine takes them along.
@@ -118,6 +121,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     activeProjectIsScratch,
     projectGroupingSettings,
     sendInFlightRef,
+    agentTeamId,
   } = input;
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const getDraftSession = useComposerDraftStore((store) => store.getDraftSession);
@@ -131,12 +135,27 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
   const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
+  const teamChoiceOn = (environmentId: EnvironmentId | undefined) =>
+    resolveAgentTeamChoice(
+      agentTeamId,
+      (environmentId && environmentById.get(environmentId)?.serverConfig) || null,
+    ).kind;
+  /** Whether the draft's pick means the same on that machine. */
+  const keepsTeamChoice = (environmentId: EnvironmentId) => {
+    if (agentTeamId === undefined || agentTeamId === AUTO_AGENT_TEAM_ID) return true;
+    const choice = teamChoiceOn(environmentId);
+    if (choice === "off") return teamChoiceOn(draftThread?.environmentId) === "off";
+    return agentTeamId === SOLO_AGENT_TEAM_ID
+      ? choice === "solo"
+      : environmentId === draftThread?.environmentId;
+  };
   const loadBalancingCandidates = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&
+            keepsTeamChoice(candidate.environmentId) &&
             (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
             referencedThreadContexts.every(
               (record) => record.environmentId === candidate.environmentId,

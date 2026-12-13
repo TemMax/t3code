@@ -43,6 +43,7 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
+import { agentTeamBlockReason, offersAgentTeams } from "../lib/agentTeams";
 import { randomHex } from "../lib/uuid";
 import {
   describeUnavailableModelSelection,
@@ -85,6 +86,7 @@ import {
   type ThreadOutboxCommandStage,
   type ThreadOutboxFailureAction,
 } from "./thread-outbox-model";
+import { releaseAppliedThreadAgentTeam } from "./thread-agent-team-selection";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
 import {
   appendComposerDraftAttachments,
@@ -317,6 +319,25 @@ function isQueuedMessagePayloadCurrent(
   );
 }
 
+function anotherQueuedMessageSetsAgentTeam(message: QueuedThreadMessage): boolean {
+  const queue = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
+    scopedThreadKey(message.environmentId, message.threadId)
+  ];
+  return (queue ?? []).some(
+    (candidate) => candidate.messageId !== message.messageId && candidate.agentTeamId !== undefined,
+  );
+}
+
+/** A sent message's team, unless its draft holds one: that was picked after the message left. */
+function restoredAgentTeam(
+  draftKey: string,
+  { agentTeamId }: QueuedThreadMessage,
+): { readonly agentTeamId?: string } {
+  return agentTeamId === undefined || getComposerDraftSnapshot(draftKey).agentTeamId !== undefined
+    ? {}
+    : { agentTeamId };
+}
+
 const forgetCloudQueuedMessage = (queuedMessage: QueuedThreadMessage) =>
   storage("forget-sign-out-snapshot", queuedMessage.messageId, () =>
     removeDeliveredCloudQueuedMessage(queuedMessage),
@@ -440,6 +461,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
         ...(kept.modelSelection !== undefined ? { modelSelection: kept.modelSelection } : {}),
         ...(kept.runtimeMode !== undefined ? { runtimeMode: kept.runtimeMode } : {}),
         ...(kept.interactionMode !== undefined ? { interactionMode: kept.interactionMode } : {}),
+        ...restoredAgentTeam(draftKey, kept),
       });
       // Flush before removal: append only schedules persistence, leaving the queue as the sole durable copy.
       yield* storage("flush-drafts", kept.messageId, () => flushComposerDrafts());
@@ -549,6 +571,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...restoredAgentTeam(draftKey, queuedMessage),
         ...(queuedMessage.creation
           ? {
               workspaceSelection: {
@@ -902,6 +925,15 @@ export function createThreadOutboxDelivery(): {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
 
+    const agentTeamId = queuedMessage.agentTeamId;
+    const teamBlockReason = agentTeamBlockReason(
+      serverConfig,
+      agentTeamId ?? thread.source.agentTeamId,
+    );
+    if (teamBlockReason !== null) {
+      return yield* restoreQueuedMessage(queuedMessage, teamBlockReason);
+    }
+
     if (settings.runtimeMode !== thread.runtimeMode) {
       if (!hasAccess()) return;
       const runtimeResult = yield* deliveryCommand(threadEnvironment.setRuntimeMode, {
@@ -941,6 +973,36 @@ export function createThreadOutboxDelivery(): {
           return yield* restoreQueuedMessage(queuedMessage, failure.message);
         }
         return yield* retryDelivery;
+      }
+    }
+
+    // Always sent: the shell can still show the choice an earlier command is replacing.
+    // Read again, as teams may have been turned off since; the draft then keeps its pick.
+    const teamConfig = appAtomRegistry.get(
+      serverEnvironment.configValueAtom(queuedMessage.environmentId),
+    );
+    if (!teamConfig) return yield* retryDelivery;
+    if (agentTeamId !== undefined && offersAgentTeams(teamConfig)) {
+      if (!hasAccess()) return;
+      const teamResult = yield* deliveryCommand(threadEnvironment.updateMetadata, {
+        environmentId: queuedMessage.environmentId,
+        input: {
+          commandId: settingsCommandId(queuedMessage, "agent-team"),
+          threadId: queuedMessage.threadId,
+          agentTeamId,
+        },
+      });
+      if (AsyncResult.isFailure(teamResult)) {
+        if (!hasAccess()) return;
+        const failure = reportCommandFailure(queuedMessage, teamResult, "settings-sync");
+        if (failure?.action === "restore") {
+          return yield* restoreQueuedMessage(queuedMessage, failure.message);
+        }
+        return yield* retryDelivery;
+      }
+      // While another message can still change the team, the draft's equal pick may be the newest.
+      if (!anotherQueuedMessageSetsAgentTeam(queuedMessage)) {
+        releaseAppliedThreadAgentTeam(queuedMessage, agentTeamId, teamResult.value.sequence);
       }
     }
 
@@ -1112,6 +1174,10 @@ export function createThreadOutboxDelivery(): {
     if (runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
+    const teamBlockReason = agentTeamBlockReason(serverConfig, queuedMessage.agentTeamId);
+    if (teamBlockReason !== null) {
+      return yield* restoreQueuedMessage(queuedMessage, teamBlockReason);
+    }
     // Waiting on the shared upload is the one part of a send that may be cut short.
     const preparedExit = yield* Effect.exit(
       Effect.interruptible(prepareQueuedMessageAttachments(queuedMessage)),
@@ -1206,6 +1272,10 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    // The upload and the checkout can outlast the setting this send started with.
+    const teamsOn = offersAgentTeams(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(queuedMessage.environmentId)),
+    );
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -1229,6 +1299,9 @@ export function createThreadOutboxDelivery(): {
         modelSelection: sendSettings.modelSelection,
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
+        ...(teamsOn && queuedMessage.agentTeamId !== undefined
+          ? { agentTeamId: queuedMessage.agentTeamId }
+          : {}),
         workspaceMode: workspace.workspaceMode,
         branch: workspace.branch,
         worktreePath: workspace.worktreePath,

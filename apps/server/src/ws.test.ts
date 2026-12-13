@@ -22,6 +22,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -2340,6 +2341,79 @@ it.effect("streams prompt stash summaries only to operators who opt in", () =>
     assert.equal((yield* withoutScope.next).type, "settingsUpdated");
     assert.equal((yield* withoutFlag.next).type, "settingsUpdated");
     assert.isFalse(subscribed);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
+  ),
+);
+
+it.effect("a thread launch over RPC carries its team choice", () =>
+  Effect.gen(function* () {
+    const launched = yield* Deferred.make<ThreadLaunchService.ThreadLaunchInput>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ enqueueCommand: (effect) => effect }),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        resolveClientWorkspaceStrategy: () => Effect.succeed({ type: "root" }),
+        checkWorktreeBase: () => Effect.void,
+        launch: (input) => Deferred.succeed(launched, input).pipe(Effect.andThen(Effect.never)),
+      }),
+    );
+    const launchRpcs = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+          typeof ORCHESTRATION_V2_WS_METHODS.launchThread
+        > => tag !== ORCHESTRATION_V2_WS_METHODS.launchThread,
+      ),
+    );
+    const client = yield* RpcTest.makeClient(launchRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("team-launch-test"),
+            subject: "team-launch-test",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        ),
+      ),
+    );
+    yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+      commandId: CommandId.make("launch-with-team"),
+      projectId: ProjectId.make("project"),
+      title: "Team thread",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      agentTeamId: "team-web",
+    }).pipe(Effect.forkScoped);
+    assert.equal((yield* Deferred.await(launched)).agentTeamId, "team-web");
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

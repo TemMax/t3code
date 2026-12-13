@@ -374,6 +374,20 @@ export function waitForThreadShell(ref: ScopedThreadRef, timeoutMs = 5_000): Pro
   });
 }
 
+/** Waits for the live store to show a saved team; the save's reply arrives before the shell stream. */
+export function waitForThreadAgentTeam(
+  ref: ScopedThreadRef,
+  agentTeamId: string,
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  return waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentThreadShells.threadShellAtom(ref),
+    predicate: (thread) => thread?.source.agentTeamId === agentTeamId,
+    timeoutMs,
+  });
+}
+
 /** Waits for removal from the live store; delete replies arrive before the shell stream. */
 export function waitForThreadShellRemoval(
   ref: ScopedThreadRef,

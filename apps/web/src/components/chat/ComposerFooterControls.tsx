@@ -290,7 +290,7 @@ export function ComposerModelPicker({
     instanceId: ProviderInstanceId,
     model: string,
     options?: { focusComposer?: boolean },
-  ) => void;
+  ) => boolean;
 }) {
   const { instanceEntries, modelOptionsByInstance } = pickerProps;
   const toggleModel = (instanceId: ProviderInstanceId, model: string) => {

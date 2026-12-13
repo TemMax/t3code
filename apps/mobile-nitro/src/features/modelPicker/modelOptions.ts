@@ -96,13 +96,12 @@ export function buildModelOptions(
 // providers.
 const modelOptionsCache = new WeakMap<ServerConfig, Map<string, ReadonlyArray<ModelOption>>>();
 
-function computeModelOptions(
+function isProviderUsable(
   config: ServerConfig | null,
-  current: ModelSelection | null,
+  provider: Provider,
   projectId: ProjectId | null,
-): ReadonlyArray<ModelOption> {
-  const options = new Map<string, ModelOption>();
-  const usable = (provider: Provider) =>
+): boolean {
+  return (
     (!isProviderDriverKind(provider.driver) ||
       isManagedDriverAllowed(config?.managedPolicy, provider.driver)) &&
     (config?.settings
@@ -110,10 +109,34 @@ function computeModelOptions(
       : provider.enabled) &&
     provider.installed &&
     provider.auth.status !== "unauthenticated" &&
-    !(provider.driver === "antigravity" && provider.availability === "unavailable");
+    !(provider.driver === "antigravity" && provider.availability === "unavailable")
+  );
+}
 
+/** Whether a saved selection, such as a team member's, names a provider this project can run. */
+export function isModelSelectionUsable(
+  config: ServerConfig,
+  selection: ModelSelection,
+  projectId: ProjectId | null,
+): boolean {
+  const provider = config.providers.find(
+    (candidate) => candidate.instanceId === selection.instanceId,
+  );
+  return (
+    provider !== undefined &&
+    isProviderUsable(config, provider, projectId) &&
+    !isModelSelectionUnavailable(config, selection, projectId)
+  );
+}
+
+function computeModelOptions(
+  config: ServerConfig | null,
+  current: ModelSelection | null,
+  projectId: ProjectId | null,
+): ReadonlyArray<ModelOption> {
+  const options = new Map<string, ModelOption>();
   for (const provider of config?.providers ?? []) {
-    if (!usable(provider)) continue;
+    if (!isProviderUsable(config, provider, projectId)) continue;
     const providerLabel = resolveProviderInstanceDisplayName({
       instanceId: provider.instanceId,
       driver: provider.driver,

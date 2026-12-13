@@ -1,4 +1,10 @@
-import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "@t3tools/client-runtime/providerSkills";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  createProviderWorkspaceSnapshotRefreshAtomFamily,
+  isProviderWorkspaceSnapshotScanning,
+} from "@t3tools/client-runtime/providerSkills";
+import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 
 import { serverEnvironment } from "./server.ts";
 
@@ -10,3 +16,19 @@ export const providerWorkspaceSnapshotRefresh = createProviderWorkspaceSnapshotR
   providers: serverEnvironment.providersValueAtom,
   refreshProviders: serverEnvironment.refreshProviders,
 });
+
+const NOT_SCANNING = Atom.make(undefined);
+
+/** Whether the skills of the provider's checkout may still arrive. */
+export function useWorkspaceSkillsScanning(
+  environmentId: EnvironmentId,
+  instanceId: ProviderInstanceId | undefined,
+  cwd: string | null,
+): boolean {
+  return useAtomValue(
+    cwd && instanceId
+      ? providerWorkspaceSnapshotRefresh({ environmentId, instanceId, cwd })
+      : NOT_SCANNING,
+    isProviderWorkspaceSnapshotScanning,
+  );
+}

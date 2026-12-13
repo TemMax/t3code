@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { AgentTeamStep, OrchestratorMcpTaskRole } from "./agentTeam.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -145,16 +146,6 @@ export const OrchestratorMcpInteractionMode = Schema.Union([
 ]);
 export type OrchestratorMcpInteractionMode = typeof OrchestratorMcpInteractionMode.Type;
 
-export const OrchestratorMcpTaskRole = Schema.Literals([
-  "implementation",
-  "research",
-  "review",
-  "design",
-  "test",
-  "general",
-]);
-export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
-
 export const OrchestratorMcpDelegatedTaskStatus = Schema.Literals([
   "queued",
   "starting",
@@ -184,6 +175,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
+  // As JSON text too, from the providers that send `target` that way.
+  teamStep: Schema.optional(
+    Schema.Union([AgentTeamStep, Schema.fromJsonString(AgentTeamStep)]).annotate({
+      description:
+        "Agent team only: where this task stands in your plan. The user sees it; T3 starts and orders nothing by it. `key`: short id, kept on a repeat (64 characters). `reason`: why this role does it (280 characters).",
+    }),
+  ),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:

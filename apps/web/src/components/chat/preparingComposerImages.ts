@@ -201,7 +201,8 @@ function composerSendSettingsChanged(
     modelsChanged ||
     (before?.activeProvider ?? null) !== (after?.activeProvider ?? null) ||
     (before?.runtimeMode ?? null) !== (after?.runtimeMode ?? null) ||
-    (before?.interactionMode ?? null) !== (after?.interactionMode ?? null)
+    (before?.interactionMode ?? null) !== (after?.interactionMode ?? null) ||
+    before?.agentTeamId !== after?.agentTeamId
   );
 }
 

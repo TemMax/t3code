@@ -10,6 +10,7 @@ import type {
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
+import { agentTeamsEnabled } from "../../agentTeams";
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
@@ -31,12 +32,13 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsTeam } from "./ThreadDetailsTeam";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
-  THREAD_DETAILS_ITEMS,
+  threadDetailsMenuItems,
   type ThreadDetailsBlockId,
 } from "./threadDetailsItems";
 import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
@@ -111,6 +113,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const serverConfig = useServerConfigs().get(props.environmentId);
+  const teamsEnabled = agentTeamsEnabled(serverConfig);
+  const menuItems = threadDetailsMenuItems(teamsEnabled);
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
@@ -163,7 +167,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
-      contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
+      contentKey={`${order.join()}:${menuItems
+        .filter((item) => visible[item.id])
         .map((item) => item.id)
         .join()}`}
       onContextMenu={(event) => {
@@ -307,6 +312,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 showSideChats={visible.sideChats}
               />
             ) : null,
+          team:
+            !props.draftId && teamsEnabled && visible.team ? (
+              <ThreadDetailsTeam
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                compact={density !== "full"}
+              />
+            ) : null,
           tasks:
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
@@ -363,7 +376,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 align="start"
                 side="bottom"
               >
-                <ThreadDetailsItemsMenuItems />
+                <ThreadDetailsItemsMenuItems items={menuItems} />
               </MenuPopup>
             </Menu>
           </>

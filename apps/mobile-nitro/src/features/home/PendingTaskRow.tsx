@@ -5,9 +5,11 @@ import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { AUTO_AGENT_TEAM_ID } from "../../state/agentTeams.ts";
 import {
   holdQueuedChat,
   type PendingTask,
+  queuedChatTeamBlockReason,
   removeQueuedChat,
   retryQueuedChat,
 } from "../../state/threadOutbox.ts";
@@ -47,16 +49,19 @@ async function confirmDelete(task: PendingTask): Promise<boolean> {
 
 async function openTask(task: PendingTask, environmentLabel: string | null) {
   if (task.failure !== undefined) {
+    const teamBlocked = queuedChatTeamBlockReason(task) !== null;
     const index = await showAlert(mNow(msg("Could not start thread")), task.failure, [
       { title: mNow(msg("Cancel")), style: "cancel" },
       {
         title: mNow(msg({ context: "verb, deletes a pending task" })`Delete`),
         style: "destructive",
       },
-      { title: mNow(msg("Retry")) },
+      { title: teamBlocked ? mNow(msg("Use Auto")) : mNow(msg("Retry")) },
     ]);
     if (index === 1) await confirmDelete(task);
-    if (index === 2) await retryQueuedChat(task.messageId);
+    if (index === 2) {
+      await retryQueuedChat(task.messageId, teamBlocked ? AUTO_AGENT_TEAM_ID : undefined);
+    }
     return;
   }
   const index = await showAlert(

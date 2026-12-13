@@ -162,12 +162,12 @@ interface HarnessOptions {
 function makeHarness(options: HarnessOptions = {}) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
+  const layerServerSettings = ServerSettings.layerTest(options.serverSettings).pipe(Layer.orDie);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    { databaseLayer: layerDatabase, serverSettings: layerServerSettings, runEffectWorker: false },
   );
-  const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
   const layerThreadManagement = ThreadManagement.layer.pipe(
     Layer.provide(layerOrchestrator),
@@ -1019,6 +1019,39 @@ it.effect("a rejected initial message leaves no title change and no new thread",
       }
       assert.equal(rejected.operation, "create-thread");
       assert.isNull(yield* threads.getThreadShell(newThreadId));
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a launch sets the team on a new thread, and on an empty one it reuses", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness({ serverSettings: { enableAgentTeams: true } });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launch = (name: string, agentTeamId: string | undefined, reuseExistingThread = false) =>
+        launches.launch({
+          ...launchInput({
+            command: `launch:team:${name}:${reuseExistingThread}`,
+            thread: `thread:team:${name}`,
+            ...(reuseExistingThread ? { message: `Start ${name}` } : {}),
+          }),
+          ...(agentTeamId === undefined ? {} : { agentTeamId }),
+          reuseExistingThread,
+        });
+      const teamOf = (name: string) =>
+        threads
+          .getThreadProjection(ThreadId.make(`thread:team:${name}`))
+          .pipe(Effect.map(({ thread }) => thread.agentTeamId));
+
+      yield* launch("plain", undefined);
+      yield* launch("picked", "team-web");
+      assert.deepEqual([yield* teamOf("plain"), yield* teamOf("picked")], [undefined, "team-web"]);
+
+      // A draft launch that names no team keeps what the thread already has.
+      yield* launch("picked", undefined, true);
+      yield* launch("plain", "solo", true);
+      assert.deepEqual([yield* teamOf("plain"), yield* teamOf("picked")], ["solo", "team-web"]);
     }).pipe(Effect.provide(harness.layer));
   }),
 );

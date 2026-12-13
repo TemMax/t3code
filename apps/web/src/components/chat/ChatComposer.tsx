@@ -128,6 +128,7 @@ import {
   composerFileNeedsReattach,
   composerDraftHasUserContent,
   composerTargetKey,
+  composerTeamSkillOf,
   readComposerDraftPrompt,
   resolveLiveComposerDraftTarget,
   useComposerDraftStore,
@@ -275,7 +276,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon, TriangleAlertIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
@@ -345,6 +346,14 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import {
+  teamSkillProblem,
+  teamSkillProblemText,
+  withoutTeamSkill,
+  type TeamSkillContext,
+} from "../../agentTeamSkill";
+import { ComposerAgentTeamCreator } from "./ComposerAgentTeamControls";
+import { useComposerAgentTeam } from "./useComposerAgentTeam";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -452,6 +461,10 @@ export interface ChatComposerProps {
 
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
+  /** The agent team the server holds for the thread. */
+  threadAgentTeamId: string | undefined;
+  /** Skills switched off for the thread, by its own, its project's or the environment's settings. */
+  disabledSkills: ReadonlyArray<string>;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
@@ -573,8 +586,11 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
-  ) => void;
+    options?: {
+      focusComposer?: boolean;
+      modelOptions?: NonNullable<ModelSelection["options"]>;
+    },
+  ) => boolean;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -1139,15 +1155,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const sendDisabledReason =
-    externalSendDisabledReason ??
-    (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
-    (activePendingProgress
-      ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
-  const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
@@ -1161,6 +1168,35 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       gitCwd,
       instanceId: selectedProviderEntry?.instanceId,
     });
+  const teamSkillContext: TeamSkillContext = {
+    skills: selectedProviderSkills,
+    disabledSkills: props.disabledSkills,
+    scanning: workspaceSkillsScanning,
+    provider: selectedProviderEntry?.displayName ?? selectedProvider,
+    severalModels: multipleModelSelections !== null,
+    answeringQuestion: activePendingProgress !== null,
+  };
+  // The model, folder or settings can change after the team menu added its skill. With teams off
+  // the skill is ordinary draft text, like one the user typed.
+  const addedTeamSkill =
+    activePendingProgress || !settings.enableAgentTeams ? null : composerTeamSkillOf(composerDraft);
+  const addedTeamSkillProblem =
+    addedTeamSkill === null ? null : teamSkillProblem(addedTeamSkill, teamSkillContext);
+  const addedTeamSkillBlockReason =
+    addedTeamSkillProblem === null
+      ? null
+      : teamSkillProblemText(addedTeamSkillProblem, teamSkillContext.provider, m);
+
+  const sendDisabledReason =
+    externalSendDisabledReason ??
+    (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
+    (activePendingProgress
+      ? attachmentBlockReason
+      : (attachmentBlockReason ??
+        runtimeModeCeilingDenial ??
+        addedTeamSkillBlockReason ??
+        (multipleModelSelections === null ? providerSendBlockReason : null)));
+  const isSendDisabled = sendDisabledReason !== null;
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
@@ -1411,6 +1447,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     scheduleComposerFocus();
   };
   const editPromptFromTraitsStable = useStableCallback(editPromptFromTraits);
+  const editPromptForTeamSkill = (edit: (prompt: string) => string) => {
+    // The editor holds the answer to a question, so only the draft behind it changes.
+    if (activePendingProgress) {
+      setComposerDraftPrompt(
+        composerDraftTarget,
+        edit(getComposerDraft(composerDraftTarget)?.prompt ?? ""),
+      );
+    } else {
+      editPromptFromTraits(edit);
+    }
+  };
   const promptUltrathink = readPromptUltrathink(prompt);
 
   const [inlineRestingControlsHost, setInlineRestingControlsHost] = useState<HTMLDivElement | null>(
@@ -2911,6 +2958,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const agentTeam = useComposerAgentTeam({
+    environmentId,
+    composerDraftTarget,
+    threadAgentTeamId: props.threadAgentTeamId,
+    providerInstanceEntries,
+    modelOptionsByInstance,
+    lockedProvider,
+    lockedContinuationGroupKey,
+    getModelDisabledReason,
+    onProviderModelSelect,
+    onMultipleModelSelectionsChange: handleMultipleModelSelectionsChangeStable,
+    skillContext: teamSkillContext,
+    onPromptEdit: editPromptForTeamSkill,
+    // An edited queued message keeps the thread's team, whatever is picked here.
+    disabled: isSendBusy || isEditingQueuedMessage,
+  });
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
@@ -2959,6 +3022,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        agentTeam={agentTeam}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -3047,14 +3111,40 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 }),
           },
         ];
+  const teamSkillBannerItems: readonly ComposerBannerStackItem[] =
+    addedTeamSkill === null ||
+    addedTeamSkillBlockReason === null ||
+    addedTeamSkillProblem === "checking"
+      ? []
+      : [
+          {
+            id: "team-skill",
+            variant: "warning",
+            icon: <TriangleAlertIcon />,
+            title: gt`This message can't use ${{ skill: `$${addedTeamSkill}` }}`,
+            description: addedTeamSkillBlockReason,
+            actions: (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  editPromptFromTraits((current) => withoutTeamSkill(current, addedTeamSkill))
+                }
+              >
+                <T>Remove</T>
+              </Button>
+            ),
+          },
+        ];
+  const allBannerItems = [...bannerItems, ...teamSkillBannerItems];
   const shelfItems = hasBlockingComposerTopDrawer
-    ? bannerItems.filter(
+    ? allBannerItems.filter(
         (item) =>
           item.id === HELD_COMPOSER_SEND_BANNER_ID ||
           (item.group === "environment" &&
             (item.variant === "error" || item.variant === "warning")),
       )
-    : bannerItems;
+    : allBannerItems;
 
   const canInsertComposerText =
     !activePendingIsResponding &&
@@ -4180,7 +4270,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
     },
   );
-  return (
+  const composerForm = (
     <form
       ref={composerFormRef}
       onSubmit={submitComposerStable}
@@ -4745,5 +4835,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         </div>
       </div>
     </form>
+  );
+  return (
+    <>
+      {composerForm}
+      {agentTeam ? <ComposerAgentTeamCreator agentTeam={agentTeam} /> : null}
+    </>
   );
 });

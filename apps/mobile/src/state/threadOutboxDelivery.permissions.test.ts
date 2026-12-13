@@ -29,6 +29,9 @@ const state = vi.hoisted(() => ({
   prepare: vi.fn(),
   checkout: vi.fn(),
   removeStoredMessage: vi.fn(async () => {}),
+  releaseTeam: vi.fn(),
+  draftTeam: undefined as string | undefined,
+  draftSettings: vi.fn(),
   pendingTaskAlert:
     vi.fn<
       (title: string, message: string, buttons: { text: string; onPress?: () => void }[]) => void
@@ -61,11 +64,13 @@ const state = vi.hoisted(() => ({
     runtimeMode: "full-access",
     interactionMode: "default",
     session: null,
+    source: {} as { agentTeamId?: string },
   },
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { capabilities: {} as { agentTeams?: boolean } },
+    settings: { enableAgentTeams: false, agentTeams: [] as ReadonlyArray<{ id: string }> },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -114,6 +119,7 @@ vi.mock("./threads", async () => {
       updateMetadata: state.command(Effect, state.metadata),
       setRuntimeMode: state.command(Effect, state.runtime),
       setInteractionMode: state.command(Effect, state.interaction),
+      snapshotAtom: () => Atom.make({ snapshotSequence: 1 }),
     },
     environmentThreadShells: { threadShellsAtom: state.threadShells },
     threadFamilies: {
@@ -170,7 +176,12 @@ vi.mock("./use-composer-drafts", async () => {
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),
     flushComposerDrafts: vi.fn(async () => {}),
-    getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
+    getComposerDraftSnapshot: vi.fn(() => ({
+      text: state.draftText,
+      attachments: [],
+      agentTeamId: state.draftTeam,
+    })),
+    releaseComposerDraftAgentTeam: state.releaseTeam,
     mergeComposerDraftContent: vi.fn(async (_key: string, input: { text: string }) => {
       state.draftText += `\n${input.text}`;
     }),
@@ -178,8 +189,8 @@ vi.mock("./use-composer-drafts", async () => {
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
-    updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    updateComposerDraftSettings: state.draftSettings,
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -241,6 +252,13 @@ beforeEach(() => {
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
   state.config.shellThreadFamilies = false;
+  state.config.environment.capabilities = {};
+  state.config.settings.enableAgentTeams = false;
+  state.config.settings.agentTeams = [];
+  state.thread.source = {};
+  state.releaseTeam.mockReset();
+  state.draftSettings.mockReset();
+  state.draftTeam = undefined;
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
@@ -258,6 +276,7 @@ beforeEach(() => {
     command.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   }
   state.start.mockResolvedValue(AsyncResult.success({}));
+  state.metadata.mockResolvedValue(AsyncResult.success({ sequence: 1 }));
   state.prepare.mockReset().mockImplementation(({ attachments }) =>
     Effect.succeed({
       status: "ready",
@@ -545,6 +564,168 @@ describe("compaction before a queued send", () => {
       expect.objectContaining({ commandId: "command", dispatchMode: "queue" }),
     ]);
     expect(remaining()).toEqual([]);
+  });
+});
+
+describe("queued message with an agent team", () => {
+  const creation = {
+    projectId: ProjectId.make("project"),
+    projectCwd: "/repo",
+    workspaceMode: "local" as const,
+    branch: null,
+    worktreePath: null,
+  };
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+
+  beforeEach(() => {
+    setOperateGrant("secondary", true);
+    state.config.environment.capabilities = { agentTeams: true };
+    state.config.settings.enableAgentTeams = true;
+    state.config.settings.agentTeams = [{ id: "team-web" }];
+  });
+
+  it("saves the team on its own thread before that thread's turn starts", async () => {
+    // Already shown on the thread: an earlier command could still be replacing it.
+    state.thread.source = { agentTeamId: "team-web" };
+    await state.manager.enqueue(message({ agentTeamId: "team-web" }));
+    await runDrain();
+    expect(state.metadata.mock.calls).toEqual([
+      [
+        {
+          environmentId: "secondary",
+          input: { commandId: "command:agent-team", threadId: "thread", agentTeamId: "team-web" },
+        },
+      ],
+    ]);
+    expect(state.metadata.mock.invocationCallOrder[0]).toBeLessThan(
+      state.start.mock.invocationCallOrder[0]!,
+    );
+    expect(state.releaseTeam).toHaveBeenCalledWith("secondary:thread", "team-web");
+    expect(remaining()).toEqual([]);
+  });
+
+  it("does not start the turn until the team is saved", async () => {
+    const queued = message({ agentTeamId: "solo" });
+    await state.manager.enqueue(queued);
+    state.metadata.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
+    );
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+  });
+
+  it("leaves the thread's team unchanged when the message names none", async () => {
+    await state.manager.enqueue(message());
+    await runDrain();
+    expect(state.metadata).not.toHaveBeenCalled();
+    expect(state.start).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["the message's team was deleted", { agentTeamId: "team-gone" }, undefined],
+    ["the thread's own team was deleted", {}, "team-gone"],
+    [
+      "a new task's team was deleted",
+      { agentTeamId: "team-gone", modelSelection, creation, threadId: ThreadId.make("new") },
+      undefined,
+    ],
+  ])("hands the message back when %s", async (_label, overrides, threadTeam) => {
+    if (threadTeam) state.thread.source = { agentTeamId: threadTeam };
+    await state.manager.enqueue(message(overrides));
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.metadata).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+    expect(state.draftText).toContain("Keep this queued");
+    if ("agentTeamId" in overrides) {
+      expect(state.draftSettings).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ agentTeamId: "team-gone" }),
+      );
+    }
+  });
+
+  it("keeps the draft's newer team when a message is handed back", async () => {
+    state.draftTeam = "team-web";
+    await state.manager.enqueue(message({ agentTeamId: "team-gone", runtimeMode: "full-access" }));
+    await runDrain();
+    expect(state.draftText).toContain("Keep this queued");
+    expect(state.draftSettings).toHaveBeenCalledWith("secondary:thread", {
+      runtimeMode: "full-access",
+    });
+  });
+
+  it("keeps the draft's team while another queued message can still change it", async () => {
+    await state.manager.enqueue(message({ agentTeamId: "team-web" }));
+    const later = message({
+      messageId: MessageId.make("later"),
+      commandId: CommandId.make("later"),
+      createdAt: "2026-09-05T00:00:01.000Z",
+      agentTeamId: "solo",
+    });
+    await state.manager.enqueue(later);
+    await runDrain();
+    expect(remaining()).toEqual([later]);
+    expect(state.releaseTeam).not.toHaveBeenCalled();
+    await runDrain();
+    expect(state.releaseTeam.mock.calls).toEqual([["secondary:thread", "solo"]]);
+  });
+
+  it("creates a new task's thread with its team", async () => {
+    await state.manager.enqueue(
+      message({
+        threadId: ThreadId.make("new"),
+        agentTeamId: "team-web",
+        modelSelection,
+        creation,
+      }),
+    );
+    await runDrain();
+    expect(state.metadata).not.toHaveBeenCalled();
+    expect(state.start.mock.calls[0]?.[0].input.bootstrap.agentTeamId).toBe("team-web");
+  });
+
+  it.each([
+    ["the message's saved team", { agentTeamId: "team-web" }, undefined],
+    ["the message's Solo", { agentTeamId: "solo" }, undefined],
+    ["the message's deleted team", { agentTeamId: "team-gone" }, undefined],
+    ["the thread's deleted team", {}, "team-gone"],
+  ])("sends without %s while teams are off and keeps the draft's pick", async (...row) => {
+    const [, overrides, threadTeam] = row;
+    state.config.settings.enableAgentTeams = false;
+    if (threadTeam) state.thread.source = { agentTeamId: threadTeam };
+    await state.manager.enqueue(message(overrides));
+    await runDrain();
+    expect(state.metadata).not.toHaveBeenCalled();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.releaseTeam).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("starts a new task without its team when teams are turned off during its upload", async () => {
+    state.prepare.mockImplementationOnce(({ attachments }) =>
+      Effect.sync(() => {
+        state.config.settings.enableAgentTeams = false;
+        return {
+          status: "ready",
+          attachments: [],
+          draftAttachments: attachments,
+          pendingAttachmentIds: [],
+        };
+      }),
+    );
+    await state.manager.enqueue(
+      message({
+        threadId: ThreadId.make("new"),
+        agentTeamId: "team-web",
+        modelSelection,
+        creation,
+      }),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.bootstrap).not.toHaveProperty("agentTeamId");
   });
 });
 

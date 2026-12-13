@@ -1,3 +1,4 @@
+import { mentionsSkill } from "@t3tools/shared/composerInlineTokens";
 import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
@@ -22,6 +23,8 @@ const SAVE_DELAY_MS = 300;
 export interface ComposerDraft {
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  /** The skill the team menu added to `text`, so a team switch takes out that one only. */
+  readonly teamSkill?: string | undefined;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -30,7 +33,11 @@ const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
   drafts: Schema.Record(
     Schema.String,
-    Schema.Struct({ text: Schema.String, context: Schema.optional(OrchestrationMessageContext) }),
+    Schema.Struct({
+      text: Schema.String,
+      context: Schema.optional(OrchestrationMessageContext),
+      teamSkill: Schema.optional(Schema.String),
+    }),
   ),
 });
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
@@ -54,7 +61,11 @@ function load() {
       const saved: Record<string, ComposerDraft> = {};
       if (document?._tag === "Some") {
         for (const [key, draft] of Object.entries(document.value.drafts)) {
-          saved[key] = { text: draft.text, records: draft.context?.records ?? [] };
+          saved[key] = {
+            text: draft.text,
+            records: draft.context?.records ?? [],
+            teamSkill: draft.teamSkill,
+          };
         }
       }
       // Edits made before the file was read win over what it holds.
@@ -83,6 +94,7 @@ function scheduleSave() {
                       ...(draft.records.length > 0
                         ? { context: { version: 1 as const, records: draft.records } }
                         : {}),
+                      ...(draft.teamSkill === undefined ? {} : { teamSkill: draft.teamSkill }),
                     },
                   ] as const,
                 ],
@@ -122,7 +134,20 @@ export function useComposerDraftsReady(): boolean {
 
 export function setComposerDraftText(key: string, text: string): void {
   if (readComposerDraft(key).text === text) return;
-  update(key, (draft) => ({ ...draft, text }));
+  update(key, (draft) => ({
+    ...draft,
+    text,
+    teamSkill:
+      draft.teamSkill !== undefined && mentionsSkill(text, draft.teamSkill)
+        ? draft.teamSkill
+        : undefined,
+  }));
+}
+
+/** Records which skill in the draft the team menu added; `undefined` when none is. */
+export function setComposerDraftTeamSkill(key: string, teamSkill: string | undefined): void {
+  if (readComposerDraft(key).teamSkill === teamSkill) return;
+  update(key, (draft) => ({ ...draft, teamSkill }));
 }
 
 /**
@@ -158,9 +183,11 @@ export function restoreComposerDraft(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
+  teamSkill?: string,
 ): void {
   update(key, (draft) => ({
     text,
+    teamSkill,
     records: [
       ...records,
       ...draft.records.filter(

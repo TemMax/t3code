@@ -31,10 +31,11 @@ import { msg } from "gt-i18n";
 
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
+import { agentTeamBlockReason, offersAgentTeams } from "./agentTeams.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { environmentSession, sessionHasScope } from "./server.ts";
+import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
 import { environmentThreadShells, threadEnvironment } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
@@ -70,6 +71,7 @@ const QueuedNewChat = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  agentTeamId: Schema.optional(Schema.String),
   projectId: ProjectId,
   projectTitle: Schema.String,
   projectCwd: Schema.String,
@@ -262,11 +264,17 @@ const randomHex = (byteLength: number) =>
  * as apps/mobile's outbox delivers a new task. A thread the server already has was delivered.
  */
 async function deliver(chat: QueuedNewChat) {
+  const delivered = appAtomRegistry
+    .get(environmentThreadShells.threadShellsAtom)
+    .some((shell) => shell.environmentId === chat.environmentId && shell.id === chat.threadId);
+  const teamBlockReason = delivered ? null : queuedChatTeamBlockReason(chat);
+  if (teamBlockReason !== null) {
+    // Retry can run as soon as the failure appears, before its disk write finishes.
+    await fail(chat, teamBlockReason);
+    return;
+  }
   inFlight.add(chat.messageId);
   try {
-    const delivered = appAtomRegistry
-      .get(environmentThreadShells.threadShellsAtom)
-      .some((shell) => shell.environmentId === chat.environmentId && shell.id === chat.threadId);
     if (delivered) {
       await finish(chat);
       return;
@@ -280,6 +288,10 @@ async function deliver(chat: QueuedNewChat) {
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;
     const isWorktree = workspace.workspaceMode === "worktree";
+    // The upload and the checkout can outlast the setting this send started with.
+    const teamsOn = offersAgentTeams(
+      appAtomRegistry.get(serverEnvironment.configValueAtom(chat.environmentId)),
+    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -301,6 +313,7 @@ async function deliver(chat: QueuedNewChat) {
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
           bootstrap: {
+            ...(teamsOn && chat.agentTeamId !== undefined ? { agentTeamId: chat.agentTeamId } : {}),
             createThread: {
               projectId: chat.projectId,
               title: chat.title,
@@ -443,10 +456,21 @@ export async function enqueueNewChat(
   return outcome;
 }
 
-/** Sends a refused chat again. */
-export function retryQueuedChat(messageId: MessageId): Promise<void> {
+/** Why the chat's team keeps it from being sent; `null` when it can go. */
+export function queuedChatTeamBlockReason(chat: QueuedNewChat): string | null {
+  return agentTeamBlockReason(
+    appAtomRegistry.get(serverEnvironment.configValueAtom(chat.environmentId)),
+    chat.agentTeamId,
+  );
+}
+
+/** Sends a refused chat again, with another team when one is given. */
+export function retryQueuedChat(messageId: MessageId, agentTeamId?: string): Promise<void> {
   attempts.delete(messageId);
-  return replaceChat(messageId, ({ failure: _failure, ...chat }) => chat);
+  return replaceChat(messageId, ({ failure: _failure, ...chat }) => ({
+    ...chat,
+    ...(agentTeamId === undefined ? {} : { agentTeamId }),
+  }));
 }
 
 /** Keeps an unsent chat from sending, e.g. while its delete is confirmed; returns the release. */

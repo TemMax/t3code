@@ -12,7 +12,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import {
   EnvironmentId,
   ProjectId,
@@ -175,6 +175,7 @@ function setup() {
   };
   const input: Parameters<typeof useDraftEnvironmentRouting>[0] = {
     draftId,
+    agentTeamId: undefined,
     draftThread: store.getDraftSession(draftId),
     envLocked: false,
     automaticEnvironment: true,
@@ -312,7 +313,7 @@ it("refreshes a stored automatic choice before sending an unsent draft", async (
   expect(appAtomRegistry.get(destinationSelections)).toEqual(selections);
 });
 
-it.each(["manual", "attachments", "promoted"] as const)(
+it.each(["manual", "attachments", "promoted", "named team"] as const)(
   "keeps the machine for %s drafts",
   async (kind) => {
     const { a, draftId, input, store } = setup();
@@ -321,6 +322,7 @@ it.each(["manual", "attachments", "promoted"] as const)(
       ...input,
       automaticEnvironment: kind !== "manual",
       composerHasAttachments: kind === "attachments",
+      agentTeamId: kind === "named team" ? "team-crew" : undefined,
       draftThread:
         kind === "promoted"
           ? {
@@ -331,10 +333,35 @@ it.each(["manual", "attachments", "promoted"] as const)(
     };
     await using screen = await render(<Harness input={guardedInput} />);
     await screen.getByRole("button", { name: "Send" }).click();
-    expect(resources.refreshSelection).not.toHaveBeenCalled();
+    // A team lives on one machine, so balancing may only check that one.
+    expect(resources.refreshSelection.mock.calls).toEqual(kind === "named team" ? [[[a]]] : []);
     expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
   },
 );
+
+// Teams that are off leave a draft's pick unused, so it must not hold the draft or be lost on a move.
+it.each([
+  { pick: "team-crew", aOn: false, bOn: false, candidates: ["machine-a", "machine-b"] },
+  { pick: "team-crew", aOn: false, bOn: true, candidates: ["machine-a"] },
+  { pick: "solo", aOn: true, bOn: false, candidates: ["machine-a"] },
+  { pick: "auto", aOn: true, bOn: false, candidates: ["machine-a", "machine-b"] },
+])("balances a $pick draft with teams on: $aOn, $bOn", async ({ pick, aOn, bOn, candidates }) => {
+  const { a, b, input } = setup();
+  const withTeams = (id: EnvironmentId, enableAgentTeams: boolean) => {
+    const environment = input.environmentById.get(id)!;
+    const serverConfig = {
+      environment: { capabilities: { agentTeams: true } },
+      settings: { ...DEFAULT_SERVER_SETTINGS, enableAgentTeams },
+    } as EnvironmentPresentation["serverConfig"];
+    return [id, { ...environment, serverConfig }] as const;
+  };
+  const environmentById = new Map([withTeams(a, aOn), withTeams(b, bOn)]);
+  await using screen = await render(
+    <Harness input={{ ...input, agentTeamId: pick, environmentById }} />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  expect(resources.refreshSelection.mock.calls).toEqual([[candidates]]);
+});
 
 function fanoutSetup() {
   const routing = setup();

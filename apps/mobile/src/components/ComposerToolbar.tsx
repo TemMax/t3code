@@ -52,6 +52,21 @@ export function ComposerInlineControl(props: {
   // Keep the picker anchored to its parent while the editor changes height.
   const animatesLabel = props.iconOnly !== undefined;
   const iconSize = props.size === "large" ? 20 : smallIconSize;
+  // A single line truncates effort before the model. A separate account name reserves model space.
+  const inlineSuffix = typeof props.suffix === "string" && props.suffixWidth === undefined;
+  const suffix =
+    typeof props.suffix === "string" ? (
+      <Text
+        className={
+          props.size === "large" ? "text-sm text-foreground-muted" : "text-xs text-foreground-muted"
+        }
+        numberOfLines={1}
+      >
+        {inlineSuffix ? `  ${props.suffix}` : props.suffix}
+      </Text>
+    ) : (
+      props.suffix
+    );
   return (
     <Animated.View
       style={{
@@ -110,15 +125,16 @@ export function ComposerInlineControl(props: {
               ellipsizeMode={props.labelEllipsizeMode}
             >
               {props.label}
+              {inlineSuffix ? suffix : null}
             </Text>
           </Animated.View>
         )}
-        {!props.iconOnly && props.suffix ? (
+        {!props.iconOnly && !inlineSuffix && suffix ? (
           <View
             className={cn("min-w-0", props.suffixWidth === undefined ? "shrink" : "shrink-0")}
             style={{ width: props.suffixWidth }}
           >
-            {props.suffix}
+            {suffix}
           </View>
         ) : null}
         {props.showChevron === false ? null : (

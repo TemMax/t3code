@@ -925,6 +925,12 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
         yield* send("steer", { type: "steer_active", targetRunId: parent.id });
         yield* worker.drain();
         yield* Fiber.join(unread);
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("solo"),
+          threadId,
+          agentTeamId: "solo",
+        });
         yield* send("after", { type: "queue_after_active" }, "claude-opus-4-1");
         assert.deepEqual(
           offers.map((offer) => offer.priority),
@@ -991,6 +997,8 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
           assert.equal(offers.length, 5);
           assert.equal(offers[4]?.priority, undefined);
           assert.include(offeredText(offers[4]), "Message steer");
+          // The thread went to Solo after the steer was sent, so only the message after it does.
+          assert.notInclude(offeredText(offers[4]), "to Solo");
           return;
         }
 
@@ -1081,7 +1089,12 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-unread-steer" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false },
+            {
+              runEffectWorker: false,
+              serverSettings: ServerSettings.layerTest({ enableAgentTeams: true }).pipe(
+                Layer.orDie,
+              ),
+            },
           ),
         ),
       );

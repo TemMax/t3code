@@ -34,7 +34,7 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
-import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   providerOptionDescriptors,
@@ -43,6 +43,7 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+import { remoteTeamRefusal } from "../orchestration-v2/agentTeam.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -82,6 +83,59 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
+});
+
+/** A follow-up's record here. Named by the caller's key, so a retry finds it before it sends. */
+const followUpCommandId = (
+  scope: McpInvocationContext.McpInvocationScope,
+  threadId: ThreadId,
+  clientRequestId: string,
+) =>
+  CommandId.make(
+    `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-followup:${encodeURIComponent(threadId)}:${encodeURIComponent(clientRequestId)}`,
+  );
+
+/**
+ * Refuses a message that would make a finished remote task this thread's work again under Solo or
+ * a team, or before its turn has one. Checked before it goes: the thread there only sees an
+ * ordinary message. A retry of one already recorded here still replays.
+ */
+export const refuseTeamFollowUp = Effect.fn("RemoteDelegation.refuseTeamFollowUp")(function* (
+  input: Pick<OrchestratorMcpThreadSendInput, "threadId" | "clientRequestId">,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const { thread } = scope;
+  if (thread === undefined) return;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const parent = yield* threads
+    .getThreadRecords(thread.threadId, ["runs", "subagents"], {
+      // Every run followUpOwnerRun can pick, so a long thread's history stays unread.
+      runStatuses: ["preparing", "starting", "running", "waiting"],
+      includeLatestExecutedRun: true,
+    })
+    .pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to read the calling thread, so the message was not sent.",
+          }),
+      ),
+    );
+  const owner = followUpOwnerRun(parent.runs);
+  const refusal = owner === null ? undefined : remoteTeamRefusal(parent.thread, owner);
+  if (
+    refusal !== undefined &&
+    parent.subagents.some(
+      (task) => task.remoteChild?.threadId === input.threadId && task.result !== null,
+    ) &&
+    !(
+      input.clientRequestId !== undefined &&
+      (yield* threads.hasReceipt(followUpCommandId(scope, input.threadId, input.clientRequestId)))
+    )
+  ) {
+    return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: refusal });
+  }
 });
 
 /**
@@ -296,6 +350,17 @@ const make = Effect.gen(function* () {
         });
       }
       const parentNodeId = parentRun.rootNodeId;
+      // One key for the launch there and the record here, so a retry finds both.
+      // Both are scoped to the provider session, as every key a caller passes is:
+      // the forwarder scopes the launch's, and the record's names it.
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const teamRefusal = remoteTeamRefusal(parent.thread, parentRun);
+      if (teamRefusal !== undefined && !(yield* threads.hasReceipt(commandId))) {
+        return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: teamRefusal });
+      }
       const { target } = input;
       // A worktree there would branch from a commit this checkout has and the
       // other may not, so a remote task runs in that project's checkout.
@@ -365,10 +430,6 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding.call(
@@ -395,9 +456,6 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
@@ -413,6 +471,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId,
           task,
+          role: input.role ?? "general",
           ...(input.title === undefined ? {} : { title: input.title }),
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
@@ -492,10 +551,13 @@ const make = Effect.gen(function* () {
         parentRun.rootNodeId === null
       )
         return sent;
-      // The message id there is the send's, so a retry that reached the same send records once.
-      const commandId = CommandId.make(
-        `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
-      );
+      // Without a key, the message id there is the send's, so each send records once.
+      const commandId =
+        request.clientRequestId === undefined
+          ? CommandId.make(
+              `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
+            )
+          : followUpCommandId(scope, sent.threadId, request.clientRequestId);
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -504,6 +566,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: request.message,
+          ...(finished.role === undefined ? {} : { role: finished.role }),
           ...(finished.title === null ? {} : { title: finished.title }),
           driver: finished.driver,
           modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },

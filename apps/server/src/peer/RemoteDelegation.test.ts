@@ -785,13 +785,17 @@ const makeLaptop = (
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
     const layerDatabase = Layer.succeedContext(database);
+    const serverSettings = Layer.succeed(
+      ServerSettings.ServerSettingsService,
+      Context.get(linking, ServerSettings.ServerSettingsService),
+    );
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
       ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "remote-delegation-laptop" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        { databaseLayer: layerDatabase, runEffectWorker: false, serverSettings },
       ),
     ).pipe(
       Layer.provide(
@@ -803,7 +807,7 @@ const makeLaptop = (
     );
     const layerThreads = ThreadManagement.layer.pipe(
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+      Layer.provideMerge(Layer.merge(layerOrchestrator, serverSettings)),
     );
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -2227,6 +2231,102 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       expect(yield* stoppedThere(a, delegated.taskId, 2)).toMatchObject({ status: "completed" });
       expect(yield* stoppedThere(a, followUpId, 1)).toMatchObject({ status: "interrupted" });
       expect(yield* Ref.get(thread.interrupted)).toBe(4);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("Solo, a team and an unsettled turn keep work here, and accepted work replays", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* a.remote.start();
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* a.settings.updateSettings({ enableAgentTeams: true });
+      let updates = 0;
+      const runUnder = (agentTeamId: string, fields: Partial<OrchestrationV2Run> = {}) =>
+        Effect.gen(function* () {
+          const { runs } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+          yield* a.sink.write({
+            events: [
+              {
+                id: EventId.make(`event:run-under:${++updates}`),
+                type: "run.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: parentRootNode,
+                providerInstanceId: instanceId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...runs[0]!, agentTeamId, ...fields },
+              },
+            ],
+          });
+        });
+
+      yield* a.orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:choose:laptop-parent"),
+        threadId: parentThreadId,
+        agentTeamId: "careful",
+      });
+      const unsettled = { agentTeamId: undefined, status: "starting", startedAt: null } as const;
+      const startedAt = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs[0]!
+        .startedAt;
+      for (const [agentTeamId, refusal, fields] of [
+        ["solo", "to Solo", {}],
+        ["careful", "runs on this machine", {}],
+        ["auto", "still starting", unsettled],
+      ] as const) {
+        yield* runUnder(agentTeamId, fields);
+        const refused = yield* a.call("delegate_task", {
+          task: "Run the full suite on the box.",
+          role: "test",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "refused",
+        });
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain(refusal);
+      }
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+
+      yield* runUnder("auto", { status: "running", startedAt });
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.reply, "All green.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* taskResult(a, delegated.taskId);
+      const followUp = (clientRequestId: string) =>
+        a.call("t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+          message: "Now run the slow suite too.",
+          clientRequestId,
+        });
+      const accepted = yield* followUp("slow-suite");
+      const { taskId } = accepted.structuredContent as { readonly taskId: NodeId };
+      expect(taskId, JSON.stringify(accepted.content)).toBeDefined();
+
+      for (const [agentTeamId, refusal, fields] of [
+        ["solo", "to Solo", {}],
+        ["auto", "still starting", unsettled],
+      ] as const) {
+        yield* runUnder(agentTeamId, fields);
+        expect((yield* delegateToBox(a)).taskId).toBe(delegated.taskId);
+        expect((yield* followUp("slow-suite")).structuredContent).toMatchObject({ taskId });
+        expect(JSON.stringify((yield* followUp("again")).content)).toContain(refusal);
+      }
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(2);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

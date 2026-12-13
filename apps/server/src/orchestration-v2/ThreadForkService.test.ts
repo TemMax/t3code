@@ -147,6 +147,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       autoSettleDisabledAt: snoozedAt,
       leadQuestionAskedAt: DateTime.formatIso(snoozedAt),
       leadQuestionDiscardedAt: DateTime.formatIso(snoozedAt),
+      agentTeamId: "team-web",
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -197,6 +198,8 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isUndefined(sideChat.targetThread.leadQuestionAskedAt);
     assert.isUndefined(result.targetThread.leadQuestionDiscardedAt);
     assert.isUndefined(sideChat.targetThread.leadQuestionDiscardedAt);
+    assert.isUndefined(result.targetThread.agentTeamId);
+    assert.isUndefined(sideChat.targetThread.agentTeamId);
     assert.isUndefined(result.targetThread.handoff);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);

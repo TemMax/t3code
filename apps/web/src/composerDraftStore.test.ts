@@ -561,6 +561,33 @@ describe("composerDraftStore context persistence", () => {
     }
   });
 
+  it("keeps each thread's team pick through a reload until that exact pick is applied", () => {
+    const otherRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-solo"));
+    const store = useComposerDraftStore.getState();
+    store.setAgentTeam(threadRef, "team-crew");
+    store.setAgentTeam(otherRef, "solo");
+    const merge = useComposerDraftStore.persist.getOptions().merge!;
+    useComposerDraftStore.setState(
+      merge(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      ),
+    );
+    const pick = (ref: typeof threadRef) => draftByKey(scopedThreadKey(ref))?.agentTeamId;
+    expect([pick(threadRef), pick(otherRef)]).toEqual(["team-crew", "solo"]);
+
+    // Sending empties the composer, and a newer pick outlives the one being applied.
+    store.clearComposerContent(threadRef);
+    store.setAgentTeam(threadRef, "auto");
+    store.releaseAgentTeam(threadRef, "team-crew");
+    expect([pick(threadRef), pick(otherRef)]).toEqual(["auto", "solo"]);
+    store.releaseAgentTeam(threadRef, "auto");
+    expect(draftByKey(scopedThreadKey(threadRef))).toBeUndefined();
+    expect(pick(otherRef)).toBe("solo");
+  });
+
   // regression: #35010 typing a draft in one tab erased drafts another tab saved after it loaded
   it("keeps a draft another tab saved after this tab loaded", async () => {
     const sharedStorage = createMemoryStorage();

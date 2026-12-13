@@ -122,6 +122,7 @@ import {
   referencedThreadContexts,
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
+import { readComposerAgentTeam } from "./useComposerAgentTeam";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
@@ -305,6 +306,7 @@ interface ComposerSendInput {
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
   readonly handleNewThreadInActiveProject: () => void;
+  readonly threadAgentTeamId: string | undefined;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
     createdAt: string;
@@ -396,6 +398,7 @@ export function useComposerSend(input: ComposerSendInput) {
     onSideChat,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
+    threadAgentTeamId,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
   } = input;
@@ -1005,6 +1008,21 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    const agentTeam = readComposerAgentTeam({
+      environmentId,
+      composerDraftTarget,
+      threadAgentTeamId,
+    });
+    if (agentTeam.blockReason !== null) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          title: m(msg("Message not sent")),
+          description: agentTeam.blockReason,
+        }),
+      );
+      return;
+    }
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
@@ -1202,7 +1220,11 @@ export function useComposerSend(input: ComposerSendInput) {
       if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
         return true;
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-      return composerDraftContentChanged(draftBeforePreparation, draft);
+      // A team picked since Send brings its lead's model, which this message doesn't carry. An
+      // absent pick is an earlier one reaching the thread, not a change.
+      const newerTeamPicked =
+        draft?.agentTeamId !== undefined && draft.agentTeamId !== agentTeam.selectedId;
+      return newerTeamPicked || composerDraftContentChanged(draftBeforePreparation, draft);
     };
     sendInFlightRef.current = true;
     const sendGeneration = ++composerSendGenerationRef.current;
@@ -1465,6 +1487,7 @@ export function useComposerSend(input: ComposerSendInput) {
         branch: activeThreadBranch!,
         selections: multipleModelSelections,
         targets: multipleTargets,
+        agentTeamId: agentTeam.pendingId,
         sendSnapshot,
         createdAt: messageCreatedAt,
         attachmentsPromise: turnAttachmentsPromise,
@@ -1632,6 +1655,10 @@ export function useComposerSend(input: ComposerSendInput) {
                     },
                     runSetupScript: true,
                   }
+                : {}),
+              // An existing thread took its team with its other settings above.
+              ...(isLocalDraftThread && agentTeam.pendingId !== undefined
+                ? { agentTeamId: agentTeam.pendingId }
                 : {}),
             }
           : undefined;

@@ -28,6 +28,7 @@ import {
   MessageId,
   EnvironmentId,
   NodeId,
+  ForwardCompatibleOptional,
   ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
@@ -54,6 +55,13 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
+import {
+  AgentTeam,
+  AgentTeamStep,
+  AgentTeamStrategySkill,
+  OrchestratorMcpTaskRole,
+  ThreadAgentTeamId,
+} from "./agentTeam.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -673,6 +681,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** `auto`, `solo`, or the id of one of the environment's `agentTeams`. Absent reads as `auto`. */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1035,6 +1045,20 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /** The choice its message was sent with. A later change reaches only the next message. */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
+  /**
+   * The team as it was when the turn started, so later edits leave this turn alone. An unreadable
+   * one drops. It holds the members' private instructions, so the server never sends it to a client.
+   */
+  agentTeam: ForwardCompatibleOptional(AgentTeam),
+  /** On an automatic follow-up, the run that took the task; its team's roles count across them. */
+  agentTeamTaskRunId: Schema.optional(RunId),
+  /**
+   * The team's `strategySkill`, set only when the user's own message opened with its `$name`. An
+   * automatic follow-up of that task keeps it; a team that only offers the skill never sets it.
+   */
+  agentTeamStrategy: ForwardCompatibleOptional(AgentTeamStrategySkill),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1222,6 +1246,15 @@ export const OrchestrationV2Subagent = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
+  /** The role the parent delegated this task to. A newer server's unknown role reads as absent. */
+  role: ForwardCompatibleOptional(OrchestratorMcpTaskRole),
+  /**
+   * The team whose lead gave the child this role. `runId` cannot tell: a follow-up from anyone else
+   * goes to the parent's current run, which may lead another team or have yet to take one.
+   */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
+  /** Where the lead said this task stands in its plan. Absent outside a named team. */
+  teamStep: ForwardCompatibleOptional(AgentTeamStep),
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   /** The parent asked for this result at once instead of with its other delegates' results. */
@@ -1240,6 +1273,13 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  /**
+   * What a team member's completed task used: its main agent's input, cache included, and output,
+   * reasoning included. Absent unless the provider reported every turn of the task in full.
+   */
+  teamTokenUsage: Schema.optional(
+    Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),
+  ),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1788,6 +1828,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
+  /** The thread's choice when this message was accepted. Absent on one from before this field. */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   /** Questions group workers asked their lead in this message, one entry per asking worker. */
@@ -2869,6 +2911,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** `auto`, `solo`, or the id of one of the environment's `agentTeams`. Absent reads as `auto`. */
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2967,6 +3011,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  agentTeamId: OrchestrationV2ThreadShell.fields.agentTeamId,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3910,6 +3955,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    agentTeamId: Schema.optional(ThreadAgentTeamId),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this; a client's thread.create never carries one. */
@@ -4131,6 +4177,8 @@ export const OrchestrationV2Command = Schema.Union([
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+    /** Read by the next turn; absent leaves it unchanged, and `auto` takes the team off. */
+    agentTeamId: Schema.optional(ThreadAgentTeamId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),
@@ -4439,6 +4487,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    role: Schema.optional(OrchestratorMcpTaskRole),
+    teamStep: Schema.optional(AgentTeamStep),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -4654,6 +4704,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    role: Schema.optional(OrchestratorMcpTaskRole),
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,
@@ -4934,6 +4985,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  agentTeamId: Schema.optional(ThreadAgentTeamId),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   initialMessage: Schema.optional(
     Schema.Struct({

@@ -209,6 +209,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         driver: ProviderDriverKind.make("remote"),
         modelSelection,
         remoteChild,
+        role: "test" as const,
         completionWake: "always" as const,
       };
       yield* orchestrator.dispatch(request);
@@ -219,6 +220,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(task?.childThreadId, null);
       assert.deepEqual(task?.remoteChild, remoteChild);
       assert.deepEqual(task?.modelSelection, modelSelection);
+      assert.equal(task?.role, "test");
       assert.equal(task?.status, "running");
       const item = projection.turnItems.find((candidate) => candidate.type === "subagent");
       assert.deepEqual(item?.type === "subagent" ? item.remoteChild : undefined, remoteChild);

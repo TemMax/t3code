@@ -105,6 +105,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly agentTeamId?: string;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -177,6 +178,11 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly regenerateTitle?: boolean;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly expectedEmpty?: boolean;
+  /**
+   * `auto`, `solo` or a team's id. Left out for a server without the `agentTeams` capability;
+   * callers leave it out while `enableAgentTeams` is off.
+   */
+  readonly agentTeamId?: string;
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
@@ -220,6 +226,8 @@ interface StartThreadBootstrap {
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
   };
   readonly runSetupScript?: boolean;
+  /** The thread's team from its first turn on, whether the launch makes the thread or reuses it. */
+  readonly agentTeamId?: string;
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
@@ -564,6 +572,19 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
   });
 });
 
+/**
+ * An older server drops the field, so a command that sets only the team would touch the thread for
+ * nothing. Callers check `enableAgentTeams` in the live settings: this config dates from the
+ * connection, and would drop a team picked after the feature was turned on.
+ */
+const supportedAgentTeamId = Effect.fn("EnvironmentCommands.supportedAgentTeamId")(function* (
+  agentTeamId: string | undefined,
+) {
+  if (agentTeamId === undefined) return {};
+  const config = yield* getInitialServerConfig();
+  return config.environment.capabilities.agentTeams === true ? { agentTeamId } : {};
+});
+
 export const createThread = Effect.fn("EnvironmentCommands.createThread")(function* (
   input: CreateThreadInput,
 ) {
@@ -580,6 +601,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(yield* supportedAgentTeamId(input.agentTeamId)),
   });
 });
 
@@ -827,6 +849,7 @@ export const markThreadUnread = Effect.fn("EnvironmentCommands.markThreadUnread"
 export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadMetadata")(
   function* (input: UpdateThreadMetadataInput) {
     const commandId = yield* allocateCommandId(input);
+    const agentTeam = yield* supportedAgentTeamId(input.agentTeamId);
     let result = null;
     if (
       input.title !== undefined ||
@@ -834,7 +857,8 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
-      input.limitRecovery !== undefined
+      input.limitRecovery !== undefined ||
+      agentTeam.agentTeamId !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
@@ -849,6 +873,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
         ...(input.linkedPullRequest === undefined
           ? {}
           : { linkedPullRequest: input.linkedPullRequest }),
+        ...agentTeam,
       });
     }
     if (input.modelSelection !== undefined) {
@@ -949,25 +974,30 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
                 ? {}
                 : { branch: bootstrap.branch }),
             };
-    const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
-      commandId,
-      creationSource: input.creationSource ?? "web",
-      threadId: input.threadId,
-      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-      projectId: thread.projectId,
-      title: input.titleSeed ?? thread.title,
-      generateTitle: input.titleSeed !== undefined,
-      modelSelection: input.modelSelection ?? thread.modelSelection,
-      runtimeMode: input.runtimeMode,
-      interactionMode: input.interactionMode,
-      workspaceStrategy,
-      initialMessage: {
-        messageId: input.message.messageId,
-        text: input.message.text,
-        ...(context ? { context } : {}),
-        attachments,
-      },
-    });
+    const launch = supportedAgentTeamId(input.bootstrap?.agentTeamId).pipe(
+      Effect.flatMap((agentTeam) =>
+        request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+          commandId,
+          creationSource: input.creationSource ?? "web",
+          threadId: input.threadId,
+          ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+          projectId: thread.projectId,
+          title: input.titleSeed ?? thread.title,
+          generateTitle: input.titleSeed !== undefined,
+          modelSelection: input.modelSelection ?? thread.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: input.interactionMode,
+          ...agentTeam,
+          workspaceStrategy,
+          initialMessage: {
+            messageId: input.message.messageId,
+            text: input.message.text,
+            ...(context ? { context } : {}),
+            attachments,
+          },
+        }),
+      ),
+    );
     return yield* resend ? resendAfterSocketLoss(launch, maxResends) : launch;
   }
 

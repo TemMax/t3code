@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import {
+  offeredTeamSkill,
   isProviderSkillUserInvocable,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -36,6 +37,8 @@ import {
   restoreAttachmentOnlyBootstrapPrompt,
 } from "@t3tools/shared/composerContextReferences";
 import {
+  mentionsSkill,
+  replaceTeamSkill,
   collectComposerInlineTokens,
   type ComposerInlineToken,
 } from "@t3tools/shared/composerInlineTokens";
@@ -86,13 +89,20 @@ import {
   freshSessionAtom,
   readComposerDraft,
   restoreComposerDraft,
+  setComposerDraftTeamSkill,
   setComposerDraftText,
   setFreshSessionPending,
   setKeepFullHistory,
   useComposerDraftsReady,
 } from "../../state/composerDrafts.ts";
+import {
+  agentTeamBlockReason,
+  AUTO_AGENT_TEAM_ID,
+  offersAgentTeams,
+} from "../../state/agentTeams.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
+import { useWorkspaceSkillsScanning } from "../../state/providerWorkspace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { declineForSend } from "../../state/threadRequests.ts";
@@ -105,7 +115,12 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { environmentProjects, environmentThreadShells, sendMessage } from "../../state/threads.ts";
+import {
+  environmentProjects,
+  environmentThreadShells,
+  selectThreadAgentTeam,
+  sendMessage,
+} from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -118,6 +133,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { openAttachment } from "../files/openAttachment.ts";
+import { AgentTeamChip } from "./AgentTeamChip.tsx";
 import { AttachButton, AttachmentStrip, CompactAttachments } from "./AttachmentStrip.tsx";
 import {
   assistantCitationDraftWithinLimit,
@@ -499,8 +515,14 @@ export function Composer(props: {
   const picks = useThreadPicks(props.threadRef);
   const { cwd } = useComposerWorkspace(props.threadRef, props.run !== undefined);
   // What the draft's `$skill` and `model:` mentions chip as.
+  const providerSkills = local.provider ? resolveProviderSkillsForCwd(local.provider, cwd) : [];
+  const skillsScanning = useWorkspaceSkillsScanning(
+    props.threadRef.environmentId,
+    local.provider?.instanceId,
+    cwd,
+  );
   const skillLabels = new Map(
-    (local.provider ? resolveProviderSkillsForCwd(local.provider, cwd) : [])
+    providerSkills
       .filter(isProviderSkillUserInvocable)
       .map((skill) => [skill.name, skill.displayName?.trim() || skill.name] as const),
   );
@@ -564,9 +586,27 @@ export function Composer(props: {
     clearComposerDraft(composerKey);
   };
   // Restore records before replacing the draft so chip sync resolves them instead of marking them unavailable.
-  const restoreDraft = (text: string, records: ReadonlyArray<ComposerContextRecord>) => {
-    restoreComposerDraft(composerKey, text, records);
+  const restoreDraft = (
+    text: string,
+    records: ReadonlyArray<ComposerContextRecord>,
+    teamSkill: string | undefined,
+  ) => {
+    restoreComposerDraft(composerKey, text, records, teamSkill);
     replaceDraft(text);
+  };
+  /** Opens the draft with a team's skill, or takes one out: `remove`, or else the one added here. */
+  const changeTeamSkill = (change?: { readonly add?: string; readonly remove?: string }) => {
+    const text = draftRef.current;
+    const next = replaceTeamSkill(
+      { text, selection: selection.current ?? { start: text.length, end: text.length } },
+      {
+        add: change?.add,
+        remove: change?.remove ?? readComposerDraft(composerKey).teamSkill,
+      },
+    );
+    if (next.text === text) return;
+    replaceDraft(next.text, next.selection.end);
+    setComposerDraftTeamSkill(composerKey, change?.add);
   };
 
   const latestMenuEdit = useRef<ComposerMenuEdit>(() => {});
@@ -654,7 +694,7 @@ export function Composer(props: {
     keptAttachments.length > 0 ||
     (queuedEdit === null && reviewCommentCount > 0);
   const workspaceBlocked = props.workspaceMissing === true && queuedEdit === null;
-  const canSend =
+  const canSendDraft =
     hasContent &&
     !workspaceBlocked &&
     attachmentBlock === null &&
@@ -675,6 +715,13 @@ export function Composer(props: {
     codexFeedback: local.codexFeedback && !redirectsApproval,
     freshSession: local.offersFreshSession && !redirectsApproval,
   });
+  const showsAgentTeam = queuedEdit === null && offersAgentTeams(picks.config);
+  const teamSkill = showsAgentTeam ? offeredTeamSkill(picks.config, picks.agentTeamId) : null;
+  const teamBlock =
+    queuedEdit === null && connected && !draftRunsLocally
+      ? agentTeamBlockReason(picks.config, picks.agentTeamId, m)
+      : null;
+  const canSend = canSendDraft && teamBlock === null;
   const presentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -710,6 +757,7 @@ export function Composer(props: {
     const sending = attachments;
     const text = trimMessageText(draftRef.current);
     const records = composerDraftContext(composerKey, text);
+    const addedTeamSkill = readComposerDraft(composerKey).teamSkill;
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -789,7 +837,7 @@ export function Composer(props: {
       }
       setError(failure);
       if (restoreText) {
-        restoreDraft(text, records);
+        restoreDraft(text, records, addedTeamSkill);
       }
       restoreDraftAttachments(composerKey, environmentId, sending);
     };
@@ -841,7 +889,7 @@ export function Composer(props: {
       }
       if (!declined) {
         release();
-        restoreDraft(text, records);
+        restoreDraft(text, records, addedTeamSkill);
         restoreDraftAttachments(composerKey, environmentId, sending);
         return;
       }
@@ -1069,6 +1117,18 @@ export function Composer(props: {
   const trailingControls = (
     <>
       {compactControl}
+      {showsAgentTeam ? (
+        <AgentTeamChip
+          threadRef={props.threadRef}
+          compact={!expanded}
+          enabled={editable && !operateDenied}
+          teamSkill={teamSkill}
+          teamSkillInDraft={teamSkill !== null && mentionsSkill(draft, teamSkill)}
+          skills={providerSkills}
+          skillsScanning={skillsScanning}
+          onChangeTeamSkill={changeTeamSkill}
+        />
+      ) : null}
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
       <ModelChip threadRef={props.threadRef} compact={!expanded} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
@@ -1095,7 +1155,7 @@ export function Composer(props: {
           onPress={() => void resume()}
           filled
           large={usesLargeControls}
-          enabled={!resuming}
+          enabled={!resuming && teamBlock === null}
         />
       ) : (
         <SendButton
@@ -1192,6 +1252,34 @@ export function Composer(props: {
           </Text>
         </Pressable>
       ) : null}
+      {teamBlock === null ? null : (
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 16,
+            paddingRight: 8,
+          }}
+        >
+          <Icon name="exclamationmark.triangle" size={12} color={theme.warning} />
+          <Text fontSize={12} color={theme.warning} layout={{ flex: 1 }}>
+            {teamBlock}
+          </Text>
+          <Pressable
+            onPress={() => {
+              if (operateDenied) return;
+              changeTeamSkill();
+              selectThreadAgentTeam(props.threadRef, AUTO_AGENT_TEAM_ID);
+            }}
+            layout={{ height: 36, justifyContent: "center", paddingLeft: 8, paddingRight: 8 }}
+          >
+            <Text fontSize={15} fontWeight="medium" color={theme.primaryText}>
+              {m(msg("Use Auto"))}
+            </Text>
+          </Pressable>
+        </View>
+      )}
       {freshSession && local.offersFreshSession && queuedEdit === null && !redirectsApproval ? (
         <ComposerNotice
           icon="arrow.clockwise"
@@ -1365,9 +1453,14 @@ export function Composer(props: {
                     layout={{
                       flex: 1,
                       // apps/mobile's INLINE_EDITOR_MIN_WIDTH: the draft keeps its share of the
-                      // one-row composer unless attachments or the compaction control need it.
+                      // one-row composer unless attachments or another control need it.
                       minWidth:
-                        expanded || attachments.length > 0 || compactControl !== null ? 0 : "40%",
+                        expanded ||
+                        attachments.length > 0 ||
+                        compactControl !== null ||
+                        showsAgentTeam
+                          ? 0
+                          : "40%",
                       height: editorHeight,
                       // apps/mobile's inline editor starts 4 pt after the attach button.
                       marginLeft: expanded ? EXPANDED_TEXT_INSET - rowPadding : 2,

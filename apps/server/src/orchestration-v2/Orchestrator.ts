@@ -27,6 +27,7 @@ import {
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
 import {
+  AGENT_TEAM_AUTO,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type ChatAttachment,
   CommandId,
@@ -155,6 +156,15 @@ import {
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
+import {
+  chosenAgentTeam,
+  continuesEarlierWork,
+  delegationRefusal,
+  memberModelChangeRefusal,
+  refuseTeamMismatch,
+  taskMember,
+  usesNamedTeam,
+} from "./agentTeam.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
   ContextHandoffServiceV2,
@@ -247,6 +257,7 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -1985,6 +1996,37 @@ function providerTurnForRun(
     : projection.providerTurns.find((turn) => turn.id === namedTurnId);
 }
 
+/**
+ * Sums the turns of a task's `runs`, or nothing when any of them cannot be counted in full. A
+ * restarted run left an attempt that was cut off, whose usage no provider reports as complete.
+ */
+function completedRunsTokenUsage(
+  records: Pick<OrchestrationV2ThreadProjection, "providerTurns" | "attempts">,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): OrchestrationV2Subagent["teamTokenUsage"] {
+  if (runs.length === 0) return undefined;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const run of runs) {
+    const attempt = records.attempts.find((candidate) => candidate.id === run.activeAttemptId);
+    const turns = records.providerTurns.filter((turn) => turn.runAttemptId === attempt?.id);
+    // A run steered into another attempt's turn has none of its own.
+    if (run.status !== "completed" || attempt?.attemptOrdinal !== 1 || turns.length === 0)
+      return undefined;
+    for (const { status, turnTokenUsage: usage } of turns) {
+      if (
+        status !== "completed" ||
+        usage?.usageStatus !== "complete" ||
+        usage.localCommand === true
+      )
+        return undefined;
+      inputTokens += usage.inputTokens;
+      outputTokens += usage.outputTokens;
+    }
+  }
+  return { inputTokens, outputTokens };
+}
+
 function contextSourcePointForRun(
   projection: Pick<
     OrchestrationV2ThreadProjection,
@@ -2302,6 +2344,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const providerAdapters = yield* ProviderAdapterRegistryV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
@@ -4952,6 +4995,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nativeThreadId: ref.nativeId,
     });
 
+  const agentTeamsEnabled = serverSettings.getSettings.pipe(
+    Effect.orDie,
+    Effect.map((settings) => settings.enableAgentTeams),
+  );
+
+  /**
+   * The choice a message is stored with. One accepted while agent teams are off takes Auto for
+   * good, so turning them on again gives it no team. An Auto choice reads no settings.
+   */
+  const acceptAgentTeam = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+    messageId: MessageId,
+  ) {
+    // A steer the agent missed can be sent again under the same id. Keep its original choice.
+    const saved = projection.messages.find((message) => message.id === messageId)?.agentTeamId;
+    if (saved !== undefined) return saved;
+    const agentTeamId = projection.thread.agentTeamId ?? AGENT_TEAM_AUTO;
+    return agentTeamId === AGENT_TEAM_AUTO || (yield* agentTeamsEnabled)
+      ? agentTeamId
+      : AGENT_TEAM_AUTO;
+  });
+
+  /**
+   * The team choice a client may store on a thread. While agent teams are off its picker is stale
+   * or hidden, so the saved choice stays for when they are on again.
+   */
+  const storedAgentTeamChoice = (command: { readonly agentTeamId?: string | undefined }) =>
+    command.agentTeamId === undefined
+      ? Effect.succeed({})
+      : agentTeamsEnabled.pipe(
+          Effect.map((enabled) => (enabled ? { agentTeamId: command.agentTeamId } : {})),
+        );
+
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4988,6 +5064,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(yield* storedAgentTeamChoice(command)),
       activeProviderThreadId: null,
       pullRequests: [],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
@@ -6518,6 +6595,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       activeRunId = shell?.activeRunId ?? null;
     }
+    const agentTeamChoice =
+      command.type === "thread.metadata.update" ? yield* storedAgentTeamChoice(command) : {};
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6721,6 +6800,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
+            ...agentTeamChoice,
             ...(command.linkedPullRequest === undefined
               ? {}
               : {
@@ -8201,6 +8281,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const session = sessionOption.value;
+    const agentTeamId = yield* acceptAgentTeam(input.projection, input.messageId);
     const now = yield* DateTime.now;
     const emitEvent = emit(input.events, input.command);
     const selectionChanged = !modelSelectionsEqual(targetRun.modelSelection, input.modelSelection);
@@ -8257,6 +8338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           ...(input.groupQuestions === undefined ? {} : { groupQuestions: input.groupQuestions }),
+          agentTeamId,
           id: input.messageId,
           threadId: input.command.threadId,
           runId: messageInput.runId,
@@ -8937,6 +9019,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  /** Such a message is a task of its own: joining a running turn would leave that task's team without it. */
+  const startsTeamStrategy = (
+    agentTeamId: string,
+    message: Parameters<typeof chosenAgentTeam>[2],
+  ) =>
+    agentTeamId === AGENT_TEAM_AUTO
+      ? Effect.succeed(false)
+      : serverSettings.getSettings.pipe(
+          Effect.orDie,
+          Effect.map(
+            (settings) =>
+              chosenAgentTeam(agentTeamId, settings, message).agentTeamStrategy !== undefined,
+          ),
+        );
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -9392,9 +9489,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const output = outputSchema === undefined ? {} : { outputSchema };
+    const agentTeamId = yield* acceptAgentTeam(projection, command.messageId);
     if (
-      (freshContext || command.outputSchema !== undefined) &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      (freshContext ||
+        command.outputSchema !== undefined ||
+        (yield* startsTeamStrategy(agentTeamId, command)))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -9897,6 +9997,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
     const incomingMessage = { ...command, delegatedCompletion };
+    const knownAgentTeam =
+      agentTeamId === AGENT_TEAM_AUTO &&
+      projection.thread.agentTeamId !== undefined &&
+      !continuesEarlierWork(command, incomingMessage)
+        ? { agentTeamId }
+        : {};
     // A message that names no model runs on the thread's pick when it starts, not a copy from now.
     const followsThreadSelection =
       command.modelSelection === undefined &&
@@ -10127,6 +10233,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
+        ...knownAgentTeam,
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };
@@ -10171,6 +10278,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        agentTeamId,
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -10559,6 +10667,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
+        ...knownAgentTeam,
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };
@@ -10603,6 +10712,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(groupQuestions === undefined ? {} : { groupQuestions }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        agentTeamId,
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -11414,6 +11524,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
+      ...knownAgentTeam,
       ...output,
     };
     const attempt: OrchestrationV2RunAttempt = {
@@ -11456,6 +11567,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...(groupQuestions === undefined ? {} : { groupQuestions }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+      agentTeamId,
       id: command.messageId,
       threadId: command.threadId,
       runId,
@@ -11963,6 +12075,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      // The tool checks first with more to say; this holds for clients that dispatch the command.
+      const memberRole = yield* refuseTeamMismatch({
+        run: parentRun,
+        parent: parentProjection.thread,
+        providers: providerRegistry.getProviders,
+        role: command.role,
+        modelSelection: command.modelSelection,
+        runtimeMode: command.runtimeMode,
+      }).pipe(
+        Effect.mapError(
+          ({ message }) =>
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: message,
+            }),
+        ),
+      );
+      const role = memberRole ?? command.role;
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -12026,6 +12158,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(role === undefined ? {} : { role }),
+        ...(memberRole === undefined
+          ? {}
+          : {
+              agentTeamId: parentRun.agentTeamId,
+              ...(command.teamStep === undefined ? {} : { teamStep: command.teamStep }),
+            }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
         status: "running",
@@ -12183,19 +12322,213 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const recordSubagentFollowup = Effect.fnUntraced(function* (
+  const dispatchedMessage = (
+    pending: ReadonlyArray<OrchestrationV2DomainEvent>,
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    if (!mayStartSubagentFollowup(command)) return;
-    const pending = yield* Ref.get(events);
-    const message = pending
+  ) =>
+    pending
       .flatMap((event) =>
         event.type === "message.updated" && event.payload.id === command.messageId
           ? [event.payload]
           : [],
       )
       .at(-1);
+
+  /** The run a dispatched message starts or joins, as its command leaves it. */
+  const dispatchedRun = Effect.fnUntraced(function* (
+    pending: ReadonlyArray<OrchestrationV2DomainEvent>,
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    return (
+      pending
+        .flatMap((event) =>
+          (event.type === "run.created" || event.type === "run.updated") &&
+          event.payload.id === runId
+            ? [event.payload]
+            : [],
+        )
+        .at(-1) ?? (yield* projectionStore.getRun(threadId, runId))
+    );
+  });
+
+  /**
+   * A lead's message to its child is delegation too, so it runs as the team's member, whatever the
+   * child was switched to since. The user's, or a sibling's, is not the lead's doing. Returns the
+   * member the child works as from now on, when the message makes it one.
+   */
+  const holdLeadMessageToTeam = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (
+      command.createdBy !== "agent" ||
+      command.senderThreadId === undefined ||
+      // Checked when it was sent; refusing it again would lose a message the agent never read.
+      command.steerFollowUpOfRunId !== undefined ||
+      !mayStartSubagentFollowup(command)
+    )
+      return;
+    const child = yield* projectionStore.getThread(command.threadId);
+    if (
+      child.lineage.relationshipToParent !== "subagent" ||
+      child.lineage.parentThreadId !== command.senderThreadId
+    )
+      return;
+    const pending = yield* Ref.get(events);
+    const message = dispatchedMessage(pending, command);
+    if (message?.runId == null) return;
+    const run = yield* dispatchedRun(pending, child.id, message.runId);
+    const taskId =
+      run?.delegatedTaskId ??
+      (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined);
+    if (run === undefined || taskId === undefined) return;
+    const parent = yield* projectionStore.getThreadRecords(
+      command.senderThreadId,
+      ["runs", "subagents"],
+      {
+        // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
+        subagentIds: [taskId],
+      },
+    );
+    const task = parent.subagents.find(
+      (row) => row.id === taskId && row.origin === "app_owned" && row.childThreadId === child.id,
+    );
+    const currentRun = followUpOwnerRun(parent.runs);
+    if (task === undefined || currentRun === null) return;
+    const startsRun = pending.some(
+      (event) => event.type === "run.created" && event.payload.id === run.id,
+    );
+    const refused = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    let teamRun = currentRun;
+    const openTask = task.result === null && task.cancelledRunId === undefined;
+    if (openTask) {
+      // Open work stays with the team that started it. The lead's turn since then only decides
+      // whether it may add a turn to that work.
+      const refusal = startsRun ? delegationRefusal(parent.thread, currentRun) : undefined;
+      if (refusal !== undefined) return yield* refused(refusal);
+      const startedBy =
+        task.runId === null
+          ? undefined
+          : yield* projectionStore.getRun(command.senderThreadId, task.runId);
+      if (startedBy === undefined || !usesNamedTeam(startedBy)) return;
+      teamRun = startedBy;
+    }
+    const role = yield* refuseTeamMismatch({
+      run: teamRun,
+      parent: parent.thread,
+      providers: providerRegistry.getProviders,
+      role: task.role,
+      // A live steer leaves its run as it was, yet brings the thread's selection to the turn.
+      modelSelection:
+        pending.some((event) => event.type === "run.updated" && event.payload.id === run.id) ||
+        startsRun
+          ? run.modelSelection
+          : (command.modelSelection ?? child.modelSelection),
+      runtimeMode: child.runtimeMode,
+    }).pipe(Effect.mapError((error) => refused(error.message)));
+    if (role === undefined) return;
+    const member = { role, agentTeamId: teamRun.agentTeamId };
+    if (openTask && !startsRun && task.agentTeamId !== member.agentTeamId) {
+      // The lead joined work somebody else gave the child, so it is the team's work from here.
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "subagent.updated",
+        threadId: command.senderThreadId,
+        ...(task.runId === null ? {} : { runId: task.runId }),
+        nodeId: task.id,
+        occurredAt: message.createdAt,
+        payload: { ...task, ...member, updatedAt: message.createdAt },
+      });
+    }
+    if (message.followsThreadSelection === undefined) return member;
+    // Queued, it would start on whatever the child is set to by then.
+    const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = message;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "message.updated",
+      threadId: child.id,
+      runId: run.id,
+      ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: message.createdAt,
+      payload: pinnedMessage,
+    });
+    return member;
+  });
+
+  /**
+   * A model change reaches a running turn at once, so no agent may move a team's member off its
+   * saved model while the member has unfinished work. The team that work started with decides.
+   */
+  const holdMemberToSavedModel = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "thread.model-selection.set" | "provider.switch" }
+    >,
+  ) {
+    // Only a caller acting for an agent has a limit. The user's own clients have none.
+    if ((yield* DispatchModeLimit) === undefined) return;
+    const child = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    const parentThreadId = child.lineage.parentThreadId;
+    if (child.lineage.relationshipToParent !== "subagent" || parentThreadId === null) return;
+    const refusal = yield* Effect.gen(function* () {
+      const { runs } = yield* projectionStore.getThreadRecords(child.id, ["runs"], {
+        runStatuses: ["queued", "preparing", "starting", "running"],
+      });
+      // A message held in the queue outlives its task's result, so its run names the task too.
+      const originalTaskId =
+        child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined;
+      const runTaskIds = runs.flatMap((run) => run.delegatedTaskId ?? originalTaskId ?? []);
+      const parent = yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {
+        subagentChildThreadIds: [child.id],
+        omitSettledSubagents: { except: runTaskIds },
+      });
+      for (const task of parent.subagents) {
+        const unfinished =
+          runTaskIds.includes(task.id) ||
+          (task.result === null && task.cancelledRunId === undefined);
+        if (task.origin !== "app_owned" || task.runId === null || !unfinished) continue;
+        const startedBy = yield* projectionStore.getRun(parentThreadId, task.runId);
+        const member = startedBy === undefined ? undefined : taskMember(task, startedBy);
+        const refusal =
+          member === undefined
+            ? undefined
+            : memberModelChangeRefusal(member, command.modelSelection);
+        if (refusal !== undefined) return refusal;
+      }
+      return undefined;
+    }).pipe(mapDispatchError(command));
+    if (refusal !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: refusal,
+      });
+    }
+  });
+
+  const recordSubagentFollowup = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    leadMember?: Pick<OrchestrationV2Subagent, "role" | "agentTeamId">,
+  ) {
+    if (!mayStartSubagentFollowup(command)) return;
+    const pending = yield* Ref.get(events);
+    const message = dispatchedMessage(pending, command);
     if (message?.runId == null) return;
     // Only new attempts can own tasks; steers join an existing snapshot that cannot settle newly bound tasks.
     const startsAttempt = pending.some(
@@ -12217,43 +12550,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.senderThreadId === child.id)
     )
       return;
-    const run =
-      pending
-        .flatMap((event) =>
-          (event.type === "run.created" || event.type === "run.updated") &&
-          event.payload.id === message.runId
-            ? [event.payload]
-            : [],
-        )
-        .at(-1) ??
-      (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs.find(
-        (row) => row.id === message.runId,
-      );
+    const run = yield* dispatchedRun(pending, command.threadId, message.runId);
     if (run === undefined || run.delegatedTaskId !== undefined) return;
+    const { runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"])
+      .pipe(mapDispatchError(command));
+    const { providerThreads } =
+      command.notification === undefined
+        ? { providerThreads: [] }
+        : yield* projectionStore
+            .getThreadRecords(command.threadId, ["providerThreads"])
+            .pipe(mapDispatchError(command));
+    const workRunIds = new Set(
+      providerThreads.flatMap((thread) =>
+        (thread.pendingBackgroundTasks ?? []).flatMap((task) =>
+          task.runId !== undefined && backgroundWorkHoldsCompletion([task]) ? [task.runId] : [],
+        ),
+      ),
+    );
+    const followups = runs
+      .filter((row) => row.id !== run.id && row.delegatedTaskId !== undefined)
+      .toSorted((a, b) => b.ordinal - a.ordinal);
     // A wake continues the follow-up whose run started the held work, else the latest, while it
     // is open, as it continues the original task.
-    const latestFollowupId =
-      command.notification === undefined
-        ? undefined
-        : yield* Effect.gen(function* () {
-            const records = yield* projectionStore
-              .getThreadRecords(command.threadId, ["runs", "providerThreads"])
-              .pipe(mapDispatchError(command));
-            const workRunIds = new Set(
-              records.providerThreads.flatMap((thread) =>
-                (thread.pendingBackgroundTasks ?? []).flatMap((task) =>
-                  task.runId !== undefined && backgroundWorkHoldsCompletion([task])
-                    ? [task.runId]
-                    : [],
-                ),
-              ),
-            );
-            const followups = records.runs
-              .filter((row) => row.id !== run.id && row.delegatedTaskId !== undefined)
-              .toSorted((a, b) => b.ordinal - a.ordinal);
-            return (followups.find((row) => workRunIds.has(row.id)) ?? followups[0])
-              ?.delegatedTaskId;
-          });
+    const latestFollowupId = (followups.find((row) => workRunIds.has(row.id)) ?? followups[0])
+      ?.delegatedTaskId;
     const parent = yield* projectionStore
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
         // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
@@ -12272,15 +12593,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
     if (original === undefined || original.result === null) return;
-    const openFollowup = parent.subagents.find(
+    const latestFollowup = parent.subagents.find(
       (task) =>
         task.id === latestFollowupId &&
         task.origin === "app_owned" &&
-        task.childThreadId === child.id &&
-        task.cancelledRunId === undefined &&
-        task.result === null,
+        task.childThreadId === child.id,
     );
-    if (openFollowup !== undefined) {
+    if (
+      command.notification !== undefined &&
+      latestFollowup?.cancelledRunId === undefined &&
+      latestFollowup?.result === null
+    ) {
       yield* emit(
         events,
         command,
@@ -12289,7 +12612,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: child.id,
         runId: run.id,
         occurredAt: message.createdAt,
-        payload: { ...run, delegatedTaskId: openFollowup.id },
+        payload: { ...run, delegatedTaskId: latestFollowup.id },
       });
       return;
     }
@@ -12301,8 +12624,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    // Only the lead makes the child a member; anyone else's message leaves it what it last was.
+    const { role, agentTeamId: lastAgentTeamId } = leadMember ?? latestFollowup ?? original;
+    // With agent teams off, new work asked of a finished member is ordinary work.
+    const keepsMember =
+      leadMember !== undefined ||
+      lastAgentTeamId === undefined ||
+      continuesEarlierWork(run, message) ||
+      (yield* agentTeamsEnabled);
+    const agentTeamId = keepsMember ? lastAgentTeamId : undefined;
     const task: OrchestrationV2Subagent = {
       ...original,
+      role,
+      agentTeamId,
+      // The lead named a step for the first task only.
+      teamStep: undefined,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -12318,6 +12654,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completionDelivery: { state: "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
+      teamTokenUsage: undefined,
+      executedModel: undefined,
       cancelledRunId: undefined,
       result: null,
       startedAt: now,
@@ -12669,6 +13007,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(command.role === undefined ? {} : { role: command.role }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         ...(command.wakeNow === true ? { wakeNow: true as const } : {}),
         status,
@@ -14440,7 +14779,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand && target !== undefined && isLiveRun(target)
-        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
+        ? (yield* startsTeamStrategy(
+            queuedMessage.agentTeamId ?? projection.thread.agentTeamId ?? AGENT_TEAM_AUTO,
+            queuedMessage,
+          )) ||
+          (yield* providerAdapters.get(target.providerInstanceId).pipe(
             Effect.flatMap(
               (adapter) =>
                 (target.providerThreadId === null
@@ -14451,7 +14794,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     })) ?? Effect.succeed(false),
             ),
             Effect.orElseSucceed(() => false),
-          )
+          ))
         : false;
     if (isCommand || needsOwnTurn) {
       if (goalCommand !== null) {
@@ -17934,6 +18277,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reportFrom,
         );
       }
+      // Every run that worked on a team's task. The original task owns the runs no follow-up does,
+      // and when older ones were left unread it has no exact count.
+      const countedRuns =
+        options.task.agentTeamId === undefined ||
+        terminalStatus !== "completed" ||
+        (taskRuns.length === 0 && childControls.runsFloor !== undefined)
+          ? []
+          : (taskRuns.length === 0
+              ? childControls.runs.filter((run) => run.delegatedTaskId === undefined)
+              : taskRuns
+            ).filter((run) => run.status !== "queued" && !cancelledBeforeStart(run));
+      const countedAttemptIds = countedRuns.flatMap((run) => run.activeAttemptId ?? []);
       const resultRunIds = [childRun.id, ...reportRuns.map((run) => run.id)];
       const childResult = yield* projectionStore.getThreadRecords(
         childThreadId,
@@ -17943,14 +18298,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageRunIds: resultRunIds,
           turnItemRunIds: resultRunIds,
           turnItemTypes: [...SUBAGENT_RESULT_TURN_ITEM_TYPES, "run_interrupt_request"],
-          providerTurnAttemptIds: [childRun, ...reportRuns].flatMap(
-            (run) => run.activeAttemptId ?? [],
-          ),
-          attemptIds: childRun.activeAttemptId === null ? [] : [childRun.activeAttemptId],
+          providerTurnAttemptIds: [
+            ...[childRun, ...reportRuns].flatMap((run) => run.activeAttemptId ?? []),
+            ...countedAttemptIds,
+          ],
+          attemptIds: [
+            ...(childRun.activeAttemptId === null ? [] : [childRun.activeAttemptId]),
+            ...countedAttemptIds,
+          ],
         },
       );
       // A steered run's attempt can point at a provider turn that another attempt started.
-      const attemptTurnId = childResult.attempts[0]?.providerTurnId;
+      const attemptTurnId = childResult.attempts.find(
+        (attempt) => attempt.id === childRun.activeAttemptId,
+      )?.providerTurnId;
       const steeredTurns =
         attemptTurnId == null ||
         childResult.providerTurns.some((turn) => turn.runAttemptId === childRun.activeAttemptId)
@@ -18031,6 +18392,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
+        executedModel:
+          task.agentTeamId === undefined
+            ? task.executedModel
+            : providerTurnForRun(childProjection, childRun)?.model,
+        // A Stop or cancel found above can still end a completed run's task as interrupted.
+        teamTokenUsage:
+          terminalStatus === "completed"
+            ? completedRunsTokenUsage(childResult, countedRuns)
+            : undefined,
         result: result.text,
         completedAt: now,
         updatedAt: now,
@@ -18731,8 +19101,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.workspace.move":
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
+        yield* dispatchThreadMutation(command, events, effects);
+        break;
       case "thread.model-selection.set":
       case "provider.switch":
+        yield* holdMemberToSavedModel(command);
         yield* dispatchThreadMutation(command, events, effects);
         break;
       case "thread.metadata.update": {
@@ -18792,7 +19165,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        const leadMember = yield* holdLeadMessageToTeam(dispatched, events).pipe(
+          mapDispatchError(command),
+        );
+        yield* recordSubagentFollowup(dispatched, events, leadMember).pipe(
+          mapDispatchError(command),
+        );
         break;
       }
       case "notification.delivery.accept":
@@ -20710,6 +21088,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
+  | ProviderRegistry.ProviderRegistry
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2

@@ -1,0 +1,237 @@
+import { teamSkillAction } from "@t3tools/client-runtime/providerSkills";
+import type {
+  AgentTeam,
+  ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  RuntimeMode,
+  ServerConfig,
+  ServerProviderSkill,
+  ThreadToolOverrides,
+} from "@t3tools/contracts";
+import { formatModelSlugName } from "@t3tools/shared/model";
+import { msg, useGT, useMessages } from "gt-react-native";
+import type { ComponentProps } from "react";
+import { Platform } from "react-native";
+
+import { ComposerInlineControl } from "../../components/ComposerToolbar";
+import { Menu } from "../../components/ui/Menu";
+import {
+  agentTeamAvailability,
+  AUTO_AGENT_TEAM_ID,
+  resolveAgentTeamChoice,
+  SOLO_AGENT_TEAM_ID,
+} from "../../lib/agentTeams";
+import {
+  compatibleRuntimeModeForChoices,
+  runtimeModeChoicesForSupportedModes,
+} from "./thread-settings-options";
+
+export interface AgentTeamPick {
+  readonly agentTeamId: string;
+  /** The team's lead, applied once by the pick; a later model change stays. */
+  readonly modelSelection?: ModelSelection;
+  /** Set when the lead's provider cannot run the thread's current access mode. */
+  readonly runtimeMode?: RuntimeMode;
+}
+
+const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
+
+function leadModelName(config: ServerConfig, lead: ModelSelection): string {
+  const provider = config.providers.find((candidate) => candidate.instanceId === lead.instanceId);
+  return (
+    provider?.models.find((model) => model.slug === lead.model)?.name ??
+    formatModelSlugName(lead.model)
+  );
+}
+
+function pickOfTeam(config: ServerConfig, team: AgentTeam, runtimeMode: RuntimeMode) {
+  const { lead } = team;
+  if (lead === undefined) return { agentTeamId: team.id };
+  const provider = config.providers.find((candidate) => candidate.instanceId === lead.instanceId);
+  const compatible = compatibleRuntimeModeForChoices(
+    runtimeMode,
+    runtimeModeChoicesForSupportedModes(provider?.supportedRuntimeModes),
+  );
+  return {
+    agentTeamId: team.id,
+    modelSelection: lead,
+    ...(compatible === runtimeMode ? {} : { runtimeMode: compatible }),
+  };
+}
+
+/** Who a thread's agent works with: helpers it picks, nobody, or one of the environment's teams. */
+export function ComposerAgentTeamControl(props: {
+  readonly config: ServerConfig;
+  readonly projectId: ProjectId;
+  readonly agentTeamId: string | undefined;
+  readonly runtimeMode: RuntimeMode;
+  readonly lockedProviderInstanceId: ProviderInstanceId | undefined;
+  readonly size: "regular" | "large";
+  readonly iconOnly: boolean;
+  readonly disabled: boolean;
+  /** The skill the chosen team offers for one message, or `null`. */
+  readonly teamSkill: string | null;
+  readonly teamSkillInDraft: boolean;
+  /** The skills of the thread's provider in its workspace. */
+  readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly skillsScanning: boolean;
+  readonly toolOverrides: ThreadToolOverrides | undefined;
+  readonly onSelect: (pick: AgentTeamPick) => void;
+  readonly onChangeTeamSkill: (change: { readonly add?: string; readonly remove?: string }) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { config } = props;
+  const teams = config.settings.agentTeams;
+  const choice = resolveAgentTeamChoice(teams, props.agentTeamId);
+  const currentId =
+    choice.kind === "team" ? choice.team.id : choice.kind === "missing" ? null : choice.kind;
+  const availabilityOf = (team: AgentTeam) =>
+    agentTeamAvailability(config, team, {
+      projectId: props.projectId,
+      lockedProviderInstanceId: props.lockedProviderInstanceId,
+    });
+
+  const describeTeam = (team: AgentTeam): string => {
+    const { leadProblem, unavailableMembers } = availabilityOf(team);
+    if (team.id !== currentId && leadProblem !== null) {
+      return leadProblem === "unavailable"
+        ? gt`The lead's model is unavailable here.`
+        : gt`This thread cannot switch to the lead's provider.`;
+    }
+    if (unavailableMembers.length > 0) {
+      return gt`Model unavailable for: ${{ members: unavailableMembers.join(", ") }}`;
+    }
+    const members = team.members
+      .map((member) =>
+        member.required
+          ? m(
+              msg({
+                context: "agent team member the agent must use for every task",
+              })`${{ name: member.name }} (every task)`,
+            )
+          : member.name,
+      )
+      .join(", ");
+    return team.lead === undefined
+      ? members
+      : gt`Lead: ${{ model: leadModelName(config, team.lead) }}. Members: ${{ members }}`;
+  };
+
+  const autoLabel = gt({ context: "agent team choice: the agent picks its own helpers" })`Auto`;
+  const soloLabel = gt({ context: "agent team choice: the agent works alone" })`Solo`;
+  const label =
+    choice.kind === "auto"
+      ? autoLabel
+      : choice.kind === "solo"
+        ? soloLabel
+        : choice.kind === "team"
+          ? choice.team.name
+          : gt`Team unavailable`;
+  const needsAttention =
+    choice.kind === "missing" ||
+    (choice.kind === "team" && availabilityOf(choice.team).unavailableMembers.length > 0);
+
+  const { teamSkill } = props;
+  const skillAction =
+    teamSkill === null
+      ? null
+      : teamSkillAction(
+          {
+            config,
+            projectId: props.projectId,
+            toolOverrides: props.toolOverrides,
+            skill: teamSkill,
+            inDraft: props.teamSkillInDraft,
+            skills: props.skills,
+            scanning: props.skillsScanning,
+          },
+          m,
+        );
+
+  const stateOf = (id: string) => (id === currentId ? ("on" as const) : ("off" as const));
+  const extraActions: ComponentProps<typeof Menu>["actions"] =
+    skillAction !== null
+      ? [
+          {
+            id: TEAM_SKILL_ACTION_ID,
+            title: skillAction.title,
+            subtitle: skillAction.subtitle,
+            attributes: { disabled: skillAction.kind === "unavailable" },
+          },
+        ]
+      : teams.length === 0
+        ? [
+            {
+              id: "settings:agent-teams",
+              title: gt`Set up teams on web or desktop`,
+              attributes: { disabled: true },
+            },
+          ]
+        : [];
+  const actions: ComponentProps<typeof Menu>["actions"] = [
+    {
+      id: AUTO_AGENT_TEAM_ID,
+      title: autoLabel,
+      subtitle: gt`The agent picks its own helpers`,
+      state: stateOf(AUTO_AGENT_TEAM_ID),
+    },
+    {
+      id: SOLO_AGENT_TEAM_ID,
+      title: soloLabel,
+      subtitle: gt`The agent works alone`,
+      state: stateOf(SOLO_AGENT_TEAM_ID),
+    },
+    ...teams.map((team) => ({
+      id: team.id,
+      title: team.name,
+      subtitle: describeTeam(team),
+      state: stateOf(team.id),
+      attributes: { disabled: team.id !== currentId && availabilityOf(team).leadProblem !== null },
+    })),
+    // Android's menu has no inline sections; it would open this one as a submenu.
+    ...(Platform.OS === "ios" && extraActions.length > 0
+      ? [{ title: "", displayInline: true, subactions: [...extraActions] }]
+      : extraActions),
+  ];
+
+  const control = (
+    <ComposerInlineControl
+      size={props.size}
+      icon={choice.kind === "solo" ? "person.crop.circle" : "person.2"}
+      label={label}
+      iconOnly={props.iconOnly}
+      maxWidth={140}
+      selected={choice.kind !== "auto"}
+      {...(needsAttention ? { tone: "warning" as const } : {})}
+      disabled={props.disabled}
+      accessibilityLabel={gt`Agent team: ${{ team: label }}`}
+    />
+  );
+  if (props.disabled) return control;
+  return (
+    <Menu
+      title={gt`Agent team`}
+      accessibilityLabel={gt`Agent team: ${{ team: label }}`}
+      actions={actions}
+      onPressAction={({ nativeEvent }) => {
+        const id = nativeEvent.event;
+        if (id === currentId) return;
+        if (id === TEAM_SKILL_ACTION_ID) {
+          if (teamSkill === null || skillAction === null) return;
+          if (skillAction.kind === "use") props.onChangeTeamSkill({ add: teamSkill });
+          if (skillAction.kind === "remove") props.onChangeTeamSkill({ remove: teamSkill });
+          return;
+        }
+        const team = teams.find((candidate) => candidate.id === id);
+        if (team) props.onSelect(pickOfTeam(config, team, props.runtimeMode));
+        else if (id === AUTO_AGENT_TEAM_ID || id === SOLO_AGENT_TEAM_ID) {
+          props.onSelect({ agentTeamId: id });
+        }
+      }}
+    >
+      {control}
+    </Menu>
+  );
+}

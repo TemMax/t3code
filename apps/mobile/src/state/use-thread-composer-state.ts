@@ -867,6 +867,7 @@ export function useThreadComposerState(input: {
         JSON.stringify(current.modelSelection) !== JSON.stringify(draft.modelSelection) ||
         current.runtimeMode !== draft.runtimeMode ||
         current.interactionMode !== draft.interactionMode ||
+        current.agentTeamId !== draft.agentTeamId ||
         current.attachments.length !== attachments.length ||
         current.attachments.some((attachment, index) => attachment.id !== attachments[index]?.id)
       )
@@ -919,6 +920,7 @@ export function useThreadComposerState(input: {
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      ...(draft.agentTeamId === undefined ? {} : { agentTeamId: draft.agentTeamId }),
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null

@@ -9,6 +9,7 @@ import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StoredEvent,
+  OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
@@ -657,6 +658,13 @@ export function projectContextHandoffForWire(
   };
 }
 
+/** The run's team snapshot holds private member instructions, which stay on this server. */
+function projectRunForWire(run: OrchestrationV2Run): OrchestrationV2Run {
+  if (run.agentTeam === undefined) return run;
+  const { agentTeam: _agentTeam, ...wire } = run;
+  return wire;
+}
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
   options?: WireProjectionOptions,
@@ -672,6 +680,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    runs: projection.runs.map(projectRunForWire),
     checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     ...(options?.compactItemBodies === true
@@ -694,7 +703,10 @@ export function projectDomainEventForWire(
       ? { ...event, payload: projectContextHandoffForWire(event.payload) }
       : event.type === "checkpoint.captured"
         ? { ...event, payload: projectRewindCheckpoint(event.payload) }
-        : event;
+        : (event.type === "run.created" || event.type === "run.updated") &&
+            event.payload.agentTeam !== undefined
+          ? { ...event, payload: projectRunForWire(event.payload) }
+          : event;
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection

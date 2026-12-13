@@ -194,6 +194,7 @@ const handlers = {
         const remote = yield* RemoteDelegation.RemoteDelegation;
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
+    RemoteDelegation.refuseTeamFollowUp,
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

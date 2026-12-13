@@ -3,9 +3,11 @@ import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const { enqueueNewChat } = vi.hoisted(() => ({
-  enqueueNewChat: vi.fn(async (_chat: { readonly pullRequestReference?: string }) => ({
-    _tag: "Queued" as const,
-  })),
+  enqueueNewChat: vi.fn(
+    async (_chat: { readonly pullRequestReference?: string; readonly agentTeamId?: string }) => ({
+      _tag: "Queued" as const,
+    }),
+  ),
 }));
 
 vi.mock("../platform/native.ts", () => ({ randomUUID: () => "thread" }));
@@ -24,8 +26,12 @@ vi.mock("./reviewComments.ts", () => ({
 }));
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat }));
 vi.mock("./threads.ts", () => ({
-  composerSettingsAtom: () =>
-    Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
+  composerSettingsAtom: ({ threadId }: { readonly threadId: string }) =>
+    Atom.make({
+      modelSelection: { instanceId: "codex", model: "gpt-5" },
+      ...(threadId === "team-thread" ? { agentTeam: { id: "team-web" } } : {}),
+    }),
+  clearAgentTeamPick: () => {},
   environmentProjects: {
     projectAtom: () =>
       Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
@@ -42,20 +48,23 @@ import { appAtomRegistry } from "./registry.ts";
 
 const pullRequestReference = "https://github.com/acme/repo/pull/123";
 
-beforeEach(() => {
-  enqueueNewChat.mockClear();
+const beginDraft = () =>
   beginNewChatFromPullRequest({
     environmentId: EnvironmentId.make("env"),
     projectId: ProjectId.make("project"),
     pullRequestReference,
   });
+
+beforeEach(() => {
+  enqueueNewChat.mockClear();
+  beginDraft();
 });
 
-const send = (overrides: { readonly isGitRepo?: boolean } = {}) => {
+const send = (overrides: { readonly isGitRepo?: boolean; readonly threadId?: string } = {}) => {
   const draft = appAtomRegistry.get(newChatDraftAtom);
   if (draft === null) throw new Error("no draft");
   return startNewChat({
-    draft: { ...draft, threadId: ThreadId.make("thread") },
+    draft: { ...draft, threadId: ThreadId.make(overrides.threadId ?? "thread") },
     text: "hello",
     attachments: [],
     currentBranch: "main",
@@ -85,4 +94,14 @@ it("drops the pull request when the project cannot take a worktree", async () =>
   await send({ isGitRepo: false });
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ workspaceMode: "local" });
   expect(enqueueNewChat.mock.calls[0]?.[0].pullRequestReference).toBeUndefined();
+});
+
+it("sends each draft's own agent team with its thread", async () => {
+  await send({ threadId: "team-thread" });
+  beginDraft();
+  await send();
+  expect(enqueueNewChat.mock.calls.map(([chat]) => chat.agentTeamId)).toEqual([
+    "team-web",
+    undefined,
+  ]);
 });

@@ -631,6 +631,11 @@ export const RunExecutionServiceV2Error = Schema.Union([
 ]);
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
+interface MissingTeamRoles {
+  readonly id: TurnItemId;
+  readonly message: string;
+}
+
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
@@ -657,6 +662,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
+  /** Warnings for the user when an agent team's task ends without its required members. */
+  readonly loadMissingTeamRoles?: () => Effect.Effect<ReadonlyArray<MissingTeamRoles>, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   /** Restores inline context handoffs if the provider drops this turn's prompt before persisting it. */
   readonly loadDroppedInlineHandoffs?: () => Effect.Effect<
@@ -746,6 +753,7 @@ export const layer: Layer.Layer<
         readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
+        readonly loadMissingTeamRoles?: () => Effect.Effect<ReadonlyArray<MissingTeamRoles>, never>;
         readonly openRunOwnedSubagents?: OpenRunOwnedSubagentProjection;
         readonly openRunOwnedSubagentsTerminal?: ProviderTerminalEvent;
         // Root turn snapshot written with the run when T3 ends the run itself.
@@ -874,6 +882,30 @@ export const layer: Layer.Layer<
           status: finalProviderThreadStatus(input.terminal.threadDisposition),
           updatedAt: completedAt,
         };
+        const notices =
+          input.terminal.status !== "completed"
+            ? []
+            : [
+                // Codex reports a hook that stops the turn as completed; keep its reason visible.
+                ...(input.terminal.reason === undefined
+                  ? []
+                  : [
+                      {
+                        id: idAllocator.derive.runSignalTurnItem({
+                          runId: input.run.id,
+                          signal: PROVIDER_STOP_REASON_SIGNAL,
+                        }),
+                        title: "Stopped by the provider",
+                        message: input.terminal.reason,
+                      },
+                    ]),
+                ...(input.loadMissingTeamRoles === undefined
+                  ? []
+                  : (yield* input.loadMissingTeamRoles()).map((missing) => ({
+                      ...missing,
+                      title: "Agent team incomplete",
+                    }))),
+              ];
         const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
         const runEventId = yield* allocateEventId();
         const nodeEventId = yield* allocateEventId();
@@ -953,42 +985,34 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
-            // Codex reports a hook that stops the turn as completed; keep its reason visible.
-            ...(input.terminal.status === "completed" && input.terminal.reason !== undefined
-              ? [
-                  {
-                    id: yield* allocateEventId(),
-                    type: "turn-item.updated" as const,
-                    threadId: input.run.threadId,
-                    runId: input.run.id,
-                    nodeId: input.rootNode.id,
-                    providerInstanceId: input.run.providerInstanceId,
-                    occurredAt: completedAt,
-                    payload: {
-                      id: idAllocator.derive.runSignalTurnItem({
-                        runId: input.run.id,
-                        signal: PROVIDER_STOP_REASON_SIGNAL,
-                      }),
-                      threadId: input.run.threadId,
-                      runId: input.run.id,
-                      nodeId: input.rootNode.id,
-                      providerThreadId: input.providerThread.id,
-                      providerTurnId: input.rootNode.providerTurnId,
-                      nativeItemRef: null,
-                      parentItemId: null,
-                      ordinal: input.run.ordinal * 100 + 98,
-                      status: "completed" as const,
-                      title: "Stopped by the provider",
-                      startedAt: completedAt,
-                      completedAt,
-                      updatedAt: completedAt,
-                      type: "system_notice" as const,
-                      level: "warning" as const,
-                      message: input.terminal.reason,
-                    },
-                  },
-                ]
-              : []),
+            ...(yield* Effect.forEach(notices, (notice) =>
+              Effect.map(allocateEventId(), (id) => ({
+                id,
+                type: "turn-item.updated" as const,
+                threadId: input.run.threadId,
+                runId: input.run.id,
+                nodeId: input.rootNode.id,
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: completedAt,
+                payload: {
+                  ...notice,
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  nodeId: input.rootNode.id,
+                  providerThreadId: input.providerThread.id,
+                  providerTurnId: input.rootNode.providerTurnId,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: input.run.ordinal * 100 + 98,
+                  status: "completed" as const,
+                  startedAt: completedAt,
+                  completedAt,
+                  updatedAt: completedAt,
+                  type: "system_notice" as const,
+                  level: "warning" as const,
+                },
+              })),
+            )),
             ...(input.terminal.status === "failed" && !input.failureItemPersisted
               ? [
                   {
@@ -1356,6 +1380,9 @@ export const layer: Layer.Layer<
                 ...(input.loadRunInterruptReason === undefined
                   ? {}
                   : { loadRunInterruptReason: input.loadRunInterruptReason }),
+                ...(input.loadMissingTeamRoles === undefined
+                  ? {}
+                  : { loadMissingTeamRoles: input.loadMissingTeamRoles }),
                 openRunOwnedSubagents: openSubagents,
                 openRunOwnedSubagentsTerminal: terminal,
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),

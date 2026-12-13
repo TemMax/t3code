@@ -50,6 +50,44 @@ const SCOPED_PACKAGE_REFERENCE_REGEX =
   /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?:\/[^\s@"]+)*$/;
 const DECORATOR_CALL_REFERENCE_REGEX = /^[\p{ID_Start}_$][\p{ID_Continue}.$\u200c\u200d]*\(/u;
 
+interface TextSelection {
+  readonly start: number;
+  readonly end: number;
+}
+
+function firstSkillMention(text: string, skill: string): TextSelection | null {
+  for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
+    if (match[2] !== skill) continue;
+    return { start: match.index + (match[1]?.length ?? 0), end: match.index + match[0].length };
+  }
+  return null;
+}
+
+export function mentionsSkill(text: string, skill: string): boolean {
+  return firstSkillMention(text, skill) !== null;
+}
+
+/**
+ * Takes the first `$remove` mention out of a draft and opens the draft with `$add`, since a team's
+ * strategy runs only from the start of a message. Every other character stays.
+ */
+export function replaceTeamSkill(
+  draft: { readonly text: string; readonly selection: TextSelection },
+  change: { readonly remove?: string | undefined; readonly add?: string | undefined },
+): { readonly text: string; readonly selection: TextSelection } {
+  const { text, selection } = draft;
+  const mention = change.remove === undefined ? null : firstSkillMention(text, change.remove);
+  const start = mention?.start ?? 0;
+  const end = mention === null ? 0 : mention.end + (text[mention.end] === " " ? 1 : 0);
+  const prefix = change.add === undefined ? "" : `$${change.add} `;
+  const move = (offset: number) =>
+    prefix.length + (offset <= start ? offset : Math.max(start, offset - (end - start)));
+  return {
+    text: prefix + text.slice(0, start) + text.slice(end),
+    selection: { start: move(selection.start), end: move(selection.end) },
+  };
+}
+
 function stripTrailingMentionPunctuation(path: string): string {
   let end = path.length;
   let extraCloseParens = 0;

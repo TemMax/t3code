@@ -277,6 +277,57 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps a team member's private instructions from the guest", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const eventSink = yield* EventSink.EventSinkV2;
+    const runId = yield* ownerRun;
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const instructions = "Private: distrust every retry loop.";
+    const bindTeam = (id: string) =>
+      Effect.gen(function* () {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:${id}`),
+              type: "run.updated",
+              threadId,
+              runId,
+              providerInstanceId: instanceId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...run,
+                agentTeamId: "careful",
+                agentTeam: {
+                  id: "careful",
+                  name: "Careful",
+                  members: [
+                    {
+                      role: "review",
+                      name: "Reviewer",
+                      modelSelection: run.modelSelection,
+                      instructions,
+                      required: true,
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        });
+      });
+    yield* bindTeam("before-the-guest");
+    const events = yield* guestShares.stream(session);
+    yield* bindTeam("while-the-guest-watches");
+    const [, snapshot, live] = Array.from(yield* Stream.runCollect(Stream.take(events, 3)));
+    for (const seen of [snapshot, live]) {
+      assert.include(JSON.stringify(seen), '"agentTeamId":"careful"');
+      assert.notInclude(JSON.stringify(seen), instructions);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("redeems only a short invite whose signature and share id are both current", () =>
   Effect.gen(function* () {
     const { guestShares, credential: replaced } = yield* shareThread;

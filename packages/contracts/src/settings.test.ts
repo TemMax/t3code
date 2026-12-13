@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
+import { MAX_AGENT_TEAMS } from "./agentTeam.ts";
+import { AuthSettingsWriteScope } from "./auth.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -11,8 +13,11 @@ import {
 import {
   ClientSettingsSchema,
   ClaudeSettings,
+  decodeSparseServerSettings,
   DEFAULT_SERVER_SETTINGS,
+  encodeSparseServerSettings,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -305,6 +310,108 @@ describe("requiredScopesForProjectMutation", () => {
         scripts: [],
       }),
     ).toEqual(["orchestration:operate", "settings:write"]);
+  });
+});
+
+describe("agent teams", () => {
+  const opus = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [
+      { id: "effort", value: "high" },
+      { id: "fastMode", value: true },
+    ],
+  };
+  const reviewer = {
+    role: "review",
+    name: "Critic",
+    modelSelection: opus,
+    useWhen: "After every change to stored data.",
+    instructions: "Look for data loss first.",
+    runtimeMode: "approval-required",
+    required: true,
+  };
+  const builder = {
+    role: "implementation",
+    name: "Builder",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+    required: false,
+  };
+  const team = {
+    id: "team-web",
+    name: "Web crew",
+    lead: opus,
+    strategySkill: "orchestration:ship",
+    members: [reviewer, builder],
+  };
+  const bare = { id: "team-bare", name: "Bare", members: [builder] };
+
+  it("round-trips teams through the patch, the stored settings and the sparse wire form", () => {
+    const agentTeams = [team, bare];
+    expect(decodeServerSettings({}).agentTeams).toEqual([]);
+    const patch = decodeServerSettingsPatch({ agentTeams });
+    expect(patch).toEqual({ agentTeams });
+    expect(encodeServerSettingsPatch(patch)).toEqual({ agentTeams });
+
+    const settings = decodeServerSettings({ agentTeams });
+    expect(settings.agentTeams).toEqual(agentTeams);
+    expect(encodeServerSettings(settings).agentTeams).toEqual(agentTeams);
+    const wire = JSON.parse(JSON.stringify(encodeSparseServerSettings(settings)));
+    expect(wire.agentTeams).toEqual(agentTeams);
+    expect(decodeSparseServerSettings(wire).agentTeams).toEqual(agentTeams);
+  });
+
+  it("stays off until the user turns it on, even with saved teams", () => {
+    const saved = decodeServerSettings({ agentTeams: [team] });
+    expect(saved.enableAgentTeams).toBe(false);
+    const patch = decodeServerSettingsPatch({ enableAgentTeams: true });
+    expect(patch).toEqual({ enableAgentTeams: true });
+    expect(requiredScopesForServerSettingsPatch(patch)).toEqual([AuthSettingsWriteScope]);
+    const wire = JSON.parse(
+      JSON.stringify(encodeSparseServerSettings({ ...saved, enableAgentTeams: true })),
+    );
+    expect(decodeSparseServerSettings(wire)).toMatchObject({
+      enableAgentTeams: true,
+      agentTeams: [team],
+    });
+  });
+
+  it.each([
+    ["a role twice", [{ ...team, members: [reviewer, { ...reviewer, name: "Second" }] }]],
+    ["an id twice", [team, { ...bare, id: team.id }]],
+    ["no members", [{ ...team, members: [] }]],
+    ["the reserved id auto", [{ ...team, id: "auto" }]],
+    ["the reserved id solo", [{ ...team, id: "solo" }]],
+    ["an unknown role", [{ ...team, members: [{ ...reviewer, role: "boss" }] }]],
+    ["a strategy skill with its sign", [{ ...team, strategySkill: "$orchestration:ship" }]],
+    ["a strategy skill that is an amount", [{ ...team, strategySkill: "10k" }]],
+    ["a path for a strategy skill", [{ ...team, strategySkill: "../ship/SKILL.md" }]],
+    [
+      "more teams than allowed",
+      Array.from({ length: MAX_AGENT_TEAMS + 1 }, (_, index) => ({ ...bare, id: `team-${index}` })),
+    ],
+  ])("refuses a patch with %s", (_label, agentTeams) => {
+    expect(() => decodeServerSettingsPatch({ agentTeams })).toThrow();
+  });
+
+  it("drops only the stored teams it cannot read and keeps every other setting", () => {
+    const settings = decodeServerSettings({
+      defaultAutoPull: true,
+      agentTeams: [
+        { ...team, id: "solo" },
+        team,
+        { ...bare, id: team.id },
+        "junk",
+        { ...team, id: "team-broken", strategySkill: "not a skill" },
+        bare,
+      ],
+    });
+    expect(settings.agentTeams).toEqual([team, bare]);
+    expect(settings.defaultAutoPull).toBe(true);
+    expect(decodeServerSettings({ defaultAutoPull: true, agentTeams: "junk" })).toMatchObject({
+      defaultAutoPull: true,
+      agentTeams: [],
+    });
   });
 });
 

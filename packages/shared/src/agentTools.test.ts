@@ -141,8 +141,8 @@ describe("mcpServers patches", () => {
         projectSettingsOverrides: { [projectId]: { mcpServers: { linear: { enabled: false } } } },
       }),
     ).toEqual([AuthSettingsWriteScope]);
-    expect(requiredScopesForServerSettingsPatch({ disabledSkills: ["grill-me"] })).toEqual([
-      AuthSettingsWriteScope,
-    ]);
+    for (const patch of [{ disabledSkills: ["grill-me"] }, { agentTeams: [] }]) {
+      expect(requiredScopesForServerSettingsPatch(patch)).toEqual([AuthSettingsWriteScope]);
+    }
   });
 });

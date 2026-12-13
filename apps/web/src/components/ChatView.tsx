@@ -25,6 +25,7 @@ import {
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
+import { readComposerAgentTeam } from "./chat/useComposerAgentTeam";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useComposerFocus } from "./chat/useComposerFocus";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
@@ -77,6 +78,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -142,6 +144,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { applyThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -330,6 +333,7 @@ import {
   useThreadHistory,
   useQuietThreadShell,
   useThreadCheckpointSummaries,
+  waitForThreadAgentTeam,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
@@ -655,6 +659,14 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
+  const threadAgentTeamId =
+    serverThreadShell === null
+      ? serverProjection?.thread.agentTeamId
+      : serverThreadShell.source.agentTeamId;
+  const threadToolOverrides =
+    serverThreadShell === null
+      ? serverProjection?.thread.toolOverrides
+      : serverThreadShell.source.toolOverrides;
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -777,6 +789,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   const composerModelSelectionExplicit = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.modelSelectionExplicit === true,
+  );
+  const composerAgentTeamId = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.agentTeamId,
   );
   const composerSelectedModelSelection = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
@@ -2166,6 +2181,7 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectIsScratch,
     projectGroupingSettings,
     sendInFlightRef,
+    agentTeamId: composerAgentTeamId,
   });
 
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
@@ -2403,25 +2419,45 @@ export default function ChatView(props: ChatViewProps) {
       return AsyncResult.success(undefined);
     }
 
+    const agentTeam = readComposerAgentTeam({
+      environmentId,
+      composerDraftTarget,
+      threadAgentTeamId,
+    });
+    if (agentTeam.blockReason !== null) {
+      return AsyncResult.failure(Cause.fail(new Error(agentTeam.blockReason)));
+    }
+
     let result: AtomCommandResult<void, unknown> = AsyncResult.success(undefined);
     const metadataUpdate = resolveThreadMetadataUpdateForNextTurn({
       currentModelSelection: serverThread.modelSelection,
       currentBranch: serverThread.branch,
       ...(input.branch ? { nextBranch: input.branch } : {}),
     });
-    if (metadataUpdate) {
+    const { pendingId: agentTeamId } = agentTeam;
+    if (metadataUpdate || agentTeamId !== undefined) {
       result = mapAtomCommandResult(
         await updateThreadMetadata({
           environmentId,
           input: {
             threadId: input.threadId,
             ...metadataUpdate,
+            ...(agentTeamId === undefined ? {} : { agentTeamId }),
           },
         }),
         () => undefined,
       );
       if (result._tag === "Failure") {
         return result;
+      }
+      if (agentTeamId !== undefined) {
+        // Releasing sooner would show the thread's previous team until its shell updates.
+        void waitForThreadAgentTeam(
+          scopeThreadRef(environmentId, input.threadId),
+          agentTeamId,
+        ).then(() =>
+          useComposerDraftStore.getState().releaseAgentTeam(composerDraftTarget, agentTeamId),
+        );
       }
     }
 
@@ -3439,6 +3475,7 @@ export default function ChatView(props: ChatViewProps) {
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
+    threadAgentTeamId,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
   });
@@ -4228,6 +4265,13 @@ export default function ChatView(props: ChatViewProps) {
                                 draftId={draftId}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
+                                threadAgentTeamId={threadAgentTeamId}
+                                disabledSkills={
+                                  applyThreadToolOverrides(
+                                    activeProjectSettings.settings,
+                                    threadToolOverrides,
+                                  ).disabledSkills
+                                }
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
                                 readPromptHistory={readPromptHistory}
                                 forceExpandedOnMobile={
