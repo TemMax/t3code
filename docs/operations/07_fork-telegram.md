@@ -12,8 +12,13 @@ identify the commits. A local tag with the same name can point to upstream.
   Add `## 🛠️ In this fork` only if this build also has new fork changes.
 
 Use paragraphs, bullets and **bold**. Leave out the title, HTML and download links. The job
-adds links for macOS, Windows, GitHub and, on merges, the full upstream notes. It adds an APK
-only when a published Android build matches the desktop commit.
+adds links for macOS, Windows, iOS (TestFlight), GitHub and, on merges, the full upstream
+notes. It adds an APK only when a published Android build matches the desktop commit.
+
+Every announcement uses the Friends group's public TestFlight invitation, even when the
+iOS build ships separately. If the link changes, update the repository's Actions variable
+`TESTFLIGHT_PUBLIC_URL` with the new `https://testflight.apple.com/join/…` link and preview
+again. The link appears in the public run summary.
 
 ## Preview and post
 
