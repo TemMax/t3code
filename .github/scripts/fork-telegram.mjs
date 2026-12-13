@@ -30,7 +30,7 @@ function notesFor(tag, notes) {
   return notes.trim();
 }
 
-export function prepare(tag, latest, releases, readNotes) {
+export function prepare(tag, latest, releases, readNotes, testFlightUrl) {
   if (
     !desktopTag.test(tag) ||
     latest.tag_name !== tag ||
@@ -40,17 +40,21 @@ export function prepare(tag, latest, releases, readNotes) {
   ) {
     throw new Error("Only the latest published desktop release can be announced.");
   }
+  if (!/^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/.test(testFlightUrl)) {
+    throw new Error("Set TESTFLIGHT_PUBLIC_URL to the public TestFlight invitation for this app.");
+  }
   const version = tag.slice(1);
   const title = "T3 Code " + version + (tag.includes("-fork.") ? "" : " (fork)");
   const body = notesFor(tag, readNotes(tag));
-  const downloads = [];
-  function add(build, label, name) {
+  function download(build, label, name) {
     const asset = build.assets.find((a) => a.name === name && a.state === "uploaded" && a.size > 0);
     if (!asset) throw new Error("Missing release asset " + name);
-    downloads.push({ text: label, url: repo + "/download/" + build.tag_name + "/" + name });
+    return { text: label, url: repo + "/download/" + build.tag_name + "/" + name };
   }
-  add(latest, "macOS · Apple silicon", "T3-Code-" + version + "-arm64.dmg");
-  add(latest, "Windows x64", "T3-Code-" + version + "-x64.exe");
+  const desktop = [
+    download(latest, "macOS · Apple silicon", "T3-Code-" + version + "-arm64.dmg"),
+    download(latest, "Windows x64", "T3-Code-" + version + "-x64.exe"),
+  ];
   const android = releases.find(
     (r) =>
       /^android-\d+$/.test(r.tag_name) &&
@@ -59,7 +63,10 @@ export function prepare(tag, latest, releases, readNotes) {
       /^[a-f0-9]{40}$/.test(r.target_commitish) &&
       r.target_commitish === latest.target_commitish,
   );
-  if (android) add(android, "Android APK", "t3code-" + android.tag_name + ".apk");
+  const mobile = [{ text: "iOS (TestFlight)", url: testFlightUrl }];
+  if (android) {
+    mobile.unshift(download(android, "Android APK", "t3code-" + android.tag_name + ".apk"));
+  }
   const links = [{ text: "GitHub", url: repo + "/tag/" + tag }];
   if (!tag.includes("-fork.")) {
     links.push({
@@ -67,7 +74,7 @@ export function prepare(tag, latest, releases, readNotes) {
       url: "https://github.com/pingdotgg/t3code/releases/tag/" + tag,
     });
   }
-  const rows = [downloads, links];
+  const rows = [desktop, mobile, links];
   const heading = "# " + title + "\n\n" + body;
   const preview = [
     heading,
@@ -166,8 +173,12 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
   const env = process.env;
   const release = (name) =>
     JSON.parse(NodeFS.readFileSync(env.RUNNER_TEMP + "/" + name + ".json", "utf8"));
-  const post = prepare(env.TAG, release("latest"), release("releases"), (tag) =>
-    NodeFS.readFileSync("docs/release-notes/" + tag + ".md", "utf8"),
+  const post = prepare(
+    env.TAG,
+    release("latest"),
+    release("releases"),
+    (tag) => NodeFS.readFileSync("docs/release-notes/" + tag + ".md", "utf8"),
+    env.TESTFLIGHT_PUBLIC_URL?.trim(),
   );
   NodeFS.appendFileSync(env.GITHUB_STEP_SUMMARY, post.preview + "\n\n---\n\n");
   const result = await announce(post, {
