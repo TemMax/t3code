@@ -24,6 +24,32 @@ const runsProjectCode = (block) =>
     block,
   );
 
+test("Telegram only publishes a confirmed preview to the same channel on a fresh run", async () => {
+  const { announce } = await import("./fork-telegram.mjs");
+  const post = { markdown: "Reviewed release notes" };
+  const args = { token: "test", channel: "@example", attempt: "1" };
+  let channelId = -1001;
+  const sent = [];
+  const api = async (method, body) => {
+    if (method === "getMe") return { id: 1 };
+    if (method === "getChat") return { id: channelId, type: "channel" };
+    if (method === "getChatMember") return { status: "administrator", can_post_messages: true };
+    sent.push(body);
+    return { message_id: 1 };
+  };
+  const preview = await announce(post, args, api);
+  const confirm = preview.match(/send-[a-f0-9]+/)[0];
+  const approved = { ...args, confirm };
+  await assert.rejects(announce({ markdown: "Changed notes" }, approved, api));
+  await assert.rejects(announce(post, { ...approved, attempt: "2" }, api));
+  channelId = -1002;
+  await assert.rejects(announce(post, approved, api));
+  assert.deepEqual(sent, []);
+  channelId = -1001;
+  await announce(post, approved, api);
+  assert.deepEqual(sent, [{ chat_id: -1001, rich_message: post }]);
+});
+
 test("the web preview gives the Vercel token to the deploy step only, after an install without lifecycle scripts", () => {
   const deploy = jobs("workflows/web-preview.yml").deploy;
   assert.doesNotMatch(deploy.split(/^ {4}steps:\n/m)[0], /secrets\./);

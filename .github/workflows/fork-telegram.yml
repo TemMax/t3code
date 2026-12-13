@@ -1,0 +1,49 @@
+name: Fork Telegram
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published desktop tag, e.g. v0.1.16 or v0.1.17-fork.1
+        required: true
+        type: string
+      confirm:
+        description: Leave blank to preview. To post, paste the confirmation from the preview.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-telegram
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    name: ${{ inputs.confirm == '' && 'Preview' || 'Publish' }} on Telegram
+    if: github.repository == 'TemMax/t3code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            docs/release-notes
+
+      - name: Read the stable desktop release and recent Android builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/TemMax/t3code/releases/latest > "$RUNNER_TEMP/latest.json"
+          gh api 'repos/TemMax/t3code/releases?per_page=30' > "$RUNNER_TEMP/releases.json"
+
+      - name: Check channel access and preview or publish the approved post
+        env:
+          TAG: ${{ inputs.tag }}
+          CONFIRM: ${{ inputs.confirm }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node .github/scripts/fork-telegram.mjs

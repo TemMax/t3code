@@ -50,3 +50,8 @@ On a fork build from the merged `main`:
 - The phone shows a server theme (from the server's themes folder).
 - The desktop app finds and installs a fork update.
 - The Android app finds a new GitHub prerelease and updates itself.
+
+## 5. Prepare the Telegram announcement
+
+Include [the release notes](./07_fork-telegram.md) in the merge PR. Keep the upstream summary
+short and put any new fork changes below it. Publishing the release leaves Telegram alone.
