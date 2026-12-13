@@ -24,30 +24,147 @@ const runsProjectCode = (block) =>
     block,
   );
 
-test("Telegram only publishes a confirmed preview to the same channel on a fresh run", async () => {
+test("Telegram waits for the selected builds on the release commit and never posts from a preview", async () => {
+  const { planRelease } = await import("./fork-telegram-release.mjs");
   const { announce } = await import("./fork-telegram.mjs");
-  const post = { markdown: "Reviewed release notes" };
-  const args = { token: "test", channel: "@example", attempt: "1" };
-  let channelId = -1001;
-  const sent = [];
-  const api = async (method, body) => {
+  const { api, request, statuses, run, latest, releases } = announcement();
+  const check = () => planRelease(api, { event: "workflow_run" });
+  assert.ok((await check()).wait);
+  statuses.push(request);
+  request.description = "Waiting for none";
+  run.conclusion = "failure";
+  assert.ok((await check()).wait);
+  run.conclusion = "success";
+  assert.equal((await check()).requestId, request.id);
+  request.description = "Waiting for android+ios";
+  releases.push({
+    tag_name: "android-123",
+    published_at: "today",
+    target_commitish: "b".repeat(40),
+  });
+  assert.match((await check()).wait, /Android/);
+  releases[0].target_commitish = latest.target_commitish;
+  assert.match((await check()).wait, /iOS/);
+  statuses.push({
+    context: "Fork TestFlight upload",
+    state: "success",
+    description: "Build 202612131116",
+  });
+  assert.equal((await check()).iosBuild, "202612131116");
+  const preview = await planRelease(api, { event: "workflow_dispatch", tag: latest.tag_name });
+  assert.equal(preview.requestId, undefined);
+  const status = await announce(
+    { markdown: "Preview" },
+    { token: "test", channel: "@example" },
+    telegram([]),
+  );
+  assert.match(status, /Nothing was sent/);
+});
+
+function announcement() {
+  const latest = { id: 8, tag_name: "v1.0.0", target_commitish: "a".repeat(40) };
+  const releases = [];
+  const statuses = [];
+  const request = {
+    id: 10,
+    context: "Fork Telegram/v1.0.0",
+    state: "pending",
+    description: "Waiting for none",
+    creator: { login: "github-actions[bot]" },
+    target_url: "https://github.com/TemMax/t3code/actions/runs/9",
+  };
+  const run = {
+    head_branch: "main",
+    head_sha: latest.target_commitish,
+    path: ".github/workflows/fork-release.yml",
+    conclusion: "success",
+  };
+  const api = async (path, body) => {
+    if (path === "releases/latest") return latest;
+    if (path === "actions/runs/9") return run;
+    if (path === "releases?per_page=30") return releases;
+    if (path === "commits/" + latest.target_commitish + "/statuses?per_page=100") return statuses;
+    assert.equal(path, "statuses/" + latest.target_commitish);
+    statuses.unshift({ ...request, ...body, id: request.id + statuses.length });
+  };
+  return { latest, releases, statuses, request, api, run };
+}
+
+function telegram(sent) {
+  return async (method, body) => {
     if (method === "getMe") return { id: 1 };
-    if (method === "getChat") return { id: channelId, type: "channel" };
+    if (method === "getChat") return { id: -1001, type: "channel" };
     if (method === "getChatMember") return { status: "administrator", can_post_messages: true };
     sent.push(body);
     return { message_id: 1 };
   };
-  const preview = await announce(post, args, api);
-  const confirm = preview.match(/send-[a-f0-9]+/)[0];
-  const approved = { ...args, confirm };
-  await assert.rejects(announce({ markdown: "Changed notes" }, approved, api));
-  await assert.rejects(announce(post, { ...approved, attempt: "2" }, api));
-  channelId = -1002;
-  await assert.rejects(announce(post, approved, api));
-  assert.deepEqual(sent, []);
-  channelId = -1001;
-  await announce(post, approved, api);
+}
+
+test("a successful or uncertain Telegram send cannot be repeated by a scheduled check or rerun", async () => {
+  const { planRelease, delivery } = await import("./fork-telegram-release.mjs");
+  const { announce } = await import("./fork-telegram.mjs");
+  const { api, request, statuses } = announcement();
+  statuses.push(request);
+  const check = () => planRelease(api, { event: "schedule" });
+  const post = { markdown: "Reviewed release notes" };
+  const args = { token: "test", channel: "@example", publish: delivery(api, await check(), 11) };
+  const sent = [];
+  await announce(post, args, telegram(sent));
+  assert.equal(statuses[0].state, "success");
+  assert.ok((await check()).wait);
+  await assert.rejects(announce(post, args, telegram(sent)), /changed/);
   assert.deepEqual(sent, [{ chat_id: -1001, rich_message: post }]);
+
+  const next = announcement();
+  next.statuses.push(next.request);
+  const plan = await planRelease(next.api, { event: "workflow_run" });
+  const send = delivery(next.api, plan, 12);
+  await assert.rejects(
+    send(async () => {
+      assert.ok((await planRelease(next.api, { event: "schedule" })).wait);
+      throw new Error("timeout");
+    }),
+    /timeout/,
+  );
+  assert.equal(next.statuses[0].state, "error");
+  assert.ok((await planRelease(next.api, { event: "schedule" })).wait);
+});
+
+test("TestFlight needs the exact external build in Friends with the advertised invitation", async () => {
+  const { friendsAvailability } = await import("./fork-telegram-testflight.mjs");
+  const url = "https://testflight.apple.com/join/example";
+  const build = {
+    attributes: { version: "123", expired: false, processingState: "VALID" },
+    relationships: {
+      buildBetaDetail: { data: { id: "detail" } },
+      betaGroups: { data: [{ id: "other" }] },
+    },
+  };
+  const detail = {
+    id: "detail",
+    type: "buildBetaDetails",
+    attributes: { externalBuildState: "IN_BETA_REVIEW" },
+  };
+  const group = {
+    id: "friends",
+    type: "betaGroups",
+    attributes: {
+      name: "Friends",
+      isInternalGroup: false,
+      publicLink: url,
+      publicLinkEnabled: true,
+    },
+  };
+  const result = { data: [build], included: [group, detail] };
+  const check = () => friendsAvailability(result, "123", url);
+  assert.match(check(), /external testing/);
+  detail.attributes.externalBuildState = "IN_BETA_TESTING";
+  assert.match(check(), /Friends/);
+  build.relationships.betaGroups.data.push({ id: group.id });
+  assert.equal(check(), null);
+  assert.ok(friendsAvailability(result, "999", url));
+  group.attributes.publicLinkEnabled = false;
+  assert.throws(check, /TESTFLIGHT_PUBLIC_URL/);
 });
 
 test("the web preview gives the Vercel token to the deploy step only, after an install without lifecycle scripts", () => {
