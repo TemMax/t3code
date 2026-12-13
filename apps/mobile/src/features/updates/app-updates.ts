@@ -14,6 +14,9 @@ import {
 
 import { m } from "../../i18n/messages";
 import { resolveApkUpdateClient } from "./apk-updates";
+import type { AppUpdateClient } from "./types";
+
+export type { AppUpdateClient } from "./types";
 
 export type AppUpdateCheckState =
   | "idle"
@@ -22,19 +25,6 @@ export type AppUpdateCheckState =
   | "ready"
   | "restarting"
   | "current";
-
-export interface AppUpdateClient {
-  readonly isEnabled: boolean;
-  readonly checkForUpdateAsync: () => Promise<{
-    readonly isAvailable: boolean;
-    readonly isRollBackToEmbedded: boolean;
-  }>;
-  readonly fetchUpdateAsync: () => Promise<{
-    readonly isNew: boolean;
-    readonly isRollBackToEmbedded: boolean;
-  }>;
-  readonly reloadAsync: () => Promise<void>;
-}
 
 export interface AppUpdateEnvironment {
   readonly confirmInstallNow: () => Promise<boolean>;

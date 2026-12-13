@@ -145,9 +145,11 @@ import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
 import Migration0131 from "./Migrations/131_WorkflowRunResultPreviews.ts";
 import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
-import Migration0134 from "./Migrations/134_GroupBoard.ts";
-import Migration0135 from "./Migrations/135_ThreadNotes.ts";
-import Migration0136 from "./Migrations/136_GroupParentIndex.ts";
+import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
+import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
+import Migration0136 from "./Migrations/136_GroupBoard.ts";
+import Migration0137 from "./Migrations/137_ThreadNotes.ts";
+import Migration0138 from "./Migrations/138_GroupParentIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -284,9 +286,11 @@ const migrationEntries = [
   [131, "WorkflowRunResultPreviews", Migration0131],
   [132, "DropCommandReceiptSequenceIndex", Migration0132],
   [133, "StripStoredToolOutputImageBytes", Migration0133],
-  [134, "GroupBoard", Migration0134],
-  [135, "ThreadNotes", Migration0135],
-  [136, "GroupParentIndex", Migration0136],
+  [134, "RefreshLinkLabelSearchText", Migration0134],
+  [135, "ScheduledTaskGateScript", Migration0135],
+  [136, "GroupBoard", Migration0136],
+  [137, "ThreadNotes", Migration0137],
+  [138, "GroupParentIndex", Migration0138],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

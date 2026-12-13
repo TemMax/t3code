@@ -111,6 +111,15 @@ describe("client profile mapping", () => {
     );
   });
 
+  it("round-trips the usage limit direction without touching an unsynced phone's choice", () => {
+    const values = readMobileProfileValues({ usageLimitsShowUsed: true });
+    expect(values.usageLimitsShowUsed).toBe(true);
+    expect(
+      mobileProfilePatch({}, { usageLimitsShowUsed: values.usageLimitsShowUsed }, "light"),
+    ).toEqual({ usageLimitsShowUsed: true });
+    expect(mobileProfilePatch({ usageLimitsShowUsed: true }, {}, "light")).toEqual({});
+  });
+
   it("dual-writes the legacy grouping flag", () => {
     expect(mobileProfilePatch({}, { sidebarProjectGroupingMode: "separate" }, "light")).toEqual({
       projectGroupingMode: "separate",
@@ -131,6 +140,7 @@ describe("client profile mapping", () => {
       chatWidth: "comfortable",
       boringSidebarEnabled: false,
       language: "en",
+      usageLimitsShowUsed: false,
     });
   });
 
@@ -145,6 +155,7 @@ describe("client profile mapping", () => {
           chatWidth: "huge",
           boringSidebarEnabled: "on",
           language: "",
+          usageLimitsShowUsed: "yes",
         },
         "dark",
       ),

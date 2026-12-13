@@ -162,6 +162,15 @@ describe("threadBoard", () => {
         },
       }),
     ).not.toBe(baseKey);
+    const waiting = { taskId: "task-1", kind: "command", awaited: true } as const;
+    expect(
+      keyOf({
+        source: {
+          ...base.source,
+          pendingBackgroundTasks: [{ ...waiting, needsUserAction: true }],
+        },
+      }),
+    ).not.toBe(keyOf({ source: { ...base.source, pendingBackgroundTasks: [waiting] } }));
     expect(
       keyOf({
         source: {

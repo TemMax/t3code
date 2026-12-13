@@ -19,8 +19,8 @@ asks which to keep:
 ## What syncs
 
 On every device: the theme, light and dark themes and appearance mode, tool call visibility,
-follow-up behavior, math rendering, project grouping, the working shelf, the boring sidebar and
-the interface language.
+follow-up behavior, math rendering, project grouping, the working shelf, the boring sidebar,
+whether usage limits show what is used or what is left, and the interface language.
 
 On computers also: appearance, font sizes, composer and chat, sidebar and thread row layout,
 thread details, diffs, HTML preview width, where side threads open, notifications,
@@ -32,11 +32,12 @@ phone never changes or deletes them on your other devices.
 
 Per operating system: font families, font smoothing and the last editor.
 
-On desktop also: the built-in browser, SnapShot, quit and update preferences.
+On desktop also: the built-in browser, SnapShot, thread pop-out windows, quit and update
+preferences.
 
 Never synced: microphones, read aloud (its voice belongs to the device), whether SnapShot is on,
-browser profiles, and a phone's font sizes, fonts, tab bar and thread card layout. Model
-favorites and model order already live in each server's settings.
+browser profiles, the diff scope you last picked to review, and a phone's font sizes, fonts, tab
+bar and thread card layout. Model favorites and model order already live in each server's settings.
 
 ## Status
 

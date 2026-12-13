@@ -1,4 +1,5 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -27,6 +28,8 @@ import {
 } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
+import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -48,7 +51,7 @@ import {
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
-import { useConnectionsReady } from "../../state/workspace";
+import { useConnectionsReady, workspaceConnections } from "../../state/workspace";
 import { useEnvironmentShellReadiness, useShellRemovedThread } from "../../state/shell";
 import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
@@ -71,11 +74,9 @@ import { useQuietThreadShell, useThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
-import {
-  useRemoteConnections,
-  useRemoteConnectionStatus,
-  useRemoteEnvironmentRuntime,
-} from "../../state/use-remote-environment-registry";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
+import { useEnvironmentPresentation } from "../../state/presentation";
+import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import { useKnownTerminalSessions } from "../../state/use-terminal-session";
 import { uuidv4 } from "../../lib/uuid";
 import {
@@ -100,6 +101,8 @@ import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./T
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
+import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
@@ -109,14 +112,17 @@ import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  type EnvironmentProject,
+  SYNCING_SHOW_DELAY_MS,
+} from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   formatThreadActivity,
   resolveThreadActivityForDisplay,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveThreadListV2Status } from "./threadListV2";
-import { threadEnvironment } from "../../state/threads";
+import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects } from "../../state/entities";
@@ -166,6 +172,23 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
 }
 
 const RECONNECT_ERROR_DELAY_MS = 5_000;
+const NO_ENVIRONMENT_ATOM = Atom.make(false);
+const AVAILABLE_CONNECTION_STATE_ATOM: Atom.Atom<{
+  readonly connectionState: EnvironmentConnectionPhase;
+}> = Atom.make({ connectionState: "available" as const });
+
+function useRouteConnectionState(
+  environmentId: EnvironmentId | null,
+  runtimeConnectionState: EnvironmentConnectionPhase | undefined,
+): EnvironmentConnectionPhase {
+  const fallbackConnectionState = useAtomValue(
+    environmentId === null ? workspaceConnections.stateAtom : AVAILABLE_CONNECTION_STATE_ATOM,
+    (state) => state.connectionState,
+  );
+  return runtimeConnectionState ?? fallbackConnectionState;
+}
+const EMPTY_THREAD_KEYBOARD_COMMANDS: ReadonlyArray<never> = [];
+const AGENTS_THREAD_KEYBOARD_COMMANDS = ["agents"] as const;
 const UNREACHABLE_WAIT_SETTLE_MS = 1_000;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
@@ -461,22 +484,21 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { connectedEnvironments, connectionState } = useRemoteConnectionStatus();
   const { selectedThread, selectedThreadListed } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
-  const routeEnvironment = connectedEnvironments.find(
-    (environment) => environment.environmentId === environmentId,
-  );
+  const { presentation: routeEnvironmentPresentation } = useEnvironmentPresentation(environmentId);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useRetryEnvironment();
   const navigation = useNavigation();
   const routeName = useRoute().name;
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = useRouteConnectionState(
+    environmentId,
+    routeEnvironmentRuntime?.connectionState,
+  );
   const routeThreadKey =
     environmentId !== null && threadIdRaw !== null
       ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
@@ -529,7 +551,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const attemptWait = routeThreadShown
     ? null
     : threadRouteConnectionWait({
-        environmentActive: routeEnvironmentRuntime !== null && routeEnvironment?.isEnabled === true,
+        environmentActive:
+          routeEnvironmentRuntime !== null && routeEnvironmentPresentation?.entry.enabled === true,
         connectionState: routeConnectionState,
         detailStatus: selectedThreadDetailState.status,
       });
@@ -618,7 +641,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (connectionWait === "unreachable" || (connectionWait === "connecting" && waitedBefore)) {
     return withInspectorHeader(
       <ThreadConnectionWaitScreen
-        environment={routeEnvironment?.environmentLabel ?? environmentId}
+        environment={routeEnvironmentPresentation?.entry.target.label ?? environmentId}
         connecting={connectionWait === "connecting"}
         onRetry={() => onReconnectEnvironment(environmentId)}
         onOpenConnections={() => {
@@ -647,10 +670,10 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     <ThreadUnavailableScreen
       reason={threadUnavailableReason({
         environmentRegistered: routeEnvironmentRuntime !== null,
-        environmentEnabled: routeEnvironment?.isEnabled !== false,
+        environmentEnabled: routeEnvironmentPresentation?.entry.enabled !== false,
         connectionState: routeConnectionState,
       })}
-      environment={routeEnvironment?.environmentLabel ?? environmentId}
+      environment={routeEnvironmentPresentation?.entry.target.label ?? environmentId}
       onReconnect={() => onReconnectEnvironment(environmentId)}
       onOpenConnections={() => {
         void navigation.navigate("Connections");
@@ -666,6 +689,7 @@ function ThreadRouteHeader(
   props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle"> & {
     readonly project: EnvironmentProject | null;
     readonly statusLabel: string | null;
+    readonly statusAccent: boolean;
     readonly environmentLabel: string | null;
     readonly originLabel: string | null;
     readonly groupLeadTitle: string | null;
@@ -677,6 +701,7 @@ function ThreadRouteHeader(
   const {
     project,
     statusLabel,
+    statusAccent,
     environmentLabel,
     originLabel,
     groupLeadTitle,
@@ -698,7 +723,13 @@ function ThreadRouteHeader(
     ]
       .filter(Boolean)
       .join(" · ");
-  return <ThreadHeader {...headerProps} subtitle={subtitle} />;
+  return (
+    <ThreadHeader
+      {...headerProps}
+      subtitle={subtitle}
+      subtitleAccent={statusLabel !== null && statusAccent}
+    />
+  );
 }
 
 function ThreadRouteContent(
@@ -709,8 +740,7 @@ function ThreadRouteContent(
   const gt = useGT();
   const m = useMessages();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
-  const { connectionState } = useRemoteConnectionStatus();
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
     selectedThreadCreation,
@@ -888,8 +918,10 @@ function ThreadRouteContent(
     if (previewTarget) revealPreview();
   }, [previewTarget]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = useRouteConnectionState(
+    environmentId,
+    routeEnvironmentRuntime?.connectionState,
+  );
   const routeConnectionError = routeEnvironmentRuntime
     ? runtimeConnectionErrorText(routeEnvironmentRuntime, m)
     : null;
@@ -967,6 +999,9 @@ function ThreadRouteContent(
       : { environmentId: selectedThread.environmentId, threadId: selectedThread.id };
   const gitActionProgress = useGitActionProgress(gitActionProgressTarget, gitActionThreadRef);
 
+  const hasSubagents = useThreadHasSubagents(
+    props.inspectorPresentation ? null : selectedThreadDetailRef,
+  );
   const handleOpenGitInspector = () => {
     navigation.setParams({ inspector: undefined });
     setChosenInspectorMode("git");
@@ -980,6 +1015,22 @@ function ThreadRouteContent(
     setChosenInspectorMode(props.renderInspector === undefined ? "files" : "route");
     showInspector();
   };
+  const handleOpenAgentsInspector = () => {
+    if (selectedThread === null) {
+      return;
+    }
+    navigation.setParams({ inspector: undefined });
+    setChosenInspectorMode("agents");
+    showInspector();
+  };
+  useHardwareKeyboardCommand(
+    props.inspectorPresentation ? EMPTY_THREAD_KEYBOARD_COMMANDS : AGENTS_THREAD_KEYBOARD_COMMANDS,
+    () => {
+      if (selectedThread === null || !navigation.isFocused()) return false;
+      handleOpenAgentsInspector();
+      return true;
+    },
+  );
   const handleSelectInspectorFile = (path: string) => {
     if (selectedThread === null) {
       return;
@@ -997,6 +1048,14 @@ function ThreadRouteContent(
       route={{ params: { environmentId: environmentId!, threadId: threadId! } }}
     />
   );
+  const renderAgentsInspector = () =>
+    environmentId !== null && threadId !== null ? (
+      <ThreadAgentsInspectorWhileVisible
+        active={inspectorMode === "agents"}
+        environmentId={environmentId}
+        threadId={ThreadId.make(threadId)}
+      />
+    ) : null;
   const renderFilesInspector = () =>
     selectedThread !== null && selectedThreadCwd !== null ? (
       <InspectorSheetContext.Consumer>
@@ -1019,6 +1078,7 @@ function ThreadRouteContent(
     previewTarget ? (
       <ThreadInspectorPreviewWhileVisible
         target={previewTarget}
+        onBack={previewTarget.fromAgents ? handleOpenAgentsInspector : undefined}
         renderThread={(screen) => <ThreadRouteScreen {...screen} />}
         onClose={toggleAuxiliaryPane}
         onOpen={(inspector) => {
@@ -1030,7 +1090,12 @@ function ThreadRouteContent(
             toggleAuxiliaryPane();
             return;
           }
-          navigation.setParams({ inspector });
+          navigation.setParams({
+            inspector:
+              previewTarget.fromAgents && inspector.fromAgents === undefined
+                ? { ...inspector, fromAgents: true }
+                : inspector,
+          });
         }}
       />
     ) : null;
@@ -1051,6 +1116,7 @@ function ThreadRouteContent(
               : []),
             { key: "files", render: renderFilesInspector, prewarm: true },
             { key: "git", render: renderGitInspector, prewarm: true },
+            { key: "agents", render: renderAgentsInspector },
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
         };
@@ -1421,21 +1487,37 @@ function ThreadRouteContent(
     },
     m,
   );
-  // A thread this client is creating has nothing older to sync.
+  const environmentUnconfirmed = useAtomValue(
+    environmentId === null ? NO_ENVIRONMENT_ATOM : unconfirmedEnvironmentAtom(environmentId),
+  );
+  const syncError = Option.isSome(selectedThreadDetailState.error);
+  // A thread this client is creating has nothing older to sync, and cached messages only sync on
+  // a connected host. One that reads live can still be behind while its socket has not answered
+  // since the app came back.
   const threadSyncLabel =
-    creationState === null
+    creationState === null &&
+    connectionStatusLabel === null &&
+    (routeConnectionState === "connected" || contentPresentation.kind !== "ready" || syncError)
       ? threadSyncStatusLabel(
-          selectedThreadDetailState.status,
+          environmentUnconfirmed && selectedThreadDetailState.status === "live"
+            ? "synchronizing"
+            : selectedThreadDetailState.status,
           contentPresentation.kind,
-          Option.isSome(selectedThreadDetailState.error),
+          syncError,
           m,
         )
       : null;
   // Transient states go in the header subtitle so the composer's status slot doesn't jump.
-  const threadStatusLabel = useDelayedStatus(
-    selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
-    connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
-  );
+  const statusKey =
+    selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  const delayedConnectionLabel = useDelayedStatus(statusKey, connectionStatusLabel);
+  const delayedSyncLabel = useDelayedStatus(statusKey, threadSyncLabel, SYNCING_SHOW_DELAY_MS);
+  const threadStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const syncingMessages =
+    delayedConnectionLabel === null &&
+    delayedSyncLabel !== null &&
+    contentPresentation.kind === "ready" &&
+    !syncError;
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
       title={selectedThread?.title ?? gt`Thread`}
@@ -1484,6 +1566,7 @@ function ThreadRouteContent(
               title={selectedThread.title}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel}
+              statusAccent={syncingMessages}
               environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
               originLabel={headerOriginLabel}
               groupLeadTitle={groupLead?.title ?? null}
@@ -1495,6 +1578,8 @@ function ThreadRouteContent(
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
+              hasSubagents={hasSubagents}
+              onOpenAgentsInspector={handleOpenAgentsInspector}
               onReturnToThread={props.onReturnToThread}
             />
           )
@@ -1502,7 +1587,9 @@ function ThreadRouteContent(
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
+        onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}
         contentPresentation={contentPresentation}
+        syncing={syncingMessages}
         screenTone={connectionTone(
           routeConnectionState,
           routeEnvironmentRuntime?.connectionAwaitingApproval === true,
@@ -1559,6 +1646,7 @@ function ThreadRouteContent(
         projectWorkspaceRoot={selectedThreadProject?.workspaceRoot ?? null}
         threadCwd={selectedThreadCwd}
         selectedThreadQueueCount={composer.selectedThreadQueueCount}
+        promptSuggestion={composer.promptSuggestion}
         queuedMessages={
           selectedThreadCreation && selectedThreadCreation.outcome?.kind !== "delivered"
             ? [selectedThreadCreation.message, ...composer.selectedThreadQueuedMessages]
@@ -1615,4 +1703,21 @@ export function FullscreenThreadRouteScreen(
 function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspectorPreview>[0]) {
   const { panes } = useWorkspacePaneState();
   return panes.auxiliaryPaneVisible ? <ThreadInspectorPreview {...props} /> : null;
+}
+
+/** Avoids keeping overview derivations and live timers active while the Agents pane is detached or hidden. */
+function ThreadAgentsInspectorWhileVisible(props: {
+  readonly active: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const { panes } = useWorkspacePaneState();
+  const closeInspectorSheet = use(InspectorSheetContext);
+  if (!props.active || (!panes.auxiliaryPaneVisible && closeInspectorSheet === null)) return null;
+  return (
+    <ThreadAgentsSheet
+      presentation="inspector"
+      route={{ params: { environmentId: props.environmentId, threadId: props.threadId } }}
+    />
+  );
 }

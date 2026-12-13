@@ -95,7 +95,7 @@ vi.mock("../platform/native.ts", () => ({
     writeCacheFile: async () => {},
   }),
 }));
-vi.mock("../ui/uikit.ts", () => ({ showAlert: state.alert }));
+vi.mock("../ui/uikit.ts", () => ({ alert: state.alert, showAlert: state.alert }));
 vi.mock("./composerAttachments.ts", () => ({
   discardAttachmentFiles: () => {},
   uploadAttachmentsForSend: async () => ({ _tag: "Uploaded", references: [] }),

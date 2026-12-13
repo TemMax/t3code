@@ -1,7 +1,3 @@
-import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -23,51 +19,14 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
-import * as ServerConfig from "../config.ts";
-import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import * as ModelManifest from "../provider/ModelManifest.ts";
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
-import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as GroupReportReactor from "./GroupReportReactor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
-import * as RuntimeLayer from "./runtimeLayer.ts";
-import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-
-const layerPlatformTest = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
-  Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-    resolveLink: () => Effect.die("unused title link"),
-  }),
-);
-
-const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-orchestration-v2-group-report-",
-});
-
-const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
-  Layer.provide(
-    VcsDriverRegistry.layer.pipe(
-      Layer.provide(VcsProcess.layer),
-      Layer.provide(layerServerConfig),
-      Layer.provide(layerPlatformTest),
-    ),
-  ),
-);
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -75,77 +34,17 @@ const modelSelection = {
 } satisfies ModelSelection;
 
 const driver = ProviderDriverKind.make("codex");
-const providerInstance = {
+const adapter = {
   instanceId: modelSelection.instanceId,
-  driverKind: driver,
-  continuationIdentity: { driverKind: driver, continuationKey: "codex:test" },
-  displayName: "Codex test",
-  enabled: true,
-  snapshot: { getSnapshot: Effect.succeed({}) } as unknown as ProviderInstance["snapshot"],
-  orchestrationAdapter: {
-    instanceId: modelSelection.instanceId,
-    driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-    openSession: () => Effect.die("sessions are not used by group report tests"),
-  } as ProviderAdapter.ProviderAdapterV2["Service"],
-  textGeneration: {} as ProviderInstance["textGeneration"],
-} satisfies ProviderInstance;
-
-const layerTest = Layer.mergeAll(
-  RuntimeLayer.layer,
-  RuntimeLayer.layerEventSink,
-  ThreadCommandExecutor.layer,
-  EffectOutbox.layer,
-  ProjectionStore.layer,
-).pipe(
-  Layer.provideMerge(RuntimeLayer.layerProjectService),
-  Layer.provide(
-    Layer.mock(WorkspacePaths.WorkspacePaths)({
-      normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
-    }),
-  ),
-  Layer.provide(ProviderTurnStartServiceTestkit.layer),
-  Layer.provide(
-    Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
-      peek: () =>
-        Effect.succeed({
-          repositoryIdentity: null,
-          faviconPath: null,
-          repositoryIdentityResolved: false,
-        }),
-      request: () => Effect.void,
-      readRepositoryIdentity: () => Effect.succeed(null),
-      getAvailable: () =>
-        Effect.succeed({
-          repositoryIdentity: null,
-          faviconPath: null,
-          repositoryIdentityResolved: false,
-        }),
-      invalidate: () => Effect.void,
-      refreshRepositoryIdentity: () => Effect.void,
-      subscribeChanges: Effect.never,
-    }),
-  ),
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
-  Layer.provide(ProviderRegistryMock.layer()),
-  Layer.provide(
-    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-      getInstance: (instanceId) =>
-        Effect.succeed(instanceId === providerInstance.instanceId ? providerInstance : undefined),
-      listInstances: Effect.succeed([providerInstance]),
-      listUnavailable: Effect.succeed([]),
-      streamChanges: Stream.empty,
-      subscribeChanges: Effect.never,
-    }),
-  ),
-  Layer.provide(layerPlatformTest),
-  Layer.provideMerge(ModelManifest.layerTest),
+  driver,
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("sessions are not used by group report tests"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const layerTest = ProviderReplayHarness.layerWithRegistry(
+  { name: "group-report" },
+  ProviderAdapterRegistry.layerFromAdapters([adapter]),
+  { runEffectWorker: false },
 );
 
 const layerReactorTest = GroupReportReactor.layer.pipe(Layer.provideMerge(layerTest));
@@ -157,14 +56,6 @@ const harness = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sink = yield* EventSink.EventSinkV2;
   const reactor = yield* GroupReportReactor.GroupReportReactor;
-  const projects = yield* ProjectService.ProjectService;
-  yield* projects.create({
-    commandId: CommandId.make("command:group-report:project"),
-    projectId,
-    title: "Group report",
-    workspaceRoot: "/workspace/group-report",
-  });
-
   const thread = (name: string) => ThreadId.make(`thread:group-report:${name}`);
   const create = (name: string, lead?: ThreadId) =>
     orchestrator.dispatch({

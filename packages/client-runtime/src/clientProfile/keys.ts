@@ -18,6 +18,7 @@ const REGISTRY = {
     "chatWidth",
     "boringSidebarEnabled",
     "language",
+    "usageLimitsShowUsed",
   ],
   browserAndDesktop: [
     "appearanceContrast",
@@ -83,6 +84,7 @@ const REGISTRY = {
   desktopOnly: [
     "confirmQuit",
     "autoInstallDesktopUpdates",
+    "threadPopoutWindowsEnabled",
     "snapShotIncludeAccessibility",
     "snapShotPlaySound",
     "snapShotSound",

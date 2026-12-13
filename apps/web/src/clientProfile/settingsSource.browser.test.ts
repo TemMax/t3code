@@ -1,18 +1,11 @@
 import { EDITORS, EditorId } from "@t3tools/contracts";
 import { ClientProfileSidecarSchema } from "@t3tools/client-runtime/client-profile/merge";
 import * as Schema from "effect/Schema";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("~/localApi", () => ({
-  ensureLocalApi: () => ({
-    persistence: {
-      getClientSettings: async () => ({ chatWidth: "wide" }),
-      setClientSettings: async () => undefined,
-    },
-  }),
-}));
-
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "~/appearanceFonts";
+import { writeBrowserClientSettings } from "~/clientPersistenceStorage";
 import { LAST_EDITOR_KEY } from "~/editorPreferences";
 import { getClientSettings, isClientSettingsHydrated } from "~/hooks/useSettings";
 import {
@@ -23,6 +16,7 @@ import {
 import { createWebSettingsSource } from "./settingsSource";
 import { CLIENT_PROFILE_SIDECAR_STORAGE_KEY, createWebSidecarStore } from "./sidecarStore";
 
+const CLIENT_SETTINGS_KEY = "t3code:client-settings:v1";
 const browserOnMac = { kind: "browser", os: "mac" } as const;
 const desktopOnMac = { kind: "desktop", os: "mac" } as const;
 
@@ -34,6 +28,8 @@ function cleanStorage(...keys: ReadonlyArray<string>) {
 
 describe("web settings source", () => {
   it("reads persisted settings only after they hydrate", async () => {
+    using _storage = cleanStorage(CLIENT_SETTINGS_KEY);
+    writeBrowserClientSettings({ ...DEFAULT_CLIENT_SETTINGS, chatWidth: "wide" });
     const source = createWebSettingsSource(browserOnMac);
 
     await source.ready();
@@ -61,6 +57,7 @@ describe("web settings source", () => {
   });
 
   it("applies valid settings values and skips invalid ones", async () => {
+    using _storage = cleanStorage(CLIENT_SETTINGS_KEY);
     const source = createWebSettingsSource(browserOnMac);
     await source.ready();
     const diffLayout = getClientSettings().diffLayout;
@@ -70,6 +67,20 @@ describe("web settings source", () => {
     expect(getClientSettings().chatWidth).toBe("full");
     expect(getClientSettings().diffLayout).toBe(diffLayout);
     expect(stored).toEqual({ chatWidth: "full" });
+  });
+
+  it("round-trips usage limit direction and thread pop-out windows", async () => {
+    using _storage = cleanStorage(CLIENT_SETTINGS_KEY);
+    const source = createWebSettingsSource(desktopOnMac);
+    await source.ready();
+    const choices = { usageLimitsShowUsed: true, threadPopoutWindowsEnabled: true };
+
+    expect(await source.apply(choices)).toEqual(choices);
+    expect(source.read().values).toMatchObject(choices);
+    expect(source.defaults()).toMatchObject({
+      usageLimitsShowUsed: false,
+      threadPopoutWindowsEnabled: false,
+    });
   });
 
   it("writes and reads typographyAdvanced and lastEditor through localStorage", async () => {

@@ -19,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
@@ -92,6 +93,8 @@ export function HtmlRenderFrame(props: {
     readonly frame: HTMLIFrameElement;
   } | null>(null);
   const citeRef = useRef<HTMLDivElement>(null);
+  // A thread pop-out draws this frame into another window.
+  const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses Cite on a press elsewhere in the app, and hands the one Cite slot over from another page
   useEffect(() => {
     if (selection === null) return;
@@ -101,12 +104,12 @@ export function HtmlRenderFrame(props: {
     const onPointerDown = (event: PointerEvent) => {
       if (!citeRef.current?.contains(event.target as Node)) dismiss();
     };
-    document.addEventListener("pointerdown", onPointerDown, true);
+    view.document.addEventListener("pointerdown", onPointerDown, true);
     return () => {
       if (dismissPageCite === dismiss) dismissPageCite = null;
-      document.removeEventListener("pointerdown", onPointerDown, true);
+      view.document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [selection]);
+  }, [selection, view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the Cite toolbar and places it like the chat's selection toolbar, inside the frame, before paint
   useLayoutEffect(() => {
     const toolbar = citeRef.current;

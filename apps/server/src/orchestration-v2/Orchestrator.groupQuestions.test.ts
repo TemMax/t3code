@@ -18,7 +18,6 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -446,14 +445,7 @@ it.effect(
       }
       assert.isUndefined((yield* store.getThreadShell(threadId("b")))?.leadQuestionOpen);
       assert.isTrue((yield* store.getThreadShell(threadId("a")))?.leadQuestionOpen);
-    }).pipe(
-      Effect.provide(
-        ProviderRuntimeRecovery.layer.pipe(
-          Layer.provide(IdAllocator.layer),
-          Layer.provideMerge(layerTest),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("an asker with nothing to close does not keep the others open", () =>

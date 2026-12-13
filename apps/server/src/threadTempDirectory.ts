@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside a pure path helper.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside a pure path helper.
 import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@t3tools/contracts";

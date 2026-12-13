@@ -1,0 +1,16 @@
+{
+  "apps/mobile-nitro/src/state/threads.test.ts": 20,
+  "apps/mobile/src/lib/mobileThemeRuntime.test.ts": 1,
+  "apps/mobile/src/persistence/mobile-preferences.test.ts": 1,
+  "apps/mobile/src/state/thread-agent-team-selection.test.ts": 5,
+  "apps/server/src/mcp/toolkits/orchestrator/threadWaitReply.test.ts": 9,
+  "apps/server/src/orchestration-v2/GroupReport.test.ts": 2,
+  "apps/server/src/orchestration-v2/ThreadActivitySummaryService.test.ts": 3,
+  "apps/web/src/components/ChatView.agentTeams.browser.test.tsx": 2,
+  "apps/web/src/components/Sidebar.groups.browser.test.tsx": 6,
+  "apps/web/src/components/board/BoardPanel.browser.test.tsx": 2,
+  "apps/web/src/components/chat/HtmlRenderFrame.browser.test.tsx": 2,
+  "apps/web/src/components/chat/PendingAgentNotes.browser.test.tsx": 3,
+  "apps/web/src/components/chat/ThreadDetailsTeam.browser.test.tsx": 2,
+  "apps/web/src/hooks/useThreadActions.test.ts": 15
+}

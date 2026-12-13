@@ -86,7 +86,11 @@ export function boardCardsRefreshKey(
       readonly status: string;
       readonly pendingRuntimeRequest?: { readonly id: string } | null | undefined;
       readonly pendingBackgroundTasks?:
-        | ReadonlyArray<{ readonly taskId: string; readonly awaited?: boolean | undefined }>
+        | ReadonlyArray<{
+            readonly taskId: string;
+            readonly awaited?: boolean | undefined;
+            readonly needsUserAction?: boolean | undefined;
+          }>
         | undefined;
     };
     readonly activity?: { readonly phase: string; readonly label: string } | null | undefined;
@@ -115,6 +119,7 @@ export function boardCardsRefreshKey(
         (member.source.pendingBackgroundTasks ?? []).map((task) => [
           task.taskId,
           task.awaited === true,
+          task.needsUserAction === true,
         ]),
         member.activity?.phase ?? null,
         member.activity?.label ?? null,

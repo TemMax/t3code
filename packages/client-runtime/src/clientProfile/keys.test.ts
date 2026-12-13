@@ -31,13 +31,18 @@ describe("client profile keys", () => {
   });
 
   it("limits each surface to its keys", () => {
-    expect(clientProfileBaseKeys(M)).toHaveLength(11);
-    expect(clientProfileBaseKeys(B)).toHaveLength(76);
-    expect(clientProfileBaseKeys(D)).toHaveLength(94);
+    expect(clientProfileBaseKeys(M)).toHaveLength(12);
+    expect(clientProfileBaseKeys(B)).toHaveLength(77);
+    expect(clientProfileBaseKeys(D)).toHaveLength(96);
     expect(isClientProfileBaseKey("browserLinkTarget", D)).toBe(true);
     expect(isClientProfileBaseKey("browserLinkTarget", B)).toBe(false);
     expect(isClientProfileBaseKey("snapShotShortcut", D)).toBe(true);
     expect(isClientProfileBaseKey("snapShotShortcut", B)).toBe(false);
+    expect(isClientProfileBaseKey("usageLimitsShowUsed", M)).toBe(true);
+    expect(isClientProfileBaseKey("usageLimitsShowUsed", B)).toBe(true);
+    expect(isClientProfileBaseKey("threadPopoutWindowsEnabled", D)).toBe(true);
+    expect(isClientProfileBaseKey("threadPopoutWindowsEnabled", B)).toBe(false);
+    expect(isClientProfileBaseKey("threadPopoutWindowsEnabled", M)).toBe(false);
     for (const key of Object.keys(DEVICE_ONLY_CLIENT_SETTINGS)) {
       for (const surface of [M, B, D]) {
         expect(isClientProfileBaseKey(key, surface), key).toBe(false);

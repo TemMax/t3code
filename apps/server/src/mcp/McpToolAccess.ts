@@ -346,12 +346,12 @@ export const either = <P, A, E, R, A2, E2, R2>(
 export const afterForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
-  before: RemoteCheck<P>,
+  before?: RemoteCheck<P>,
 ) => {
   const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
   return declare(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
-    remote && ((params: P) => remote(params).pipe(Effect.andThen(before(params)))),
+    remote && before ? (params: P) => remote(params).pipe(Effect.andThen(before(params))) : remote,
     forwarded,
   );
 };
