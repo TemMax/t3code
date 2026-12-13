@@ -11,6 +11,16 @@ on:
         description: Upstream version (0.1.7), or fork build ahead of the next upstream release (0.1.7-fork.1)
         required: true
         type: string
+      mobile:
+        description: Mobile releases to wait for before posting to Telegram (start these separately)
+        type: choice
+        required: true
+        default: android+ios
+        options:
+          - android+ios
+          - android
+          - ios
+          - none
 
 permissions:
   contents: read
@@ -137,10 +147,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dmg="$(ls release/*.dmg | head -1)"
+          images=(release/*.dmg)
           mount_dir="$(mktemp -d)"
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_dir" >/dev/null
-          app="$(ls -d "$mount_dir"/*.app | head -1)"
+          hdiutil attach "${images[0]}" -nobrowse -readonly -mountpoint "$mount_dir" >/dev/null
+          apps=("$mount_dir"/*.app)
+          app="${apps[0]}"
           codesign --verify --deep --strict "$app"
           # Both contact Apple; retry transient network failures.
           for attempt in 1 2 3; do
@@ -181,6 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      statuses: write
     steps:
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -193,6 +205,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MOBILE: ${{ inputs.mobile }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
@@ -211,4 +224,10 @@ jobs:
               --title "T3 Code $tag (fork)" \
               --notes "$notes" \
               --latest
+            # Only a new main release can queue a post. Replacing assets never reopens it.
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+              gh api "repos/$GH_REPO/statuses/$GITHUB_SHA" --silent \
+                -f context="Fork Telegram/$tag" -f state=pending -f description="Waiting for $MOBILE" \
+                -f target_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            fi
           fi

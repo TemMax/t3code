@@ -1,14 +1,21 @@
 name: Fork Telegram
 
 on:
+  workflow_run:
+    workflows: ["Fork release", "Fork Android Release"]
+    branches: [main]
+    types: [completed]
+  # TestFlight may approve the build long after both GitHub jobs finish.
+  schedule:
+    - cron: "13,43 * * * *"
   workflow_dispatch:
     inputs:
       tag:
-        description: Published desktop tag, e.g. v0.1.16 or v0.1.17-fork.1
+        description: Preview only. Enter the latest published desktop tag, e.g. v0.1.16
         required: true
         type: string
-      confirm:
-        description: Leave blank to preview. To post, paste the confirmation from the preview.
+      ios_build:
+        description: Optionally check availability of this iOS build for Friends in the preview
         required: false
         type: string
 
@@ -16,15 +23,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-telegram
+  group: fork-telegram-${{ github.event_name == 'workflow_dispatch' && 'preview' || 'publish' }}
   cancel-in-progress: false
 
 jobs:
   announce:
-    name: ${{ inputs.confirm == '' && 'Preview' || 'Publish' }} on Telegram
-    if: github.repository == 'TemMax/t3code' && github.ref == 'refs/heads/main'
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Preview' || 'Check release and post' }}
+    if: >-
+      github.repository == 'TemMax/t3code' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -33,17 +48,31 @@ jobs:
             .github/scripts
             docs/release-notes
 
-      - name: Read the stable desktop release and recent Android builds
+      - name: Check the release and matching mobile builds
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/TemMax/t3code/releases/latest > "$RUNNER_TEMP/latest.json"
-          gh api 'repos/TemMax/t3code/releases?per_page=30' > "$RUNNER_TEMP/releases.json"
-
-      - name: Check channel access and preview or publish the approved post
-        env:
           TAG: ${{ inputs.tag }}
-          CONFIRM: ${{ inputs.confirm }}
+          PREVIEW_IOS_BUILD: ${{ inputs.ios_build }}
+        run: node .github/scripts/fork-telegram-release.mjs
+
+      - name: Check the exact build is testing with Friends
+        id: testflight
+        if: steps.release.outputs.ios_build != ''
+        env:
+          IOS_BUILD: ${{ steps.release.outputs.ios_build }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TESTFLIGHT_PUBLIC_URL: ${{ vars.TESTFLIGHT_PUBLIC_URL }}
+        run: node .github/scripts/fork-telegram-testflight.mjs
+
+      - name: Preview or publish the release
+        if: >-
+          steps.release.outputs.ready == 'true' &&
+          (steps.release.outputs.ios_build == '' || steps.testflight.outputs.ready == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
           TESTFLIGHT_PUBLIC_URL: ${{ vars.TESTFLIGHT_PUBLIC_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

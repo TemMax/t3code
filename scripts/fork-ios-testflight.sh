@@ -28,7 +28,7 @@ if [ -e "$build_dir/.git" ]; then
 else
   git -C "$repo" worktree add --detach "$build_dir" "$ref"
 fi
-commit="$(git -C "$build_dir" rev-parse --short HEAD)"
+commit="$(git -C "$build_dir" rev-parse HEAD)"
 
 build_number="$(date -u +%Y%m%d%H%M)"
 out_dir="$build_dir/.t3/ios-testflight/$build_number"
@@ -56,7 +56,8 @@ export T3CODE_MOBILE_BUILD_NUMBER="$build_number"
 export EXPO_NO_GIT_STATUS=1
 run ./node_modules/.bin/expo prebuild --clean --platform ios
 
-workspace="$(ls -d ios/*.xcworkspace | head -n 1)"
+workspaces=(ios/*.xcworkspace)
+workspace="${workspaces[0]}"
 scheme="$(basename "$workspace" .xcworkspace)"
 archive="$out_dir/$scheme.xcarchive"
 run xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release \
@@ -83,6 +84,13 @@ run xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out_dir/expo
 
 if [ "$upload" = 1 ]; then
   echo "Uploaded build $build_number ($commit) to App Store Connect; TestFlight lists it after processing."
+  # GitHub knows the source commit. Apple knows when this exact build reaches Friends.
+  if ! gh api "repos/TemMax/t3code/statuses/$commit" --silent \
+    -f context="Fork TestFlight upload" -f state=success -f description="Build $build_number"; then
+    echo "The upload succeeded but Telegram cannot track it. Retry just this step with GitHub CLI." >&2
+    echo "gh api repos/TemMax/t3code/statuses/$commit -f context='Fork TestFlight upload' -f state=success -f description='Build $build_number'" >&2
+    exit 1
+  fi
 else
   echo "Exported build $build_number ($commit) to $out_dir/export"
 fi

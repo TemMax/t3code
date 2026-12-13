@@ -54,4 +54,5 @@ On a fork build from the merged `main`:
 ## 5. Prepare the Telegram announcement
 
 Include [the release notes](./07_fork-telegram.md) in the merge PR. Keep the upstream summary
-short and put any new fork changes below it. Publishing the release leaves Telegram alone.
+short and put any new fork changes below it. The announcement goes out automatically when
+the selected builds are available.

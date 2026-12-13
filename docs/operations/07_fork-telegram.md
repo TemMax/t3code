@@ -20,18 +20,38 @@ iOS build ships separately. If the link changes, update the repository's Actions
 `TESTFLIGHT_PUBLIC_URL` with the new `https://testflight.apple.com/join/…` link and preview
 again. The link appears in the public run summary.
 
-## Preview and post
+## Automatic posting
 
-After checking the live update, open **Actions → Fork Telegram → Run workflow** on `main`.
-Enter the latest stable desktop tag with its `v` and leave **confirm** blank. The public run
-summary shows the message and links. The job checks the bot's channel permissions without
-posting. The build, release and push workflows never send a Telegram message.
+Start **Fork release** on `main`. By default the post waits for macOS, Windows, Android
+and iOS. Choose `android`, `ios` or `none` under **mobile** if only one mobile build or
+neither is planned. The selection controls what Telegram waits for. Start each planned
+mobile release separately, using the same commit as the desktop release.
 
-After the owner approves the post, start a new run with the same tag and paste the summary's
-`send-…` code into **confirm**. A change to the message, buttons, channel or bot requires a new
-preview. Re-running a publish job is blocked. A fresh dispatch with the same code can post
-again, so check the channel first if delivery was uncertain.
+- Run **Fork Android Release** to publish the APK.
+- Run `scripts/fork-ios-testflight.sh <commit>` with GitHub CLI signed in. After the upload
+  the script records the build number on that commit. Distribute the build to **Friends**
+  as usual. The job checks App Store Connect for the exact build in external testing with
+  that group and the configured public invitation. Uploading alone does not count.
+
+**Fork Telegram** checks after successful desktop and Android runs and twice an hour for
+late publications, including Apple approval. Only a new desktop release on `main` queues
+a post. The job considers only the latest release. Replacing assets or publishing a
+mobile build on its own does not create another announcement.
+
+## Preview and recovery
+
+Run **Fork Telegram** manually on `main` with the latest stable desktop tag including its
+`v`. Optionally enter an iOS build number to check Friends access. The public run summary
+shows the post and links. A manual run checks the bot's channel permissions and never sends.
+
+If publication stalls, check the last **Fork Telegram** run and the release commit's
+`Fork Telegram/<tag>` status. Missing notes, builds or permissions are checked again on
+schedule. If the status says **Sending to Telegram** after a job has stopped or **Check
+Telegram before retrying**, inspect the channel first. The bot will not resend after an
+uncertain delivery. If no post arrived, use the preview to publish it by hand.
 
 Keep `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in the repository's Actions secrets.
 The bot needs permission to post in the channel. The ID can be a public handle starting
 with `@` or a numeric channel ID starting with `-100`.
+The TestFlight check uses the existing Apple API key from the macOS release job. It needs
+read access to the fork's builds and beta groups in App Store Connect.
