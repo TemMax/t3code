@@ -80,8 +80,8 @@ Settled and snoozed members stay in place, dimmed; when a group has several of t
 into a **+N settled** or **+N snoozed** line that you can open and close.
 
 To group threads yourself, right-click a thread and choose **Attach to thread**, then pick
-the lead. Choose **Detach from group** to take it out. Groups are one level deep: a thread
-in a group cannot have a group of its own.
+the lead. Choose **Detach from thread** to disconnect the worker from its lead. A worker
+cannot have workers of its own.
 
 This group is separate from the named [thread groups](#thread-groups-beta) you file threads under,
 and you can use both. A lead in a named group keeps its workers under its row there, and the workers

@@ -1339,7 +1339,7 @@ const ATTACH_MENU_ACTION: MenuAction = {
 };
 const DETACH_MENU_ACTION: MenuAction = {
   id: "detach",
-  title: msg("Detach from group"),
+  title: msg("Detach from thread"),
   image: "minus.circle",
 };
 const SETTLE_GROUP_MENU_ACTION: MenuAction = {

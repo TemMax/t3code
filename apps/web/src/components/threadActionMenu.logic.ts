@@ -370,7 +370,7 @@ function leadGroupItems(
   resolve: MessageResolver,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   if (leadGroup.role === "worker") {
-    return [{ id: "detach-from-group", label: resolve(msg("Detach from group")), icon: "unlink" }];
+    return [{ id: "detach-from-group", label: resolve(msg("Detach from thread")), icon: "unlink" }];
   }
   if (leadGroup.attachCandidates.length === 0) return [];
   return [

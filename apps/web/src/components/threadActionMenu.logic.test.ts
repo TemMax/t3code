@@ -117,7 +117,7 @@ describe("buildThreadActionMenuItems", () => {
       }).map((item) => item.id),
     ).toContain("unpin");
     expect(ids.indexOf("detach-from-group")).toBe(ids.indexOf("settle") - 1);
-    expect(items.find((item) => item.id === "detach-from-group")?.label).toBe("Detach from group");
+    expect(items.find((item) => item.id === "detach-from-group")?.label).toBe("Detach from thread");
     expect(
       buildThreadActionMenuItems({
         ...baseState,
