@@ -1,5 +1,8 @@
 import type { OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { isSnoozed } from "./ProjectionStore.ts";
 
@@ -61,11 +64,11 @@ export function groupMemberWorkState(
     "status" | "pendingRuntimeRequest" | "pendingBackgroundTasks"
   >,
 ): GroupSummaryState {
+  const tasks = thread.pendingBackgroundTasks ?? [];
+  if (backgroundWorkNeedsUserAction(tasks)) return "needs input";
   const state = groupSummaryMemberState(thread);
   // A finished turn that left a command or subagent running is still at work, as in the sidebar.
-  return state === "done" && backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
-    ? "working"
-    : state;
+  return state === "done" && backgroundWorkHoldsCompletion(tasks) ? "working" : state;
 }
 
 export function groupSummaryMember(
