@@ -172,6 +172,7 @@ it.effect("list shows that a thread is waiting for an answer, not only that it i
       createdBy: "user",
       creationSource: "mcp",
       status: "running",
+      activity: null,
       latestRunId: "run-1",
       providerInstanceId: "claudeAgent",
       model: "test",

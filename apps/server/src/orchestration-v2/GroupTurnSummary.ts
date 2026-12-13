@@ -1,7 +1,7 @@
 import type { OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
-import { isSnoozed } from "./ThreadSettlementService.ts";
+import { isSnoozed } from "./ProjectionStore.ts";
 
 export type GroupSummaryState = "working" | "needs input" | "done" | "failed" | "stopped" | "idle";
 

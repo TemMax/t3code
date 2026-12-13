@@ -403,7 +403,7 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
         archived(true),
         // The archive also releases both native threads.
         ...[worker, side].flatMap((threadId) => [
-          Story.call(Provider.unloadThread, { threadId, archive: true }),
+          Story.call(Provider.unloadThread, { threadId }),
           Story.succeed(Provider.unloadThread),
         ]),
       );
