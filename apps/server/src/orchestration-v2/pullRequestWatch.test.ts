@@ -8,9 +8,9 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
-  changeRequestsMergedByTool,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
+import { changeRequestsMergedByTool } from "./PullRequestWatchReactor.ts";
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
 const evaluatePullRequestWatch = (
@@ -881,12 +881,9 @@ describe("evaluatePullRequestWatch", () => {
     ["a stack", { number: 25, stack: true }, "any"],
     ["an auto-merge, which lands later", { number: 25, auto: true }, undefined],
   ] as const)("the merge tool ends the agent's own watch for %s", (_name, input, expected) => {
-    const merged = changeRequestsMergedByTool({
-      toolName: "mcp__t3-code__pull_request_merge",
-      input,
-    });
+    const merged = changeRequestsMergedByTool("mcp__t3-code__pull_request_merge", input);
     const numbers: unknown = merged instanceof Set ? [...merged] : merged;
     assert.deepEqual(numbers, expected);
-    assert.isUndefined(changeRequestsMergedByTool({ toolName: "mcp__t3-code__ci_rerun", input }));
+    assert.isUndefined(changeRequestsMergedByTool("mcp__t3-code__ci_rerun", input));
   });
 });

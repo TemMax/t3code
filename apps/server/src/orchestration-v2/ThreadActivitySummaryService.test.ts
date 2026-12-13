@@ -92,7 +92,7 @@ const makeHarness = Effect.fn(function* (settings: { readonly enabled: boolean }
   const layerServerSettings = ServerSettings.layerTest({
     threadActivitySummaryEnabled: settings.enabled,
   });
-  const layerProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
+  const layerProjects = Layer.succeed(ProjectStore.ProjectStoreV2, {
     get: (requested) =>
       Effect.succeed(
         requested === projectId
@@ -116,8 +116,13 @@ const makeHarness = Effect.fn(function* (settings: { readonly enabled: boolean }
             })
           : Option.none(),
       ),
+    apply: () => Effect.die("unused"),
+    list: () => Effect.die("unused"),
+    findActiveByWorkspaceRoot: () => Effect.die("unused"),
+    getShell: () => Effect.die("unused"),
+    listShells: () => Effect.die("unused"),
   });
-  const layerTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
+  const layerTextGeneration = Layer.succeed(TextGeneration.TextGeneration, {
     generateThreadActivity: (input) =>
       Effect.gen(function* () {
         const answer = yield* Deferred.make<
@@ -128,15 +133,15 @@ const makeHarness = Effect.fn(function* (settings: { readonly enabled: boolean }
         yield* Queue.offer(pending, { input, answer });
         return yield* Deferred.await(answer);
       }),
-  });
-  const layerInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+  } as TextGeneration.TextGeneration["Service"]);
+  const layerInstances = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: (id) =>
       Effect.succeed(
         (Object.keys(instances) as Array<InstanceName>)
           .filter((name) => instances[name].id === id)
           .map(providerInstance)[0],
       ),
-  });
+  } as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
   const layerSummary = ThreadActivitySummary.layer.pipe(
     Layer.provide(
       Layer.mergeAll(

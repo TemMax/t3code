@@ -270,11 +270,24 @@ it("names the pending request only while input is needed", () => {
   ]);
 });
 
-it("a finished turn with awaited background work is still in progress", () => {
+it("a finished turn with awaited background work needs the user only for a marked wait", () => {
+  const command = { taskId: "task-1", kind: "command", awaited: true } as const;
+  const waiting = boardCardOf({
+    shell: shellWith({
+      status: "completed",
+      pendingBackgroundTasks: [{ ...command, needsUserAction: true }],
+    }),
+    firstUserMessageText: null,
+  });
+  expect([waiting.state, waiting.stage, waiting.pendingRequestKind]).toEqual([
+    "needs_input",
+    "needs_you",
+    null,
+  ]);
   const held = boardCardOf({
     shell: shellWith({
       status: "completed",
-      pendingBackgroundTasks: [{ taskId: "task-1", kind: "command", awaited: true }],
+      pendingBackgroundTasks: [command],
     }),
     firstUserMessageText: null,
   });

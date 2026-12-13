@@ -3,12 +3,13 @@ import { arrayMove } from "@dnd-kit/sortable";
 import { msg } from "gt-react";
 
 // Ids are stored in client settings, so never rename one.
-const THREAD_DETAILS_ITEMS = [
+export const THREAD_DETAILS_ITEMS = [
   { id: "environment", label: msg("Environment and worktree"), defaultVisible: true },
   { id: "openIn", label: msg("Open in editor"), defaultVisible: true },
   { id: "scripts", label: msg("Project scripts"), defaultVisible: true },
   { id: "branch", label: msg("Branch and pull request"), defaultVisible: true },
   { id: "gitActions", label: msg("Git actions"), defaultVisible: true },
+  { id: "repositories", label: msg("Repositories"), defaultVisible: true },
   {
     id: "changes",
     label: msg({ context: "thread details item: version control changes" })`Changes`,
@@ -55,9 +56,9 @@ type ThreadDetailsItemSettings = Pick<
 
 // People who turned on the retired Labs toggle keep Usage and Context until they change them here.
 function defaultVisible(item: ThreadDetailsItem, settings: ThreadDetailsItemSettings) {
-  return item.id === "usage" || item.id === "context"
-    ? settings.threadDetailsUsageEnabled
-    : item.defaultVisible;
+  if (item.id === "usage" || item.id === "context") return settings.threadDetailsUsageEnabled;
+  if (item.id === "repositories") return settings.threadDetailsItems.gitActions ?? true;
+  return item.defaultVisible;
 }
 
 export function resolveThreadDetailsVisibility(
@@ -78,7 +79,10 @@ export function setThreadDetailsItem(
   visible: boolean,
 ): ClientSettings["threadDetailsItems"] {
   const { [item.id]: _previous, ...rest } = settings.threadDetailsItems;
-  return visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
+  const next = visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
+  return item.id === "gitActions" && rest.repositories === undefined
+    ? { ...next, repositories: settings.threadDetailsItems.gitActions ?? true }
+    : next;
 }
 
 export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibility) {

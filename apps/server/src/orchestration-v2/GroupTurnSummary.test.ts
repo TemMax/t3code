@@ -255,6 +255,26 @@ it("names open pull requests whatever the worker's state", () => {
   expect(line("interrupted")).toContain("- B: stopped, PR #12 open");
 });
 
+it("the lead sees when a worker's background wait needs the user", () => {
+  const task = { taskId: "task-1", kind: "command", awaited: true } as const;
+  const summary = (needsUserAction: boolean) =>
+    render(
+      lead.threadId,
+      groupSummaryMember(
+        {
+          ...shellFor([]),
+          pendingBackgroundTasks: [needsUserAction ? { ...task, needsUserAction: true } : task],
+        },
+        NOW,
+      ),
+    );
+  const waiting = summary(true);
+  const working = summary(false);
+  expect(waiting.text).toContain("- B: needs input");
+  expect(working.text).toContain("- B: working");
+  expect(waiting.fingerprint).not.toBe(working.fingerprint);
+});
+
 it("a worker held by background work is working, as on the board", () => {
   const held = (awaited: boolean) => ({
     ...shellFor([]),

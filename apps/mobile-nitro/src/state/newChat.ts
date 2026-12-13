@@ -187,8 +187,8 @@ export function defaultWorkspaceMode(
 
 /**
  * Saves the thread with its first message to the outbox, which creates it as apps/mobile's outbox
- * delivers a new task. Resolves why it could not be saved or the server refused it, else whether
- * it waits for its environment (`queued`) rather than being on the server already.
+ * delivers a new task. Resolves once it is saved: why it could not be, else whether it waits for
+ * its environment (`queued`) rather than starting now.
  */
 export async function startNewChat(input: {
   readonly draft: NewChatDraft;
@@ -273,10 +273,6 @@ export async function startNewChat(input: {
       : {}),
     createdAt: new Date().toISOString(),
   });
-  if (outcome._tag === "Failed") {
-    chips.restore();
-    return { failure: outcome.message };
-  }
   // The outbox owns the pick now and may start the thread with another team. Kept here too, a team
   // deleted meanwhile would block the thread's composer.
   if (settings.agentTeam !== undefined) {
@@ -293,9 +289,15 @@ export async function startNewChat(input: {
       void savePreferences({ lastThreadProject: { environmentId, projectId: project.id } });
     }
   }
+  return { failure: null, queued: outcome.queued };
+}
+
+/** Starts the next draft once the sent one has left the screen, so it never shows blank. */
+export function resetNewChat(sent: NewChatDraft): void {
+  // A draft opened since is the user's next thread; only the one sent is replaced.
+  if (appAtomRegistry.get(newChatDraftAtom)?.threadId !== sent.threadId) return;
   appAtomRegistry.set(
     newChatDraftAtom,
-    readPreferences().useLastProjectForNewThreads ? freshDraft(draft) : freshDraft(),
+    readPreferences().useLastProjectForNewThreads ? freshDraft(sent) : freshDraft(),
   );
-  return { failure: null, queued: outcome._tag === "Queued" };
 }

@@ -56,6 +56,7 @@ import { isContextMenuOpen } from "../../contextMenuFallback";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import {
+  asKnownContextRecord,
   isResponseContextRecord,
   previewAnnotationContextRecord,
   reviewCommentContextRecord,
@@ -116,6 +117,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import { isInsideRestingComposerControlScope } from "./composerEventScope";
 import { isEditableFocused } from "../../lib/editableFocus";
@@ -193,6 +195,7 @@ function announceStashFull(max: number): void {
 
 export function useComposerStash(input: {
   readonly environmentId: EnvironmentId;
+  readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly composerDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly promptRef: ChatComposerProps["promptRef"];
   readonly readAttachmentDraft: () => Pick<ComposerThreadDraftState, "images" | "files">;
@@ -233,6 +236,7 @@ export function useComposerStash(input: {
 }) {
   const {
     environmentId,
+    linkedEnvironments,
     composerDraftTarget,
     promptRef,
     readAttachmentDraft,
@@ -341,6 +345,25 @@ export function useComposerStash(input: {
     });
   };
 
+  // Restoring drops a thread this machine cannot read, so keep the entry for one that can.
+  const refuseUnreadableThreadMentions = (menuEntry: Pick<PromptStashEntry, "records">) => {
+    const unreadable = menuEntry.records?.some((candidate) => {
+      const record = asKnownContextRecord(candidate);
+      return (
+        record?.kind === "thread" &&
+        record.environmentId !== environmentId &&
+        !linkedEnvironments.has(record.environmentId)
+      );
+    });
+    if (!unreadable) return false;
+    toastManager.add({
+      type: "error",
+      title: m(msg("Stashed thread mentions belong to another environment")),
+      description: m(msg("Restore this prompt in an environment that can read those threads.")),
+    });
+    return true;
+  };
+
   const uploadedEntryEnvironment = (entry: PromptStashEntry) =>
     appAtomRegistry
       .get(serverStashSummariesAtom)
@@ -353,6 +376,7 @@ export function useComposerStash(input: {
       refuseOtherEnvironment();
       return;
     }
+    if (refuseUnreadableThreadMentions(menuEntry)) return;
     if (refuseRestoreDuringQuestion(menuEntry)) return;
     // Taking the entry now would leave its images nowhere to land once they finish saving.
     const savingImages = usePromptStashStore
@@ -511,8 +535,10 @@ export function useComposerStash(input: {
     }
 
     const taken = result.value;
-    // A question that opened during the take refuses the restore too; stash the entry again.
-    if (refuseRestoreDuringQuestion(taken)) {
+    // Unreadable thread mentions, or a question that opened during the take, refuse the restore
+    // too; stash the entry again.
+    const unreadableThreads = refuseUnreadableThreadMentions(taken);
+    if (unreadableThreads || refuseRestoreDuringQuestion(taken)) {
       const restashed = await putToServerStash(sourceEnvironmentId, {
         ...taken,
         id: randomUUID(),
@@ -521,7 +547,10 @@ export function useComposerStash(input: {
       toastManager.add({
         type: "error",
         title: m(msg("Couldn't return this prompt to the stash")),
-        description: m(msg("It was restored here without its machines.")),
+        // The mention toast above already says what a restore here loses.
+        description: unreadableThreads
+          ? undefined
+          : m(msg("It was restored here without its machines.")),
       });
     }
     const stashedImages = taken.attachments.filter((attachment) => attachment.type === "image");
@@ -1401,6 +1430,7 @@ export function useComposerStash(input: {
   const toggleStashMenuStable = useStableCallback(toggleStashMenu);
 
   const embedded = use(BackgroundThreadContext);
+  const view = useOwnerWindow();
   // Read at event time, so the scope registers once per mounted composer instead of
   // re-registering (and reshuffling capture-scope priority) whenever a guard flips.
   const handleStashShortcut = useStableCallback((event: KeyboardEvent) => {
@@ -1409,9 +1439,10 @@ export function useComposerStash(input: {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    if (isCommandPaletteOpen() || isRevertingCheckpoint()) return;
-    if (isContextMenuOpen() || document.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null) return;
-    if (!embedded && document.querySelector(OPEN_SHEET_SELECTOR) !== null) return;
+    if (isCommandPaletteOpen(view) || isRevertingCheckpoint()) return;
+    if (isContextMenuOpen() || view.document.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null)
+      return;
+    if (!embedded && view.document.querySelector(OPEN_SHEET_SELECTOR) !== null) return;
     if (embedded && !isSideChatCommandTarget(event.target)) return;
     if (
       event.target instanceof Element &&
@@ -1447,12 +1478,13 @@ export function useComposerStash(input: {
       { "composer.stash": handleStashShortcut },
       {
         capture: true,
+        view,
         context: readShortcutContext,
         // A side chat's composer claims the keys pressed in its pane or its popups; the main one takes the rest.
         when: (event) => isSideChatShortcutTarget(event.target) === embedded,
       },
     );
-  }, [embedded, hiddenThread, handleStashShortcut, readShortcutContext]);
+  }, [embedded, hiddenThread, handleStashShortcut, readShortcutContext, view]);
 
   return {
     stashItems,

@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 const { enqueueNewChat } = vi.hoisted(() => ({
   enqueueNewChat: vi.fn(
     async (_chat: { readonly pullRequestReference?: string; readonly agentTeamId?: string }) => ({
-      _tag: "Queued" as const,
+      queued: true,
     }),
   ),
 }));

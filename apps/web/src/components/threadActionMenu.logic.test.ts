@@ -1,8 +1,9 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type ContextMenuItem } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildSidebarThreadMenuItems,
   buildThreadActionMenuItems,
   resolveThreadGroupMenuContext,
   threadGroupArchiveConfirmDetail,
@@ -13,7 +14,6 @@ import {
 const baseState: ThreadActionMenuState = {
   canOperate: true,
   branch: null,
-  projectFilter: null,
   isPinned: false,
   isPinnedInProject: false,
   isSettled: false,
@@ -102,7 +102,7 @@ describe("buildThreadActionMenuItems", () => {
   it("worker menu has detach and no pin", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
-      group: { role: "worker", attachCandidates: [{ key: "a", title: "Parent" }] },
+      leadGroup: { role: "worker", attachCandidates: [{ key: "a", title: "Parent" }] },
     });
     const ids = items.map((item) => item.id);
     expect(ids).not.toContain("pin");
@@ -113,17 +113,17 @@ describe("buildThreadActionMenuItems", () => {
       buildThreadActionMenuItems({
         ...baseState,
         isPinned: true,
-        group: { role: "worker", attachCandidates: [] },
+        leadGroup: { role: "worker", attachCandidates: [] },
       }).map((item) => item.id),
     ).toContain("unpin");
     expect(ids.indexOf("detach-from-group")).toBe(ids.indexOf("settle") - 1);
-    expect(items.find((item) => item.id === "detach-from-group")?.label).toBe("Detach from group");
+    expect(items.find((item) => item.id === "detach-from-group")?.label).toBe("Detach from thread");
     expect(
       buildThreadActionMenuItems({
         ...baseState,
         isPinned: true,
         isPinnedInProject: true,
-        group: { role: "worker", attachCandidates: [] },
+        leadGroup: { role: "worker", attachCandidates: [] },
       })
         .map((item) => item.id)
         .filter((id) => id.includes("pin")),
@@ -133,7 +133,7 @@ describe("buildThreadActionMenuItems", () => {
   it("parent menu offers settle group with only-finished", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
-      group: { role: "parent", attachCandidates: [] },
+      leadGroup: { role: "parent", attachCandidates: [] },
     });
     const settle = items.find((item) => item.id === "settle");
     expect(settle?.label).toBe("Settle group");
@@ -154,7 +154,7 @@ describe("buildThreadActionMenuItems", () => {
     for (const role of ["none", "parent"] as const) {
       const items = buildThreadActionMenuItems({
         ...baseState,
-        group: { role, attachCandidates: candidates },
+        leadGroup: { role, attachCandidates: candidates },
       });
       const ids = items.map((item) => item.id);
       expect(ids.indexOf("attach-to-thread")).toBe(ids.indexOf("pin-project") + 1);
@@ -218,9 +218,11 @@ describe("resolveThreadGroupMenuContext", () => {
     const worker = shell("w1", { groupParentThreadId: "lead" });
     const other = shell("other");
     const context = resolveThreadGroupMenuContext([lead, worker, other], lead);
-    expect(context.group.role).toBe("parent");
+    expect(context.leadGroup.role).toBe("parent");
     expect(context.workers).toEqual([worker]);
-    expect(context.group.attachCandidates).toEqual([{ key: "env:other", title: "Title other" }]);
+    expect(context.leadGroup.attachCandidates).toEqual([
+      { key: "env:other", title: "Title other" },
+    ]);
     expect(context.attachTargets).toEqual([
       { key: "env:other", title: "Title other", ref: { environmentId, threadId: "other" } },
     ]);
@@ -230,7 +232,7 @@ describe("resolveThreadGroupMenuContext", () => {
     const lead = shell("lead");
     const worker = shell("w1", { groupParentThreadId: "lead" });
     const context = resolveThreadGroupMenuContext([lead, worker], worker);
-    expect(context.group.role).toBe("worker");
+    expect(context.leadGroup.role).toBe("worker");
     expect(context.workers).toEqual([]);
   });
 
@@ -245,7 +247,7 @@ describe("resolveThreadGroupMenuContext", () => {
       ],
       thread,
     );
-    expect(context.group.role).toBe("none");
+    expect(context.leadGroup.role).toBe("none");
     expect(context.workers).toEqual([]);
     expect(keys(context)).toEqual(["env:ok"]);
   });
@@ -281,5 +283,71 @@ describe("resolveThreadGroupMenuContext", () => {
     expect(context.attachTargets).toHaveLength(30);
     expect(keys(context)[0]).toBe("env:t39");
     expect(keys(context).at(-1)).toBe("env:t10");
+  });
+});
+
+describe("buildSidebarThreadMenuItems", () => {
+  const sidebarState = { ...baseState, grouped: false, confirmsDelete: true };
+  const ids = (state: Partial<typeof sidebarState & ThreadActionMenuState>) =>
+    buildSidebarThreadMenuItems({ ...sidebarState, ...state }).map((item) => item.id);
+
+  it("offers lead and named group actions side by side, and only detaching on a worker", () => {
+    const attachCandidates = [{ key: "env:other", title: "Other" }];
+    const lead = buildSidebarThreadMenuItems({
+      ...sidebarState,
+      leadGroup: { role: "parent", attachCandidates },
+    });
+    expect(lead.map((item) => item.id)).toEqual(
+      expect.arrayContaining(["pin", "pin-project", "attach-to-thread", "group"]),
+    );
+    expect(lead.find((item) => item.id === "settle")?.children?.map((child) => child.id)).toEqual([
+      "settle",
+      "settle-finished",
+    ]);
+    expect(lead.find((item) => item.id === "snooze")?.label).toBe("Snooze group");
+
+    const worker = ids({ grouped: true, leadGroup: { role: "worker", attachCandidates } });
+    expect(worker).toContain("detach-from-group");
+    for (const id of ["pin", "pin-project", "attach-to-thread", "group", "ungroup"])
+      expect(worker).not.toContain(id);
+    // With Thread groups off, the lead's own actions stay.
+    const { grouped: _grouped, ...groupsOff } = sidebarState;
+    const ungroupable = buildSidebarThreadMenuItems({
+      ...groupsOff,
+      leadGroup: { role: "none", attachCandidates },
+    }).map((item) => item.id);
+    expect(ungroupable).toContain("attach-to-thread");
+    expect(ungroupable).not.toContain("group");
+  });
+
+  it("keeps guest sharing, copying and triage open to read-only clients", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      grouped: false,
+      branch: "main",
+      canShareWithGuest: true,
+      canContinueElsewhere: true,
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
+      list.flatMap((item) => [
+        ...(item.disabled ? [item.id] : []),
+        ...disabled(item.children ?? []),
+      ]);
+    expect(disabled(items)).toEqual([
+      "pin",
+      "pin-project",
+      "rename",
+      "regenerate-title",
+      "organize",
+      "group",
+      "move-workspace",
+      "continue-elsewhere",
+      "archive",
+      "delete",
+    ]);
   });
 });

@@ -251,7 +251,6 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
         ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry, {
           databaseLayer: layerDatabase,
           runEffectWorker: false,
-          runContinuationWorker: true,
           serverSettings: layerSettings,
           providers,
         }),

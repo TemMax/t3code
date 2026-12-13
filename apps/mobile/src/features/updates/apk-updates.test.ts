@@ -1,28 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createApkUpdateClient, selectApkUpdate, type ApkUpdaterNative } from "./apk-updates";
-
-const device = vi.hoisted(() => ({
-  os: "android",
-  extra: {} as Record<string, unknown>,
-}));
-
-vi.mock("react-native", () => ({
-  Platform: {
-    get OS() {
-      return device.os;
-    },
-  },
-}));
-vi.mock("expo", () => ({ requireOptionalNativeModule: vi.fn(() => ({})) }));
-vi.mock("expo-application", () => ({ nativeBuildVersion: "100" }));
-vi.mock("expo-constants", () => ({
-  default: {
-    get expoConfig() {
-      return { extra: device.extra };
-    },
-  },
-}));
+import {
+  createApkUpdateClient,
+  createForkApkUpdateClient,
+  selectApkUpdate,
+  type ApkUpdaterNative,
+} from "./apk-update-client";
 
 const RELEASES_URL = "https://api.github.com/repos/example/app/releases";
 
@@ -183,18 +166,21 @@ describe("install permission", () => {
   });
 });
 
-describe("resolveApkUpdateClient", () => {
-  it("resolveApkUpdateClient returns null without the forkAndroidUpdates extra or off Android", async () => {
-    const resolveWith = async (os: string, extra: Record<string, unknown>) => {
-      device.os = os;
-      device.extra = extra;
-      vi.resetModules();
-      return (await import("./apk-updates")).resolveApkUpdateClient();
-    };
+describe("createForkApkUpdateClient", () => {
+  it("createForkApkUpdateClient returns null without the forkAndroidUpdates extra or off Android", () => {
+    const resolveWith = (os: string, extra: Record<string, unknown>) =>
+      createForkApkUpdateClient({
+        os,
+        extra,
+        loadNative: () => makeNative().native,
+        nativeBuildVersion: "100",
+        fetchReleases: async () => [],
+        requestInstallPermission: async () => true,
+      });
     const fork = { forkAndroidUpdates: { releasesUrl: RELEASES_URL } };
 
-    expect(await resolveWith("android", fork)).not.toBeNull();
-    expect(await resolveWith("android", { forkAndroidUpdates: null })).toBeNull();
-    expect(await resolveWith("ios", fork)).toBeNull();
+    expect(resolveWith("android", fork)).not.toBeNull();
+    expect(resolveWith("android", { forkAndroidUpdates: null })).toBeNull();
+    expect(resolveWith("ios", fork)).toBeNull();
   });
 });

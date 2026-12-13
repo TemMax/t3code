@@ -53,6 +53,7 @@ export function readMobileProfileValues(preferences: Preferences): Record<string
     chatWidth: preferences.chatWidth ?? "comfortable",
     boringSidebarEnabled: preferences.boringSidebarEnabled === true,
     language: preferences.language ?? DEFAULT_LOCALE,
+    usageLimitsShowUsed: preferences.usageLimitsShowUsed === true,
   };
 }
 
@@ -112,6 +113,9 @@ export function mobileProfilePatch(
   if (typeof values.language === "string" && values.language.length > 0) {
     patch.language = values.language;
   }
+  if (typeof values.usageLimitsShowUsed === "boolean") {
+    patch.usageLimitsShowUsed = values.usageLimitsShowUsed;
+  }
   return patch;
 }
 
@@ -144,6 +148,7 @@ const SYNCED_MOBILE_PREFERENCES = [
   "chatWidth",
   "boringSidebarEnabled",
   "language",
+  "usageLimitsShowUsed",
 ] as const satisfies ReadonlyArray<keyof Preferences>;
 
 /**
@@ -171,6 +176,7 @@ export const DEVICE_ONLY_MOBILE_PREFERENCES = {
   crashReportsEnabled: "consent is per install",
   connectionTracesEnabled: "consent is per install",
   pullRequestMergeMethod: "phone-only default; computers keep one per repository",
+  reviewDefaultSection: "view state: the diff scope last picked in a review on this phone",
   pullRequestHideTestFiles: "view state",
   pullRequestHideViewedFiles: "view state",
   pullRequestActivityVisibility: "view state",
