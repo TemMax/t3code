@@ -9,7 +9,6 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { AGENT_TEAM_ROLES } from "../../agentTeams";
 import { isTeamSkillName } from "../../agentTeamSkill";
 import type { MessageResolver } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
@@ -66,10 +65,9 @@ export function newMemberDraft(
   members: ReadonlyArray<AgentTeamMemberDraft>,
   modelSelection: ModelSelection | null,
   nameFor: (role: OrchestratorMcpTaskRole) => string,
+  roles: ReadonlyArray<OrchestratorMcpTaskRole>,
 ): AgentTeamMemberDraft | null {
-  const role = AGENT_TEAM_ROLES.find(
-    (candidate) => !members.some((member) => member.role === candidate),
-  );
+  const role = roles.find((candidate) => !members.some((member) => member.role === candidate));
   if (role === undefined) return null;
   return {
     key: nextMemberKey++,

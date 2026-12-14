@@ -176,6 +176,28 @@ const normalizeServerSettings = (
 export interface SettingsClient {
   readonly secretReferences: boolean;
   readonly httpUsageLimitSources?: boolean;
+  readonly agentTeamAdvisor?: boolean;
+}
+
+// Older editors drop teams with unknown roles before sending a replacement list. Restore those
+// teams under the write lock so a concurrent edit can't erase them.
+function applyClientPatch(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  client?: SettingsClient,
+) {
+  if (patch.agentTeams && client && !client.agentTeamAdvisor) {
+    const hidden = current.agentTeams.filter((team) =>
+      team.members.some((member) => member.role === "advisor"),
+    );
+    if (hidden.length > 0) {
+      return applyServerSettingsPatch(current, {
+        ...patch,
+        agentTeams: [...patch.agentTeams, ...hidden],
+      });
+    }
+  }
+  return applyServerSettingsPatch(current, patch);
 }
 
 export function redactServerSettingsForClient(
@@ -371,11 +393,13 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      client?: SettingsClient,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+      client?: SettingsClient,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
@@ -438,15 +462,15 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, client) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        Effect.succeed(applyClientPatch(currentSettings, patch, client)),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateProviderInstance: (mutation, patch = {}, client) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
-          const patched = applyServerSettingsPatch(currentSettings, patch);
+          const patched = applyClientPatch(currentSettings, patch, client);
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
@@ -1747,18 +1771,18 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, client) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
+          Effect.as(applyClientPatch(current, patch, client)),
         ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateProviderInstance: (mutation, patch = {}, client) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
+          const patched = applyClientPatch(current, patch, client);
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),

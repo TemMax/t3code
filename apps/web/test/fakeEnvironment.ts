@@ -123,6 +123,7 @@ const makeServerConfig = (
         issues: supportsIssues,
         agentTeams,
         agentTeamStrategies: agentTeams,
+        agentTeamAdvisor: agentTeams,
       },
     },
     auth,

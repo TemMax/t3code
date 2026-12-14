@@ -347,7 +347,8 @@ describe("agent teams", () => {
   const bare = { id: "team-bare", name: "Bare", members: [builder] };
 
   it("round-trips teams through the patch, the stored settings and the sparse wire form", () => {
-    const agentTeams = [team, bare];
+    const advisor = { ...builder, role: "advisor", name: "Advisor" };
+    const agentTeams = [{ ...team, members: [...team.members, advisor] }, bare];
     expect(decodeServerSettings({}).agentTeams).toEqual([]);
     const patch = decodeServerSettingsPatch({ agentTeams });
     expect(patch).toEqual({ agentTeams });

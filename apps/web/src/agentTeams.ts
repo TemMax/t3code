@@ -23,6 +23,7 @@ export const AGENT_TEAM_ROLES: ReadonlyArray<OrchestratorMcpTaskRole> = [
   "review",
   "design",
   "test",
+  "advisor",
   "general",
 ];
 
@@ -56,6 +57,11 @@ export const AGENT_TEAM_ROLE_COPY: Readonly<
     label: msg({ context: "agent team role" })`Testing`,
     description: msg("Runs the result and proves it works."),
     memberName: msg("Tester"),
+  },
+  advisor: {
+    label: msg({ context: "agent team role" })`Advisor`,
+    description: msg("Weighs options, flags risks and recommends a path."),
+    memberName: msg("Advisor"),
   },
   general: {
     label: msg({ context: "agent team role" })`General`,

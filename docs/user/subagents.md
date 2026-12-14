@@ -48,6 +48,10 @@ You can also choose a specific lead model. The composer selects it when you pick
 
 By default, the lead brings in members as needed. It can answer a quick question on its own, ask a researcher to find missing information, or bring in a reviewer once a change is ready.
 
+Choose **Advisor** for a second opinion when several approaches look promising, a decision is uncertain, or attempts keep failing. The lead can ask follow-up questions in the same advisor thread during the task. The advisor weighs the options and recommends a path. The lead makes the decision. You can still add **Review** to check the finished work independently.
+
+If you already named a member “Advisor”, change its **role** to **Advisor** in the team editor. Leave **Always involve** off for occasional advice. T3 Code instructs the advisor to avoid edits and other side effects. The role itself doesn't restrict tool permissions.
+
 Open a member's **Details** to adjust how the lead uses that role.
 
 - **When to use** gives the lead your own condition in place of the role's default. For example, you can ask for a review only after changes to the database. The lead interprets this guidance.
