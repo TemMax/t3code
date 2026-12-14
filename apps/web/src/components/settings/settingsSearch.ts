@@ -1309,6 +1309,7 @@ const SETTINGS_SEARCH_ITEMS = [
     agentTeamsOnly: true,
     searchTerms: [
       msg("team lead member role subagent delegate reviewer researcher model instructions solo"),
+      msg("Advisor"),
       msg("template preset skill strategy orchestration multi-model ship auto-ship"),
       msg("enable disable turn on off"),
     ],

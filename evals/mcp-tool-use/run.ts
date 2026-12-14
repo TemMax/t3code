@@ -54,7 +54,10 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
-import { leadTeamContext } from "../../apps/server/src/orchestration-v2/agentTeam.ts";
+import {
+  leadTeamContext,
+  memberTeamContext,
+} from "../../apps/server/src/orchestration-v2/agentTeam.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -387,6 +390,8 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    /** The team member a delegated child works as. T3 puts what it tells the member ahead of the task. */
+    teamMember: Schema.optional(Contracts.AgentTeamMember),
     context: Schema.optional(Schema.String),
     priorTurns: Schema.optional(
       Schema.Array(
@@ -1324,7 +1329,11 @@ export const buildMessages = (sample: Sample) => {
       .join("\n\n"),
     userText,
   );
-  const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
+  const childPrompt = () =>
+    withInlineContext(
+      memberTeamContext(testCase.setup.teamMember),
+      taskPrompt({ task: prompt, role: delegateRole }),
+    );
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.

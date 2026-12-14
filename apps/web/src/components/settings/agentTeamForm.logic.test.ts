@@ -137,7 +137,7 @@ describe("agent team form", () => {
       { field: "member-role", key: second!.key, reason: "duplicate" },
     ]);
 
-    const blank = newTeamDraft(newMemberDraft([], null, () => " "));
+    const blank = newTeamDraft(newMemberDraft([], null, () => " ", ["implementation"]));
     const full = Array.from({ length: MAX_AGENT_TEAMS }, (_, index) => ({
       ...crew,
       id: `team-${index}`,

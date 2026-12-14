@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  MAX_AGENT_TEAMS,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -112,6 +113,36 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("an older editor replaces only teams whose roles it can read", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "sol" };
+      const member = { name: "Advisor", role: "advisor" as const, modelSelection, required: false };
+      const advised = { id: "advised", name: "Advised", members: [member] };
+      const plain = {
+        id: "plain",
+        name: "Plain",
+        members: [{ ...member, role: "general" as const }],
+      };
+      const older = { secretReferences: true };
+      const current = { ...older, agentTeamAdvisor: true };
+      yield* service.updateSettings({ agentTeams: [plain, advised] }, current);
+      const edited = { ...plain, name: "Renamed" };
+      const saved = yield* service.updateSettings({ agentTeams: [edited] }, older);
+      assert.deepEqual(saved.agentTeams, [edited, advised]);
+      const stale = { ...plain, id: advised.id };
+      yield* Effect.flip(service.updateSettings({ agentTeams: [stale] }, older));
+      const full = Array.from({ length: MAX_AGENT_TEAMS }, (_, i) => ({
+        ...plain,
+        id: `team-${i}`,
+      }));
+      yield* Effect.flip(service.updateSettings({ agentTeams: full }, older));
+      assert.deepEqual((yield* service.getSettings).agentTeams, [edited, advised]);
+      const cleared = yield* service.updateSettings({ agentTeams: [] }, current);
+      assert.deepEqual(cleared.agentTeams, []);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {

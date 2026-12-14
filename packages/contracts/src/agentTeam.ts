@@ -12,6 +12,7 @@ export const OrchestratorMcpTaskRole = Schema.Literals([
   "review",
   "design",
   "test",
+  "advisor",
   "general",
 ]);
 export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;

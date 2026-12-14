@@ -23,6 +23,8 @@ export const CLIENT_CAPABILITIES_QUERY_PARAM = "clientCapabilities";
 export const SETTINGS_SECRET_REFERENCES_CAPABILITY = "settingsSecretReferences";
 /** Usage limit sources may be of kind "http", not only "cliproxy". */
 export const HTTP_USAGE_LIMIT_SOURCES_CAPABILITY = "httpUsageLimitSources";
+/** The client can read and replace teams with an advisor. */
+export const AGENT_TEAM_ADVISOR_CAPABILITY = "agentTeamAdvisor";
 
 export const ExecutionEnvironmentPlatformOs = Schema.Literals([
   "darwin",
@@ -259,6 +261,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   agentTeams: Schema.optionalKey(Schema.Boolean),
   /** Keeps a team's `strategySkill` and its members' `useWhen`; older servers drop both on save. */
   agentTeamStrategies: Schema.optionalKey(Schema.Boolean),
+  /** Older servers reject team updates containing the advisor role. */
+  agentTeamAdvisor: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */

@@ -159,6 +159,7 @@ const DEFAULT_USE_WHEN: Readonly<Record<OrchestratorMcpTaskRole, string>> = {
   review: "there is finished work or a diff to check.",
   design: "the task needs UX or visual design decisions.",
   test: "you need to run the code to verify its behavior.",
+  advisor: "a decision is uncertain, approaches compete, or attempts keep failing.",
   general: "a separate part of the work fits no other member.",
 };
 
@@ -168,6 +169,12 @@ function memberLine({ role, modelSelection, useWhen, required }: AgentTeamMember
   const condition = useWhen ? quoted(useWhen) : DEFAULT_USE_WHEN[role];
   return `  - \`${role}\`: ${runsOn.join(", ")}.${required ? "" : ` Use when: ${condition}`}`;
 }
+
+const ADVISOR_LEAD_LINES: ReadonlyArray<string> = [
+  "- Ask `advisor` a focused question. Include the goal, options, constraints and any failed attempts. Weigh its advice and make the decision yourself.",
+  "- Send related questions on this task to the same advisor thread with `t3_thread_send`. Start fresh on a new task.",
+  "- For an independent review of finished work, start a separate `delegate_task` with role `review`. Never count advice as a review.",
+];
 
 /**
  * How a strategy skill runs in T3 Code. The skill owns the workflow; this only replaces the way it
@@ -251,6 +258,7 @@ export function leadTeamContext(
         ]),
     "- What each member runs on:",
     ...team.members.map(memberLine),
+    ...(team.members.some((member) => member.role === "advisor") ? ADVISOR_LEAD_LINES : []),
     "- If a member is refused or fails, retry that role or tell the user. Never hand its part to another model or claim it took part.",
     ...(strategy !== undefined
       ? strategyLines(strategy, run.agentTeamTaskRunId !== undefined)
@@ -274,15 +282,29 @@ export const taskMember = (
     ? owner.agentTeam?.members.find((member) => member.role === task.role)
     : undefined;
 
+// The role guides the model. The provider enforces the member's runtime mode.
+const ADVISOR_MEMBER_LINES: ReadonlyArray<string> = [
+  "You are the team's `advisor`. The lead makes the decision.",
+  "- Advise only. Read code, history and docs as needed. Do not edit files, run commands with side effects, take external actions, delegate work or start new threads.",
+  "- Answer the specific question. Compare options against the evidence, challenge assumptions and flag uncertainty. Build on earlier answers for follow-ups.",
+  "- Recommend a path, explain what would change your mind and suggest any checks the lead should run.",
+];
+
 /** The member's own instructions, for its child alone. The lead and clients never see them. */
 export function memberTeamContext(member: AgentTeamMember | undefined): string {
-  if (!member?.instructions) return "";
-  return [
-    "<agent_team_member>",
-    `The user's instructions for you as ${JSON.stringify(member.name)}, the \`${member.role}\` member of an agent team:`,
-    member.instructions,
-    "</agent_team_member>",
-  ].join("\n");
+  if (member === undefined) return "";
+  const lines = [
+    ...(member.role === "advisor" ? ADVISOR_MEMBER_LINES : []),
+    ...(member.instructions
+      ? [
+          `The user's instructions for you as ${JSON.stringify(member.name)}, the \`${member.role}\` member of an agent team:`,
+          member.instructions,
+        ]
+      : []),
+  ];
+  return lines.length === 0
+    ? ""
+    : ["<agent_team_member>", ...lines, "</agent_team_member>"].join("\n");
 }
 
 const refused = (message: string) =>

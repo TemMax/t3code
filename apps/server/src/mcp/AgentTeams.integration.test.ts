@@ -198,6 +198,7 @@ describe("agent teams", () => {
         assert.include(leadPrompt, "Required: `review`");
         assert.include(leadPrompt, "User message:\nFix the importer.");
         assert.notInclude(leadPrompt, INSTRUCTIONS);
+        assert.notInclude(leadPrompt, "advisor");
 
         const request = { task: "Review the diff.", role: "review", clientRequestId: "review-1" };
         const { child, taskId } = yield* h.delegate(request);
@@ -236,6 +237,54 @@ describe("agent teams", () => {
           role: "design",
         });
         assert.deepInclude(retried.structuredContent, { taskId });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("the advisor receives guidance on both the initial question and a follow-up", () =>
+    Effect.gen(function* () {
+      const advised: AgentTeam = {
+        id: "advised",
+        name: "Advised",
+        members: [
+          { role: "advisor", name: "Advisor", modelSelection: reviewerModel, required: false },
+          careful.members[0]!,
+        ],
+      };
+      const { layer, scenario } = yield* teamsHarness("agent-teams-advisor", [careful, advised]);
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        yield* h.choose("advised");
+        yield* h.startTurn(h.lead, "Fix the importer.");
+        const leadPrompt = h.prompts(h.lead)[0]!;
+        assert.include(leadPrompt, "make the decision yourself");
+        assert.include(
+          leadPrompt,
+          "a decision is uncertain, approaches compete, or attempts keep failing",
+        );
+        assert.include(leadPrompt, "with `t3_thread_send`");
+        assert.include(leadPrompt, "Never count advice as a review");
+
+        const { child } = yield* h.delegate({ task: "Retry or rewrite?", role: "advisor" });
+        // Built in, though the user saved no instructions for this member.
+        assert.include(h.prompts(child)[0], "Advise only");
+        yield* h.endTurn(h.lead);
+        yield* h.endChild(child);
+
+        const running = yield* h.providerTurnRunning(child);
+        const followUp = yield* h.invokeAs(h.lead, "t3_thread_send", {
+          threadId: child,
+          message: "The rewrite fails too. Now?",
+          mode: "queue",
+        });
+        assert.property(followUp.structuredContent, "taskId");
+        yield* h.untilRunning(child, running);
+        assert.equal(
+          (yield* h.orchestrator.getThreadProjection(h.lead)).subagents.at(-1)?.role,
+          "advisor",
+        );
+        assert.include(h.prompts(child).at(-1), "Advise only");
+        assert.deepEqual(h.latestTurn(child).turn.modelSelection, reviewerModel);
       }).pipe(Effect.provide(layer));
     }),
   );

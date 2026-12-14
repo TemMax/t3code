@@ -177,9 +177,13 @@ function AgentTeamForm({
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const supportsStrategies =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
-      .agentTeamStrategies === true;
+  const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
+    .capabilities;
+  const supportsStrategies = capabilities?.agentTeamStrategies === true;
+  const roles =
+    capabilities?.agentTeamAdvisor === true
+      ? AGENT_TEAM_ROLES
+      : AGENT_TEAM_ROLES.filter((role) => role !== "advisor");
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const defaultModel = () =>
     scheduledTaskDefaultModel(
@@ -198,7 +202,7 @@ function AgentTeamForm({
             memberName,
             m,
           )
-        : newTeamDraft(newMemberDraft([], defaultModel(), memberName)),
+        : newTeamDraft(newMemberDraft([], defaultModel(), memberName, roles)),
   );
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [attempted, setAttempted] = useState(false);
@@ -241,6 +245,7 @@ function AgentTeamForm({
         current.members,
         current.members.at(-1)?.modelSelection ?? defaultModel(),
         memberName,
+        roles,
       );
       return member === null ? current : { ...current, members: [...current.members, member] };
     });
@@ -375,6 +380,7 @@ function AgentTeamForm({
                 member={member}
                 defaultName={memberName(member.role)}
                 supportsUseWhen={supportsStrategies}
+                roles={roles}
                 takenRoles={draft.members
                   .filter((other) => other.key !== member.key)
                   .map((other) => other.role)}
@@ -405,14 +411,14 @@ function AgentTeamForm({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={draft.members.length >= AGENT_TEAM_ROLES.length}
+                disabled={draft.members.length >= roles.length}
                 onClick={addMember}
               >
                 <PlusIcon aria-hidden />
                 <T>Add member</T>
               </Button>
               {problemText("members")}
-              {draft.members.length >= AGENT_TEAM_ROLES.length ? (
+              {draft.members.length >= roles.length ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Every role has a member.</T>
                 </p>
@@ -649,6 +655,7 @@ function MemberRow({
   member,
   defaultName,
   supportsUseWhen,
+  roles,
   takenRoles,
   problemText,
   expanded,
@@ -661,6 +668,7 @@ function MemberRow({
   readonly member: AgentTeamMemberDraft;
   readonly defaultName: string;
   readonly supportsUseWhen: boolean;
+  readonly roles: ReadonlyArray<OrchestratorMcpTaskRole>;
   readonly takenRoles: ReadonlyArray<OrchestratorMcpTaskRole>;
   readonly problemText: (field: ProblemField) => ReactNode;
   readonly expanded: boolean;
@@ -678,7 +686,7 @@ function MemberRow({
   const [editingUseWhen, setEditingUseWhen] = useState(false);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const roleItems = AGENT_TEAM_ROLES.map((role) => ({
+  const roleItems = roles.map((role) => ({
     value: role,
     label: m(AGENT_TEAM_ROLE_COPY[role].label),
     description: m(AGENT_TEAM_ROLE_COPY[role].description),
