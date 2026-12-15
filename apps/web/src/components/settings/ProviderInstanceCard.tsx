@@ -71,6 +71,7 @@ import { acpInstanceReadsUsage } from "@t3tools/client-runtime/state/usage-acces
 import { UsageAccessReads } from "../usage/UsageAccessReads";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
+import { SubagentModelSettings } from "./SubagentModelSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
@@ -1568,6 +1569,13 @@ export function ProviderInstanceCard({
           />
         </div>
       </SettingsSection>
+      {environmentId !== undefined && liveProvider?.configurableSubagentModels && !readOnly ? (
+        <SubagentModelSettings
+          key={`${environmentId}:${instanceId}`}
+          environmentId={environmentId}
+          instanceId={instanceId}
+        />
+      ) : null}
       {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (
         <AcpSessionManagementSection
           environmentId={environmentId}

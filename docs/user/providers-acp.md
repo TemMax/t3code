@@ -15,6 +15,14 @@ Add **Kimi Code** from the registry or use the local executable `kimi` with the 
 
 With the agent team set to **Auto**, ask Kimi to use its **Agent** tool, for example “Use a subagent to review the tests.” Open **Agents** in the thread to inspect the task and its result. T3 Code reads the child’s activity from Kimi's local session files. A wrapper that keeps them on another machine can limit what you see.
 
+By default, Kimi subagents inherit the main model and its reasoning effort. To give them a separate model, open **Settings → Providers → Kimi Code → Subagent models → Configure**. Choose a default and leave the other models unchecked to pin subagents to it. Check additional models to let Kimi choose among them. The reasoning effort applies to the whole pool.
+
+**Save** updates the Kimi Code CLI configuration shared by all clients using the same Kimi home. Start a new thread to use the settings. To undo the change, choose **Use the main model** and save. For separate configurations, give each provider its own `KIMI_CODE_HOME`.
+
+When Kimi reports usage, the agent list shows each subagent's model and input and output tokens. Input includes cached tokens. These counts measure work and do not directly indicate the percentage of your plan used.
+
+To continue automatically after a Kimi subscription limit, allow **Usage access** for Kimi in **Settings → Providers** and enable **Settings → Threads → Resume after usage limits**. When Kimi names the limit and supplies its next reset, T3 Code schedules a continuation in the same thread. If the reset time is missing, use **Resume** after your quota renews.
+
 ## Installation and updates
 
 Registry agents run on your T3 Code server (including when accessed remotely) and install under `<t3-home>/tools/<agent-id>/<version>/` with SHA-256 verification when provided. T3 Code checks for Registry updates in the background and installs them on the next provider refresh. Set **Executable override** to use your own local binary instead.

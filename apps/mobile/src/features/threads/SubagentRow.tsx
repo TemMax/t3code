@@ -5,6 +5,7 @@ import {
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
+import { subagentTokenLabel } from "@t3tools/client-runtime/state/subagent-models";
 import { formatSubagentEffort } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId, OrchestrationV2Subagent } from "@t3tools/contracts";
 import { msg, T, useMessages, Var } from "gt-react-native";
@@ -34,6 +35,8 @@ type SubagentRowSubagent = Pick<
   | "remoteChild"
 > & {
   readonly driver?: OrchestrationV2Subagent["driver"] | undefined;
+  readonly origin?: OrchestrationV2Subagent["origin"] | undefined;
+  readonly teamTokenUsage?: OrchestrationV2Subagent["teamTokenUsage"] | undefined;
 };
 
 export function SubagentRow(props: {
@@ -242,6 +245,11 @@ export function SubagentMetadataSegments(props: {
           </Text>
         </View>
       ))}
+      {subagent.origin === "provider_native" && subagent.teamTokenUsage ? (
+        <Text className="shrink-0 text-xs text-foreground-muted tabular-nums" numberOfLines={1}>
+          {`· ${subagentTokenLabel(subagent.teamTokenUsage, messages)}`}
+        </Text>
+      ) : null}
     </>
   );
 }

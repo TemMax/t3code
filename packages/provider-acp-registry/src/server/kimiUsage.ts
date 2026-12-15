@@ -72,16 +72,20 @@ function requestRecord(
 
 // Kimi writes the configured alias on requests and the actual model at turn end.
 // A parent also lists child steps, whose requests belong to separate files.
-function turnRateModel(value: unknown): string | undefined {
-  const end = decodeEnd(value);
+export function kimiTurnModel(turnEnded: unknown): string | undefined {
+  const end = decodeEnd(turnEnded);
   if (Option.isNone(end)) return undefined;
   const models = new Set(
     end.value.modelSteps?.filter((step) => step.role === "step").map((step) => step.model),
   );
   if (end.value.replyModel) models.add(end.value.replyModel.model);
   const [model] = models;
-  if (!model || models.size !== 1) return undefined;
-  return /^kimi-k\d/iu.test(model) ? `moonshot/${model}` : model;
+  return model && models.size === 1 ? model : undefined;
+}
+
+function turnRateModel(value: unknown): string | undefined {
+  const model = kimiTurnModel(value);
+  return model && /^kimi-k\d/iu.test(model) ? `moonshot/${model}` : model;
 }
 
 function parseRecord(value: unknown, state: ScanState): readonly UsageRecord[] {

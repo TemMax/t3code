@@ -109,6 +109,8 @@ import {
   AcpRegistrySearchResult,
   AcpRegistrySetProviderInput,
   AcpRegistrySetProviderResult,
+  AcpSubagentModelsInput,
+  AcpSubagentModelsResult,
 } from "./acpRegistry.ts";
 import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import {
@@ -678,6 +680,7 @@ export const WS_METHODS = {
   serverDeleteAcpRegistrySession: "server.deleteAcpRegistrySession",
   serverListAcpRegistryProviders: "server.listAcpRegistryProviders",
   serverSetAcpRegistryProvider: "server.setAcpRegistryProvider",
+  serverAcpSubagentModels: "server.acpSubagentModels",
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
@@ -1266,6 +1269,12 @@ const WsServerDeleteAcpRegistrySessionRpc = Rpc.make(WS_METHODS.serverDeleteAcpR
 const WsServerListAcpRegistryProvidersRpc = Rpc.make(WS_METHODS.serverListAcpRegistryProviders, {
   payload: AcpRegistryListProvidersInput,
   success: AcpRegistryListProvidersResult,
+  error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsServerAcpSubagentModelsRpc = Rpc.make(WS_METHODS.serverAcpSubagentModels, {
+  payload: AcpSubagentModelsInput,
+  success: AcpSubagentModelsResult,
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
 });
 
@@ -2824,6 +2833,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListAcpRegistryProvidersRpc,
   WsServerGetProviderRuntimeModeLimitsRpc,
   WsServerSetAcpRegistryProviderRpc,
+  WsServerAcpSubagentModelsRpc,
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
   WsServerGetTraceDiagnosticsRpc,

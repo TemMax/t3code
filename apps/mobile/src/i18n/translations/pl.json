@@ -9140,6 +9140,18 @@
   "c9e7bc311a041f09": "Projekt",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Obszar roboczy",
+  "827caf5846bbaf5e": "Modele subagentów",
+  "6fe02f72ebeedc56": "Konfiguruj",
+  "b785e70542e98b57": "Użyj modelu głównego",
+  "11490c18b37bbe41": "Bez puli modeli subagenci korzystają z modelu głównego. Drogi model może szybko wyczerpać limit.",
+  "41d63f71abf2a0f6": "Zapis zmieni ustawienia wszystkich klientów korzystających z tej konfiguracji Kimi Code. Aby zastosować zmiany, rozpocznij nowy wątek.",
+  "6a8eb002d70c2a5f": "Domyślny model",
+  "53061f803e5c5349": "Inne modele do wyboru przez agenta",
+  "2021121537d174f1": "Wysiłek rozumowania",
+  "e9e94123ab5237bf": "Domyślne ustawienie modelu",
+  "cc423ba542c74378": "Przeładuj",
+  "35e34200a7330f72": "Nie udało się wczytać lub zapisać modeli subagentów. Odśwież listę i sprawdź konfigurację Kimi Code.",
+  "85d73d0446c14c1a": [["input"], " na wejściu · ", ["output"], " na wyjściu"],
   "63288c286cbe98fd": [
     [
       "count",

@@ -106,6 +106,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverListAcpRegistryProviders]: "server",
   [WS_METHODS.serverGetProviderRuntimeModeLimits]: "server",
   [WS_METHODS.serverSetAcpRegistryProvider]: "server",
+  [WS_METHODS.serverAcpSubagentModels]: "server",
   [WS_METHODS.serverDisableAcpRegistryProvider]: "server",
   [WS_METHODS.serverLogoutAcpRegistry]: "server",
   [WS_METHODS.serverDiscoverSourceControl]: "server",

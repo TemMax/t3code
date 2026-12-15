@@ -8291,6 +8291,18 @@
   "c9e7bc311a041f09": "Projekt",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Arbetsyta",
+  "827caf5846bbaf5e": "Modeller för underagenter",
+  "6fe02f72ebeedc56": "Konfigurera",
+  "b785e70542e98b57": "Använd huvudmodellen",
+  "11490c18b37bbe41": "Utan en modellpool använder underagenterna huvudmodellen. En dyr modell kan snabbt förbruka din kvot.",
+  "41d63f71abf2a0f6": "Ändringarna gäller alla klienter som använder den här Kimi Code-konfigurationen. Starta en ny tråd efter att du har sparat.",
+  "6a8eb002d70c2a5f": "Standardmodell",
+  "53061f803e5c5349": "Andra modeller som agenten kan välja",
+  "2021121537d174f1": "Resonemangsnivå",
+  "e9e94123ab5237bf": "Modellens standardvärde",
+  "cc423ba542c74378": "Läs in igen",
+  "35e34200a7330f72": "Det gick inte att läsa in eller spara underagenternas modeller. Läs in listan igen och kontrollera inställningarna för Kimi Code.",
+  "85d73d0446c14c1a": [["input"], " in · ", ["output"], " ut"],
   "63288c286cbe98fd": [
     [
       "count",

@@ -10,8 +10,8 @@ import {
 } from "@t3tools/contracts";
 import { AcpRegistrySettings, isKimiCode } from "../settings.ts";
 import { kimiUsageReader } from "./kimiUsage.ts";
-import { readKimiUsageLimits } from "./kimiUsageLimits.ts";
-import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
+import { makeKimiUsageLimitsCheck } from "./kimiUsageLimits.ts";
+import { configureKimiSubagents } from "./kimiSubagentModels.ts";
 import { FetchHttpClient } from "effect/http";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -302,6 +302,9 @@ function baseSnapshot(
     continuation: { groupKey: input.continuationKey },
     enabled: input.settings.enabled,
     installed: input.installed,
+    ...(isKimiCode(input.settings) && input.installed && input.settings.enabled
+      ? { configurableSubagentModels: true }
+      : {}),
     version: input.version,
     status: input.settings.enabled ? input.status : "disabled",
     auth: { ...input.auth, canLogout: input.auth.canLogout ?? false },
@@ -682,6 +685,7 @@ export const AcpRegistryDriver: ProviderDriver<
       environment,
       enabled,
       config,
+      usageAccess,
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -791,18 +795,12 @@ export const AcpRegistryDriver: ProviderDriver<
     });
     // A local executable's version comes only from probing it, so readiness checks reuse the last report.
     const reportedLocalVersion = yield* Ref.make<string | null>(null);
-    const checkUsageLimits =
-      enabled && isKimiCode(effectiveConfig)
-        ? withUsageAccess(
-            usageAccess,
-            readKimiUsageLimits(effectiveConfig, processEnvironment, catalog),
-          ).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.provide(FetchHttpClient.layer),
-          )
-        : undefined;
+    const checkUsageLimits = yield* makeKimiUsageLimitsCheck({
+      settings: effectiveConfig,
+      environment: processEnvironment,
+      catalog,
+      usageAccess,
+    });
     const checkProvider = checkAcpRegistryProviderReadiness(readinessInput).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.zipWith(Ref.get(reportedLocalVersion), (provider, version) =>
@@ -1286,6 +1284,16 @@ export const AcpRegistryDriver: ProviderDriver<
         environment: processEnvironment,
       }),
       acpSessionManagement: {
+        ...(isKimiCode(effectiveConfig)
+          ? {
+              subagentModels: (change) =>
+                configureKimiSubagents(effectiveConfig, processEnvironment, catalog, change).pipe(
+                  Effect.provideService(Path.Path, path),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  Effect.provide(FetchHttpClient.layer),
+                ),
+            }
+          : {}),
         listSessions: (input) =>
           provideAcpManagementServices(
             sessionPages.list(input, (cursor) =>

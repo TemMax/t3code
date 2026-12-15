@@ -8424,6 +8424,18 @@
   "c9e7bc311a041f09": "Projet",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Espace de travail",
+  "827caf5846bbaf5e": "Modèles des sous-agents",
+  "6fe02f72ebeedc56": "Configurer",
+  "b785e70542e98b57": "Utiliser le modèle principal",
+  "11490c18b37bbe41": "Sans sélection de modèles, les sous-agents utilisent le modèle principal. Un modèle coûteux peut vite épuiser votre quota.",
+  "41d63f71abf2a0f6": "Les modifications s’appliquent à tous les clients utilisant cette configuration de Kimi Code. Après l’enregistrement, ouvrez un nouveau fil.",
+  "6a8eb002d70c2a5f": "Modèle par défaut",
+  "53061f803e5c5349": "Autres modèles que l’agent peut choisir",
+  "2021121537d174f1": "Effort de raisonnement",
+  "e9e94123ab5237bf": "Valeur par défaut du modèle",
+  "cc423ba542c74378": "Recharger",
+  "35e34200a7330f72": "Impossible de charger ou d’enregistrer les modèles des sous-agents. Rechargez la liste et vérifiez la configuration de Kimi Code.",
+  "85d73d0446c14c1a": [["input"], " en entrée · ", ["output"], " en sortie"],
   "63288c286cbe98fd": [
     [
       "count",

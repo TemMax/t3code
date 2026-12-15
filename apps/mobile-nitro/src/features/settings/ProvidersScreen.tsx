@@ -34,6 +34,7 @@ import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts.tsx";
 import { CLAUDE_DRIVER } from "./claudeAccounts.ts";
 import { ActionRow, FieldRow, Note, SettingsPage, TextBlock } from "./controls.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
+import { SubagentModels } from "./SubagentModels.tsx";
 
 export function ProvidersScreen() {
   const m = useMessages();
@@ -401,6 +402,9 @@ function ProviderAccount(props: {
       ) : null}
       {error !== null || authError !== null ? (
         <TextBlock lines={[error ?? authError]} tone="danger" />
+      ) : null}
+      {provider.configurableSubagentModels ? (
+        <SubagentModels environmentId={environmentId} instanceId={instanceId} />
       ) : null}
     </View>
   );

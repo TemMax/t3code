@@ -1296,6 +1296,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   /**
    * What a team member's completed task used: its main agent's input, cache included, and output,
    * reasoning included. Absent unless the provider reported every turn of the task in full.
+   * A provider-native child whose provider logs its requests (Kimi) carries its own requests so
+   * far, updated while it runs.
    */
   teamTokenUsage: Schema.optional(
     Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),

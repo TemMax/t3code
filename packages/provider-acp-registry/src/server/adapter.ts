@@ -7,13 +7,14 @@ import {
   rewriteDevinSkillMentions,
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
-import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
+import { kimiLimitWindow, makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
 import {
   extractKimiSubagentUpdate,
   makeKimiSubagents,
   normalizeKimiToolCall,
 } from "./kimiSubagents.ts";
 import { kimiCodeHome } from "./kimiUsage.ts";
+import { makeKimiUsageLimitsCheck } from "./kimiUsageLimits.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import { extractAcpSubagentSessionEvent } from "./subagentSessions.ts";
@@ -24,7 +25,11 @@ import {
   makeCopilotSubagentRouting,
 } from "./copilotAcp.ts";
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
-import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  defaultInstanceIdForDriver,
+  ProviderDriverKind,
+  type ServerProviderUsageLimits,
+} from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import { AcpRegistrySettings, isKimiCode } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -92,6 +97,8 @@ export interface AcpRegistryAdapterV2Options {
   >;
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
+  /** Kimi's guarded usage lookup, run only to explain a quota error. */
+  readonly kimiUsageLimits?: Effect.Effect<ServerProviderUsageLimits> | undefined;
 }
 
 // Mistral Vibe's application rate-limit code, outside ACP.
@@ -133,7 +140,8 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
           message: cause.errorMessage,
           code: String(cause.code),
           class:
-            agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED
+            (agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED) ||
+            (agentId === "kimi-code" && kimiLimitWindow(cause.errorMessage) !== undefined)
               ? ("usage_limit" as const)
               : ("provider_error" as const),
         }
@@ -268,7 +276,11 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     : options;
   const kimi = isKimi ? yield* makeKimiSubagents() : undefined;
   const kimiSessionLog = kimi
-    ? yield* makeKimiPromptOutcomeWatch(yield* kimiCodeHome(options.environment), kimi.startPrompt)
+    ? yield* makeKimiPromptOutcomeWatch(
+        yield* kimiCodeHome(options.environment),
+        kimi.startPrompt,
+        options.kimiUsageLimits,
+      )
     : undefined;
   const copilotRouting = isCopilot ? makeCopilotSubagentRouting() : undefined;
   // Copilot CLI 1.0.105 rejects stdio MCP servers from the client, and Command Code cannot
@@ -304,7 +316,10 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     ...(isClaude ? {} : { deferMcpTools: "proxy" as const }),
     ...(isAntigravityCli ? { wakeOnDetachedRequest: true, replyEndsWithUsageUpdate: true } : {}),
     promptFailure: (cause) =>
-      acpRegistryPromptFailure(isVibe ? "mistral-vibe" : registryAgentId, cause),
+      acpRegistryPromptFailure(
+        isVibe ? "mistral-vibe" : isKimi ? "kimi-code" : registryAgentId,
+        cause,
+      ),
     ...(isDroid
       ? { extractElicitationForm: extractDroidElicitationForm }
       : isOmp
@@ -323,6 +338,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           subagentsOutlivingPrompt: kimi.subagentsOutlivingPrompt,
           subagentsIdleOnTurnCompletion: true,
           replyEndsWithUsageUpdate: true,
+          readUsageLimitResetAt: kimiSessionLog.readUsageLimitResetAt,
           watchPromptOutcome: (sessionId: string) =>
             Effect.map(
               kimiSessionLog.watch(sessionId),
@@ -507,10 +523,22 @@ export const AcpRegistryAdapterV2Driver: ProviderAdapterDriver<
       const selfInvocation = yield* resolveSelfInvocation();
       const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
       const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+      const settings = { ...input.config, enabled: input.enabled };
+      const environment = yield* mergeProviderInstanceEnvironment(
+        input.environment,
+        hostEnvironment,
+      );
+      const kimiUsageLimits = yield* makeKimiUsageLimitsCheck({
+        settings,
+        environment,
+        catalog: yield* AcpRegistrySupport.AcpRegistryCatalog,
+        usageAccess: input.usageAccess,
+      });
       return yield* makeAcpRegistryAdapterV2({
         instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        settings,
+        environment,
+        ...(kimiUsageLimits ? { kimiUsageLimits } : {}),
         selfInvocation,
         continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
         nativeLogging: (threadId) =>
