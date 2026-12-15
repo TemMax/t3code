@@ -518,6 +518,27 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     ),
   );
 
+  it.effect("refuses an unavailable team effort before falling back to the model default", () =>
+    withFakeClaudeEnv({ output: "", exitCode: 99 }, (textGeneration) =>
+      Effect.gen(function* () {
+        const generate = textGeneration.generateTeamFlowText;
+        if (!generate) return yield* Effect.die("Missing team text generation");
+        const error = yield* Effect.flip(
+          generate({
+            cwd: process.cwd(),
+            prompt: "Summarize the findings.",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("claudeAgent"),
+              SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              [{ id: "effort", value: "medium" }],
+            ),
+          }),
+        );
+        expect(error.detail).toContain("does not support the selected effort");
+      }),
+    ),
+  );
+
   it.effect("refuses a team step schema that does not describe an object", () =>
     withFakeClaudeEnv({ output: "", exitCode: 99 }, (textGeneration) =>
       Effect.gen(function* () {

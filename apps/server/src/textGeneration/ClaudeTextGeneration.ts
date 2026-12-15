@@ -283,6 +283,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       resolvedEffort,
       resolvedModelSelection.model,
     );
+    if (
+      operation === "generateTeamFlowText" &&
+      rawEffortSelection !== undefined &&
+      (resolvedEffort !== rawEffortSelection || cliEffort === undefined)
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "This Claude model does not support the selected effort for a text-only step.",
+      });
+    }
     const ultracode = findDescriptor("ultracode")?.currentValue;
     const thinkingDescriptor = findDescriptor("thinking");
     const fastModeDescriptor = findDescriptor("fastMode");
