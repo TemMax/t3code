@@ -159,6 +159,7 @@ import {
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
+import { TeamFlowRunPanel } from "./TeamFlowRunPanel.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -1675,6 +1676,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   <ChildThreadApprovals threadRef={threadRef} />
                   <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
                   <ThreadSideChatsRow environmentId={environmentId} threadId={threadId} />
+                  <TeamFlowRunPanel
+                    environmentId={environmentId}
+                    threadId={threadId}
+                    canOperate={canOperate}
+                  />
                   <BackgroundWorkLine threadRef={threadRef} canOperate={canOperate} />
                   <ThreadInlineWorkflowCards threadRef={threadRef} />
                   <ThreadStatusPills

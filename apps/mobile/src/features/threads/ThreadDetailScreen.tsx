@@ -243,6 +243,7 @@ import { ThreadAgentNotesBar } from "./ThreadAgentNotesBar";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadGroupStrip } from "./ThreadGroupStrip";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { TeamFlowRunPanel } from "./TeamFlowRunPanel";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -1978,6 +1979,13 @@ function ThreadDetailBody(
                         threadId={props.selectedThread.id}
                       />
                     )}
+                    {props.draftMode ? null : (
+                      <TeamFlowRunPanel
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    )}
                     {props.feedbackSubmissions.map((submission) => (
                       <ComposerFeedback
                         key={submission.id}
@@ -2075,6 +2083,7 @@ function ThreadDetailBody(
                               approval={props.activePendingApproval}
                               respondingApprovalId={props.respondingApprovalId}
                               onRespond={props.onRespondToApproval}
+                              threadRef={props.selectedThreadDetailRef}
                             />
                           </Animated.ScrollView>
                         ) : null}

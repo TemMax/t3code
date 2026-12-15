@@ -135,6 +135,8 @@ import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { openAttachment } from "../files/openAttachment.ts";
 import { AgentTeamChip } from "./AgentTeamChip.tsx";
+import { useTeamFlowCatalog } from "../../state/teamFlows.ts";
+import { latestTeamFlowPick, teamFlowPickStatus } from "@t3tools/client-runtime/team-flows";
 import { AttachButton, AttachmentStrip, CompactAttachments } from "./AttachmentStrip.tsx";
 import {
   assistantCitationDraftWithinLimit,
@@ -850,10 +852,24 @@ export function Composer(props: {
     freshSession: local.offersFreshSession && !redirectsApproval,
   });
   const showsAgentTeam = queuedEdit === null && offersAgentTeams(picks.config);
+  const teamFlows = useTeamFlowCatalog(props.threadRef.environmentId, picks.config);
   const teamSkill = showsAgentTeam ? offeredTeamSkill(picks.config, picks.agentTeamId) : null;
   const teamBlock =
     queuedEdit === null && connected && !draftRunsLocally
-      ? agentTeamBlockReason(picks.config, picks.agentTeamId, m)
+      ? agentTeamBlockReason(picks.config, picks.agentTeamId, m, teamFlows)
+      : null;
+  const pinnedFlow =
+    showsAgentTeam && teamBlock === null && picks.config !== null
+      ? teamFlowPickStatus(
+          picks.agentTeamId,
+          teamFlows ?? [],
+          picks.config.settings.agentTeams.map((team) => team.id),
+        )
+      : undefined;
+  // Only the person moves a thread to a newer version; what was sent keeps its own.
+  const flowUpdate =
+    pinnedFlow?.summary !== undefined && pinnedFlow.updateAvailable && !pinnedFlow.archived
+      ? { pinned: pinnedFlow.pinnedVersion, summary: pinnedFlow.summary }
       : null;
   const canSend = hasContent && sendOpen && teamBlock === null && !dictating;
   // Dictation's send finishes the recording; the draft's content is checked once the transcript lands.
@@ -1472,6 +1488,35 @@ export function Composer(props: {
           >
             <Text fontSize={15} fontWeight="medium" color={theme.primaryText}>
               {m(msg("Use Auto"))}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+      {flowUpdate === null ? null : (
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 16,
+            paddingRight: 8,
+          }}
+        >
+          <Icon name="arrow.up.circle" size={12} color={theme.muted} />
+          <Text fontSize={12} color={theme.muted} layout={{ flex: 1 }}>
+            {m(
+              msg`${{ team: flowUpdate.summary.name }} has version ${{ latest: flowUpdate.summary.version }}. This thread uses version ${{ version: flowUpdate.pinned }}.`,
+            )}
+          </Text>
+          <Pressable
+            onPress={() => {
+              if (operateDenied || dictating) return;
+              selectThreadAgentTeam(props.threadRef, latestTeamFlowPick(flowUpdate.summary));
+            }}
+            layout={{ height: 36, justifyContent: "center", paddingLeft: 8, paddingRight: 8 }}
+          >
+            <Text fontSize={15} fontWeight="medium" color={theme.primaryText}>
+              {m(msg({ context: "button: move the thread to a team's newest version" })`Update`)}
             </Text>
           </Pressable>
         </View>

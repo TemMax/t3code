@@ -7,8 +7,10 @@ import type {
   RuntimeMode,
   ServerConfig,
   ServerProviderSkill,
+  TeamFlowSummary,
   ThreadToolOverrides,
 } from "@t3tools/contracts";
+import { latestTeamFlowPick } from "@t3tools/client-runtime/team-flows";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ComponentProps } from "react";
@@ -19,6 +21,7 @@ import { Menu } from "../../components/ui/Menu";
 import {
   agentTeamAvailability,
   AUTO_AGENT_TEAM_ID,
+  pickableTeamFlowChoices,
   resolveAgentTeamChoice,
   SOLO_AGENT_TEAM_ID,
 } from "../../lib/agentTeams";
@@ -36,6 +39,7 @@ export interface AgentTeamPick {
 }
 
 const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
+const TEAM_FLOW_UPDATE_ACTION_ID = "team-flow:update";
 
 function leadModelName(config: ServerConfig, lead: ModelSelection): string {
   const provider = config.providers.find((candidate) => candidate.instanceId === lead.instanceId);
@@ -77,6 +81,8 @@ export function ComposerAgentTeamControl(props: {
   readonly skills: ReadonlyArray<ServerProviderSkill>;
   readonly skillsScanning: boolean;
   readonly toolOverrides: ThreadToolOverrides | undefined;
+  /** The environment's versioned teams; undefined until loaded or where it has none. */
+  readonly teamFlows: ReadonlyArray<TeamFlowSummary> | undefined;
   readonly onSelect: (pick: AgentTeamPick) => void;
   readonly onChangeTeamSkill: (change: { readonly add?: string; readonly remove?: string }) => void;
 }) {
@@ -84,9 +90,24 @@ export function ComposerAgentTeamControl(props: {
   const m = useMessages();
   const { config } = props;
   const teams = config.settings.agentTeams;
-  const choice = resolveAgentTeamChoice(teams, props.agentTeamId);
+  const choice = resolveAgentTeamChoice(teams, props.agentTeamId, props.teamFlows);
   const currentId =
-    choice.kind === "team" ? choice.team.id : choice.kind === "missing" ? null : choice.kind;
+    choice.kind === "team"
+      ? choice.team.id
+      : choice.kind === "flow"
+        ? choice.pick
+        : choice.kind === "missing"
+          ? null
+          : choice.kind;
+  const flowChoices = pickableTeamFlowChoices(teams, props.teamFlows ?? []);
+  const currentFlow = choice.kind === "flow" ? choice.status : null;
+  // A pick the loaded catalog lacks names a team this environment no longer has.
+  const flowMissing =
+    currentFlow !== null && props.teamFlows !== undefined && currentFlow.summary === undefined;
+  const flowUpdate =
+    currentFlow?.summary !== undefined && currentFlow.updateAvailable && !currentFlow.archived
+      ? currentFlow.summary
+      : null;
   const availabilityOf = (team: AgentTeam) =>
     agentTeamAvailability(config, team, {
       projectId: props.projectId,
@@ -128,10 +149,53 @@ export function ComposerAgentTeamControl(props: {
         ? soloLabel
         : choice.kind === "team"
           ? choice.team.name
-          : gt`Team unavailable`;
+          : choice.kind === "flow" && !flowMissing
+            ? gt({
+                context: "a versioned agent team and the version a thread uses",
+              })`${{ team: choice.status.summary?.name ?? choice.status.id }} v${{ version: choice.status.pinnedVersion }}`
+            : gt`Team unavailable`;
   const needsAttention =
     choice.kind === "missing" ||
+    flowMissing ||
+    currentFlow?.archived === true ||
     (choice.kind === "team" && availabilityOf(choice.team).unavailableMembers.length > 0);
+
+  const describePinned = (pinnedVersion: number): string =>
+    flowMissing
+      ? gt`This version's team isn't on this environment.`
+      : currentFlow?.archived === true
+        ? gt`Archived. This thread keeps version ${{ version: pinnedVersion }}.`
+        : flowUpdate !== null
+          ? gt`Version ${{ version: pinnedVersion }}. Version ${{ latest: flowUpdate.version }} is available.`
+          : gt`Version ${{ version: pinnedVersion }}`;
+  const flowActions: ComponentProps<typeof Menu>["actions"] = [
+    ...flowChoices.map(({ pick, summary }) =>
+      currentFlow?.id === summary.id && choice.kind === "flow"
+        ? {
+            id: choice.pick,
+            title: summary.name,
+            subtitle: describePinned(currentFlow.pinnedVersion),
+            state: "on" as const,
+          }
+        : {
+            id: pick,
+            title: summary.name,
+            subtitle: gt`Version ${{ version: summary.version }}`,
+            state: "off" as const,
+          },
+    ),
+    // Archived or gone: it takes no new threads, but this one still shows what it holds.
+    ...(choice.kind === "flow" && !flowChoices.some(({ summary }) => summary.id === currentFlow?.id)
+      ? [
+          {
+            id: choice.pick,
+            title: choice.status.summary?.name ?? choice.status.id,
+            subtitle: describePinned(choice.status.pinnedVersion),
+            state: "on" as const,
+          },
+        ]
+      : []),
+  ];
 
   const { teamSkill } = props;
   const skillAction =
@@ -161,15 +225,23 @@ export function ComposerAgentTeamControl(props: {
             attributes: { disabled: skillAction.kind === "unavailable" },
           },
         ]
-      : teams.length === 0
+      : flowUpdate !== null
         ? [
             {
-              id: "settings:agent-teams",
-              title: gt`Set up teams on web or desktop`,
-              attributes: { disabled: true },
+              id: TEAM_FLOW_UPDATE_ACTION_ID,
+              title: gt`Update to version ${{ version: flowUpdate.version }}`,
+              subtitle: gt`Your next messages use it. Sent and queued ones keep their version.`,
             },
           ]
-        : [];
+        : teams.length === 0 && flowActions.length === 0
+          ? [
+              {
+                id: "settings:agent-teams",
+                title: gt`Set up teams on web or desktop`,
+                attributes: { disabled: true },
+              },
+            ]
+          : [];
   const actions: ComponentProps<typeof Menu>["actions"] = [
     {
       id: AUTO_AGENT_TEAM_ID,
@@ -190,6 +262,7 @@ export function ComposerAgentTeamControl(props: {
       state: stateOf(team.id),
       attributes: { disabled: team.id !== currentId && availabilityOf(team).leadProblem !== null },
     })),
+    ...flowActions,
     // Android's menu has no inline sections; it would open this one as a submenu.
     ...(Platform.OS === "ios" && extraActions.length > 0
       ? [{ title: "", displayInline: true, subactions: [...extraActions] }]
@@ -224,8 +297,14 @@ export function ComposerAgentTeamControl(props: {
           if (skillAction.kind === "remove") props.onChangeTeamSkill({ remove: teamSkill });
           return;
         }
+        if (id === TEAM_FLOW_UPDATE_ACTION_ID) {
+          if (flowUpdate !== null) props.onSelect({ agentTeamId: latestTeamFlowPick(flowUpdate) });
+          return;
+        }
         const team = teams.find((candidate) => candidate.id === id);
         if (team) props.onSelect(pickOfTeam(config, team, props.runtimeMode));
+        // The version runs its own models, so the thread's model stays.
+        else if (flowChoices.some((flow) => flow.pick === id)) props.onSelect({ agentTeamId: id });
         else if (id === AUTO_AGENT_TEAM_ID || id === SOLO_AGENT_TEAM_ID) {
           props.onSelect({ agentTeamId: id });
         }

@@ -10,12 +10,19 @@ import {
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
-import type { ProviderApprovalOption, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  isTeamFlowApprovalRequestId,
+  type ProviderApprovalOption,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { msg, plural, part as gtPart } from "gt-i18n";
+import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { environmentThreadDetails } from "../../state/threads.ts";
+import { teamFlowApprovalStepName } from "@t3tools/client-runtime/team-flows";
 import {
   dismissUserInput,
   respondingRequestsAtom,
@@ -37,6 +44,7 @@ import { useScreenSize } from "./embedWidth.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 
 const NOOP_SELECT = () => {};
+const NO_THREAD = Atom.make(null).pipe(Atom.withLabel("request-cards:no-thread"));
 
 const NO_LONGER_AVAILABLE = msg(
   "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
@@ -164,14 +172,33 @@ export function PendingApprovalCard(props: {
   const { approval } = props;
   const responding = useAtomValue(respondingRequestsAtom)[approval.requestId] === true;
   const [explanationOpen, setExplanationOpen] = useState(false);
-  const options: ReadonlyArray<ProviderApprovalOption> = approval.options ?? [
-    { decision: "accept", label: m(msg("Allow once")) },
-    { decision: "acceptForSession", label: m(msg("Allow session")) },
-    {
-      decision: "decline",
-      label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
-    },
-  ];
+  // A team's approval step asks the person, not a provider: one decision, no session rules.
+  const teamFlow = isTeamFlowApprovalRequestId(approval.requestId);
+  const structure = useAtomValue(
+    teamFlow ? environmentThreadDetails.quietThreadAtom(props.threadRef) : NO_THREAD,
+  );
+  const stepName =
+    structure === null
+      ? undefined
+      : teamFlowApprovalStepName(structure.projection.turnItems, approval.requestId);
+  const [note, setNote] = useState("");
+  const decline = {
+    decision: "decline" as const,
+    label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
+  };
+  const options: ReadonlyArray<ProviderApprovalOption> = teamFlow
+    ? [
+        {
+          decision: "accept",
+          label: m(msg({ context: "button: approve a team step" })`Approve`),
+        },
+        decline,
+      ]
+    : (approval.options ?? [
+        { decision: "accept", label: m(msg("Allow once")) },
+        { decision: "acceptForSession", label: m(msg("Allow session")) },
+        decline,
+      ]);
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = approval.responseCapability === "live";
   const { pushHooks } = approval;
@@ -180,9 +207,15 @@ export function PendingApprovalCard(props: {
     parts.map((part) => part.text).join("");
   return (
     <Card>
-      <Eyebrow>{m(msg("Approval needed"))}</Eyebrow>
+      <Eyebrow>
+        {teamFlow ? m(msg("Team step needs your decision")) : m(msg("Approval needed"))}
+      </Eyebrow>
       <Text fontSize={18} fontWeight="bold" color={theme.foreground}>
-        {pushHooks ? m(PUSH_HOOKS_APPROVAL_QUESTION) : (approval.appName ?? approval.requestKind)}
+        {pushHooks
+          ? m(PUSH_HOOKS_APPROVAL_QUESTION)
+          : teamFlow
+            ? (stepName ?? m(msg("Approval step")))
+            : (approval.appName ?? approval.requestKind)}
       </Text>
       {pushHooks ? (
         <View layout={{ gap: 6 }}>
@@ -239,6 +272,13 @@ export function PendingApprovalCard(props: {
           {warning}
         </Text>
       ) : null}
+      {teamFlow ? (
+        <RequestField
+          placeholder={m(msg("Note for the team (optional)"))}
+          editable={canRespond && !responding && props.canOperate}
+          onChange={setNote}
+        />
+      ) : null}
       <View layout={{ gap: 8 }}>
         {options.map((option) => (
           <Button
@@ -253,7 +293,12 @@ export function PendingApprovalCard(props: {
             }
             disabled={!canRespond || responding || !props.canOperate}
             onPress={() =>
-              void respondToApproval(props.threadRef, approval.requestId, option.decision)
+              void respondToApproval(
+                props.threadRef,
+                approval.requestId,
+                option.decision,
+                teamFlow && note.trim() !== "" ? note.trim() : undefined,
+              )
             }
             fullWidth
           />

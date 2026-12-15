@@ -1,8 +1,10 @@
 import { Button } from "../../components/ui/Button";
-import type {
-  ProviderApprovalDecision,
-  ProviderApprovalOption,
-  RuntimeRequestId,
+import {
+  isTeamFlowApprovalRequestId,
+  type ProviderApprovalDecision,
+  type ProviderApprovalOption,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
   type ApprovalTextPart,
@@ -16,8 +18,10 @@ import { T, useGT, useMessages, plural, part as gtPart } from "gt-react-native";
 import { type ComponentRef, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
+import { teamFlowApprovalStepName } from "@t3tools/client-runtime/team-flows";
+import { useQuietThreadStructure } from "../../state/use-thread-detail";
 
 export interface PendingApprovalCardProps {
   readonly canOperateThread: boolean;
@@ -26,20 +30,40 @@ export interface PendingApprovalCardProps {
   readonly onRespond: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
+    feedback?: string,
   ) => Promise<unknown>;
+  /** The thread the approval waits on, which names a team flow approval's step. */
+  readonly threadRef?: ScopedThreadRef | null;
 }
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
   const m = useMessages();
-  const options: ReadonlyArray<ProviderApprovalOption> = props.approval.options ?? [
-    { decision: "accept", label: gt`Allow once` },
-    { decision: "acceptForSession", label: gt`Allow session` },
+  // A team's approval step asks the person, not a provider: one decision, no session rules.
+  const teamFlow = isTeamFlowApprovalRequestId(props.approval.requestId);
+  const structure = useQuietThreadStructure(teamFlow ? (props.threadRef ?? null) : null);
+  const stepName =
+    structure === null
+      ? undefined
+      : teamFlowApprovalStepName(structure.projection.turnItems, props.approval.requestId);
+  const [note, setNote] = useState("");
+  const teamFlowOptions: ReadonlyArray<ProviderApprovalOption> = [
+    { decision: "accept", label: gt({ context: "button: approve a team step" })`Approve` },
     {
       decision: "decline",
       label: gt({ context: "verb, rejects the approval request" })`Decline`,
     },
   ];
+  const options: ReadonlyArray<ProviderApprovalOption> = teamFlow
+    ? teamFlowOptions
+    : (props.approval.options ?? [
+        { decision: "accept", label: gt`Allow once` },
+        { decision: "acceptForSession", label: gt`Allow session` },
+        {
+          decision: "decline",
+          label: gt({ context: "verb, rejects the approval request" })`Decline`,
+        },
+      ]);
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
@@ -51,12 +75,14 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-        <T>Approval needed</T>
+        {teamFlow ? <T>Team step needs your decision</T> : <T>Approval needed</T>}
       </Text>
       <Text className="font-t3-bold text-lg text-foreground">
         {pushHooks
           ? m(PUSH_HOOKS_APPROVAL_QUESTION)
-          : (props.approval.appName ?? props.approval.requestKind)}
+          : teamFlow
+            ? (stepName ?? gt`Approval step`)
+            : (props.approval.appName ?? props.approval.requestKind)}
       </Text>
       {pushHooks ? (
         <View className="gap-1.5">
@@ -122,6 +148,16 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
+      {teamFlow ? (
+        <TextInput
+          accessibilityLabel={gt`Note for the team`}
+          placeholder={gt`Note for the team (optional)`}
+          value={note}
+          onChangeText={setNote}
+          editable={!disabled && props.canOperateThread}
+          multiline
+        />
+      ) : null}
       <View className="gap-2">
         {options.map((option) => (
           <Button
@@ -135,7 +171,11 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                   : "secondary"
             }
             disabled={disabled || !props.canOperateThread}
-            onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+            onPress={() =>
+              void (teamFlow && note.trim() !== ""
+                ? props.onRespond(props.approval.requestId, option.decision, note.trim())
+                : props.onRespond(props.approval.requestId, option.decision))
+            }
             fullWidth
           />
         ))}

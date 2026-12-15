@@ -46,6 +46,8 @@ import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { selectThreadAgentTeam } from "../../state/thread-agent-team-selection";
+import { useTeamFlowCatalog } from "../../state/team-flows";
+import { latestTeamFlowPick, teamFlowPickStatus } from "@t3tools/client-runtime/team-flows";
 import { selectThreadModel } from "../../state/thread-model-selection";
 import {
   getComposerDraftSnapshot,
@@ -316,6 +318,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   } = useComposerDraft(composerDraftKey);
   const queuedEdit = props.queuedEdit ?? null;
   const agentTeamId = draftAgentTeamId ?? props.selectedThread.source.agentTeamId;
+  const teamFlows = useTeamFlowCatalog(props.environmentId, props.serverConfig);
   const queuedEditAttachments =
     queuedEdit === null ? [] : keptQueuedEditAttachments(queuedEdit.edit, draftContext);
   const hasContent =
@@ -541,7 +544,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   // A queued message keeps the team it was sent with, and `/usage-limits` starts no turn.
   const teamBlockReason =
     queuedEdit === null && !draftRunsLocally && props.connectionState === "connected"
-      ? agentTeamBlockReason(props.serverConfig, agentTeamId, messages)
+      ? agentTeamBlockReason(props.serverConfig, agentTeamId, messages, teamFlows)
       : null;
   const contextImports = useAtomValue(composerContextImportsAtom);
   const sendBlockedReason =
@@ -800,6 +803,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const teamConfig =
     queuedEdit === null && offersAgentTeams(props.serverConfig) ? props.serverConfig : null;
   const teamSkill = offeredTeamSkill(teamConfig, agentTeamId);
+  const pinnedFlow =
+    teamConfig === null || teamBlockReason !== null
+      ? undefined
+      : teamFlowPickStatus(
+          agentTeamId,
+          teamFlows ?? [],
+          teamConfig.settings.agentTeams.map((team) => team.id),
+        );
+  // Only the person moves a thread to a newer version; what was sent keeps its own.
+  const flowUpdate =
+    pinnedFlow?.summary !== undefined && pinnedFlow.updateAvailable && !pinnedFlow.archived
+      ? { pinned: pinnedFlow.pinnedVersion, summary: pinnedFlow.summary }
+      : null;
   const changeTeamSkill = (change?: { readonly add?: string; readonly remove?: string }) =>
     changeComposerDraftTeamSkill(composerDraftKey, composerMenu.selection, change);
   const selectTeam = (pick: AgentTeamPick) => {
@@ -833,6 +849,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         skills={composerMenu.skills}
         skillsScanning={composerMenu.skillsScanning}
         toolOverrides={props.selectedThread.source.toolOverrides}
+        teamFlows={teamFlows}
         onSelect={selectTeam}
         onChangeTeamSkill={changeTeamSkill}
       />
@@ -958,6 +975,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               tone="text"
               disabled={isSubmissionLocked || !props.canOperateThread}
               onPress={() => selectTeam({ agentTeamId: AUTO_AGENT_TEAM_ID })}
+            />
+          </View>
+        ) : flowUpdate !== null ? (
+          <View className="flex-row items-center gap-1.5 px-4 py-1.5">
+            <SymbolView
+              name="arrow.up.circle"
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+            <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+              {gt`${{ team: flowUpdate.summary.name }} has version ${{ latest: flowUpdate.summary.version }}. This thread uses version ${{ version: flowUpdate.pinned }}.`}
+            </Text>
+            <Button
+              label={gt({ context: "button: move the thread to a team's newest version" })`Update`}
+              tone="text"
+              disabled={isSubmissionLocked || !props.canOperateThread}
+              onPress={() => selectTeam({ agentTeamId: latestTeamFlowPick(flowUpdate.summary) })}
             />
           </View>
         ) : null}
