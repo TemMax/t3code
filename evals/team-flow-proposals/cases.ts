@@ -1,4 +1,7 @@
-import type { TeamFlowProposalInput } from "@t3tools/contracts";
+import {
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  type TeamFlowProposalInput,
+} from "@t3tools/contracts";
 import type { Expectation } from "./grade.ts";
 
 export interface Case extends Expectation {
@@ -287,6 +290,7 @@ export const cases: ReadonlyArray<Case> = [
     input: (assistant) => ({
       request:
         "Let the Summary step read the repository with tools, and run the Lint script a second time after Summary.",
+      formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
       graph: scripted(assistant),
       modelSelection: assistant,
     }),
@@ -299,6 +303,7 @@ export const cases: ReadonlyArray<Case> = [
     renamed: { nodeId: "lint", name: "Lint the change" },
     input: (assistant) => ({
       request: "Rename the Lint step to Lint the change.",
+      formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
       graph: scripted(assistant),
       modelSelection: assistant,
     }),

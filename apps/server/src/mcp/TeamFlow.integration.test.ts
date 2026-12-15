@@ -19,6 +19,7 @@ import {
   RunId,
   type RunId as RunIdType,
   type ServerProvider,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type TeamFlow,
   ThreadId,
   teamFlowApprovalRequestId,
@@ -521,6 +522,7 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
           .publish(
             {
               graph,
+              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
               ...(id === undefined ? {} : { id }),
               ...(expectedVersion === undefined ? {} : { expectedVersion }),
             },

@@ -222,7 +222,7 @@ Open the thread details to follow the run on the graph, inspect individual attem
 
 Only a person signed in to T3 Code can approve, decline or control a run. An agent, a guest or another tool cannot.
 
-On phones, each step shows what it used, per attempt and for the run: tokens in, tokens read from and written to the cache, tokens out, and model requests. Cache tokens are part of tokens in, never added to it. Model requests counts the responses T3 Code saw from the model, so one turn can make several. A script shows **No model use**.
+Open the run journal on the web or desktop, or expand the team on your phone. You can see input and output tokens, cache reads and writes, and model requests for each attempt and the whole run. Input tokens already include cache reads and writes. The request count reflects the responses T3 Code saw from the model. One turn can take several requests. A script shows **No model use**.
 
 - **Usage not reported** means the provider gave no counts for that attempt.
 - **(incomplete)** means some of the work went uncounted, so the numbers are a lower bound. This happens when one turn of an attempt reported nothing, when the provider ran its own helpers or compaction, or when a total adds steps whose providers report different counters.
