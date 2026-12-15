@@ -145,6 +145,8 @@ export interface ClaudeTurnObservations {
   readonly rootModels?: ReadonlySet<string>;
   // Ledger growth across every result this turn consumed, including steered segments.
   readonly ledger?: ClaudeLedgerUsage | undefined;
+  // Distinct root API responses the turn streamed, across steered segments.
+  readonly requests?: number | undefined;
 }
 
 export function normalizeClaudeTurnTokenUsage(
@@ -197,12 +199,16 @@ export function normalizeClaudeTurnTokenUsage(
       (rawOutputTokens ?? 0) >
     0;
 
+  // No response seen leaves the count unknown: a compaction or local command reports none.
+  const requests =
+    observed.requests !== undefined && observed.requests > 0 ? { requests: observed.requests } : {};
   if (!hasKnownUsage || (result?.subtype !== "success" && !hasPositiveUsage)) {
     return {
       usageStatus: "unavailable",
       usageScope: "main_agent",
       hasSubagents,
       ...observedFields,
+      ...requests,
     };
   }
 
@@ -243,6 +249,7 @@ export function normalizeClaudeTurnTokenUsage(
   ) {
     return {
       ...commonUsage,
+      ...requests,
       usageStatus: "complete",
       inputTokens,
       outputTokens: rawOutputTokens,
@@ -250,6 +257,7 @@ export function normalizeClaudeTurnTokenUsage(
   }
   return {
     ...commonUsage,
+    ...requests,
     usageStatus: "partial",
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(rawOutputTokens !== undefined ? { outputTokens: rawOutputTokens } : {}),

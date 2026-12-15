@@ -16,6 +16,8 @@ interface CodexTurnTokenUsageAccumulator {
   outputTokens: number;
   reasoningTokens: number;
   observed: boolean;
+  // Codex reports usage once per completed model response; repeats carry no new tokens.
+  responses: number;
   hasSubagents: boolean;
 }
 
@@ -60,6 +62,7 @@ export function getCodexTurnAccumulator(
     outputTokens: 0,
     reasoningTokens: 0,
     observed: false,
+    responses: 0,
     hasSubagents: false,
   };
   state.byTurnId.set(turnId, created);
@@ -121,6 +124,7 @@ export function accumulateCodexTurnTokenUsage(
     delta.reasoningTokens > 0
   ) {
     accumulator.observed = true;
+    accumulator.responses += 1;
   }
   accumulator.inputTokens += delta.inputTokens;
   accumulator.cachedInputTokens += delta.cachedInputTokens;
@@ -164,6 +168,7 @@ export function completeCodexTurnTokenUsage(
       : {}),
     outputTokens: usage.outputTokens,
     reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
+    requests: usage.responses,
     hasSubagents: usage.hasSubagents,
     ...models,
   };

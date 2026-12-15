@@ -424,4 +424,127 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       }),
     ),
   );
+
+  const teamFlowText = (
+    textGeneration: TextGeneration.TextGeneration["Service"],
+    input: { readonly outputSchema?: Record<string, Schema.Json> } = {},
+  ) =>
+    textGeneration.generateTeamFlowText?.({
+      cwd: process.cwd(),
+      prompt: "Summarize the findings.",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+      },
+      ...input,
+    }) ?? Effect.die("Claude offers no team flow text replies");
+  const assistantFrame = (id: string, model = "claude-sonnet-4-6") =>
+    JSON.stringify({ type: "assistant", message: { id, model, content: [] } });
+  const streamedRun = (...messages: ReadonlyArray<string>) =>
+    [JSON.stringify({ type: "system", subtype: "init" }), ...messages].join("\n");
+
+  it.effect("answers a team step in plain text with tools off and counts each response once", () =>
+    withFakeClaudeEnv(
+      {
+        output: streamedRun(
+          assistantFrame("msg_1"),
+          assistantFrame("msg_1"),
+          assistantFrame("msg_notice", "<synthetic>"),
+          assistantFrame("msg_2"),
+          JSON.stringify({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "  Three findings, all fixed.  ",
+            usage: {
+              input_tokens: 10,
+              cache_read_input_tokens: 900,
+              cache_creation_input_tokens: 50,
+              output_tokens: 40,
+            },
+          }),
+        ),
+        argsMustContain: "--output-format stream-json --verbose",
+        argsMustNotContain: "--json-schema",
+        stdinMustContain: "Summarize the findings.",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          expect(yield* teamFlowText(textGeneration)).toEqual({
+            text: "Three findings, all fixed.",
+            usage: {
+              inputTokens: 960,
+              cachedInputTokens: 900,
+              cacheCreationTokens: 50,
+              outputTokens: 40,
+              requests: 2,
+            },
+          });
+        }),
+    ),
+  );
+
+  it.effect("returns a team step's structured reply as JSON and keeps missing usage unknown", () =>
+    withFakeClaudeEnv(
+      {
+        output: streamedRun(
+          assistantFrame("msg_1"),
+          JSON.stringify({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "",
+            structured_output: { decision: "approve", reason: "Tests pass." },
+          }),
+        ),
+        argsMustContain: '--json-schema {"type":"object","properties":{"decision"',
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          expect(
+            yield* teamFlowText(textGeneration, {
+              outputSchema: {
+                type: "object",
+                properties: { decision: { type: "string" }, reason: { type: "string" } },
+                required: ["decision", "reason"],
+                additionalProperties: false,
+              },
+            }),
+          ).toEqual({
+            text: '{"decision":"approve","reason":"Tests pass."}',
+            usage: { requests: 1, partial: true },
+          });
+        }),
+    ),
+  );
+
+  it.effect("refuses a team step schema that does not describe an object", () =>
+    withFakeClaudeEnv({ output: "", exitCode: 99 }, (textGeneration) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          teamFlowText(textGeneration, { outputSchema: { type: "array" } }),
+        );
+        expect(error.detail).toBe("The reply schema must describe a JSON object.");
+      }),
+    ),
+  );
+
+  it.effect("keeps a failed team step's streamed words out of the error", () =>
+    withFakeClaudeEnv(
+      {
+        output: streamedRun(
+          JSON.stringify({
+            type: "assistant",
+            message: { id: "msg_1", model: "claude-sonnet-4-6", content: ["private draft"] },
+          }),
+        ),
+        exitCode: 1,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(teamFlowText(textGeneration));
+          expect(error.detail).toBe("Claude CLI command failed with code 1.");
+        }),
+    ),
+  );
 });
