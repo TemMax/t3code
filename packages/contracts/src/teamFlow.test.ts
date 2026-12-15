@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import type { AgentTeam } from "./agentTeam.ts";
+import { ForwardCompatibleOptional } from "./baseSchemas.ts";
+import { OrchestrationV2RunJson, OrchestrationV2TeamFlowRunState } from "./orchestrationV2.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
@@ -11,6 +13,8 @@ import {
   TeamFlow,
   TeamFlowFile,
   TeamFlowGetInput,
+  TeamFlowId,
+  TeamFlowNodeKind,
   TeamFlowPublishInput,
   TeamFlowScript,
   addTeamFlowUsage,
@@ -43,6 +47,8 @@ const decodeOldFile = Schema.decodeUnknownSync(
   }),
 );
 const decodeScript = Schema.decodeUnknownSync(TeamFlowScript);
+const encodeRunState = Schema.encodeSync(OrchestrationV2TeamFlowRunState);
+const stored = OrchestrationV2RunJson.mapFields(({ teamFlowRun }) => ({ teamFlowRun }));
 
 const model = (slug: string) => ({
   instanceId: ProviderInstanceId.make("codex_work"),
@@ -897,6 +903,58 @@ describe("readers of the first format", () => {
     expect(teamFlowReadableAt(execution(), undefined)).toBe(false);
     expect(teamFlowReadableAt(execution(), TEAM_FLOW_FILE_FORMAT_VERSION)).toBe(false);
     expect(teamFlowReadableAt(execution(), TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION)).toBe(true);
+  });
+
+  it("stores a run that uses the format so an older server still sees a team, and nothing to run", () => {
+    // That server's run payload: a step or a graph with a script fails, and the whole flow drops.
+    const oldKind = Schema.Literals(TeamFlowNodeKind.literals.filter((kind) => kind !== "script"));
+    const decodeOldRun = Schema.decodeUnknownSync(
+      Schema.Struct({
+        teamFlowRun: ForwardCompatibleOptional(
+          Schema.Struct({
+            ...OrchestrationV2TeamFlowRunState.fields,
+            graph: Schema.optional(
+              Schema.Struct({ nodes: Schema.Array(Schema.Struct({ kind: oldKind })) }),
+            ),
+            steps: Schema.Array(Schema.Struct({ kind: oldKind })),
+          }),
+        ),
+      }),
+    );
+    const encodeStored = Schema.encodeSync(stored);
+    const decodeStored = Schema.decodeSync(stored);
+    const at = "2026-12-15T00:00:00.000Z";
+    const state: OrchestrationV2TeamFlowRunState = {
+      flowId: TeamFlowId.make("exec"),
+      version: 1,
+      status: "running",
+      graph: execution(),
+      request: "Ship it.",
+      steps: [
+        {
+          key: "lint#1",
+          nodeId: "lint",
+          kind: "script",
+          scope: [],
+          attempt: 1,
+          status: "pending",
+          current: true,
+        },
+      ],
+      pendingStops: ["lint#1"],
+      edges: [],
+      agentThreads: [],
+      launches: 1,
+      restarts: 0,
+      startedAt: at,
+      updatedAt: at,
+    };
+    const plain = encodeRunState(state);
+    expect(decodeOldRun({ teamFlowRun: plain }).teamFlowRun).toBeUndefined();
+    const raw = JSON.parse(JSON.stringify(encodeStored({ teamFlowRun: state })));
+    expect(decodeOldRun(raw).teamFlowRun).toMatchObject({ status: "paused", steps: [], edges: [] });
+    expect(decodeOldRun(raw).teamFlowRun).not.toHaveProperty("pendingStops");
+    expect(decodeStored(raw).teamFlowRun).toEqual(state);
   });
 
   it("lets a client name its format to new servers and still reach older ones", () => {

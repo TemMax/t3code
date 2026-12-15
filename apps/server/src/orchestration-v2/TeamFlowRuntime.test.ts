@@ -3,11 +3,14 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2Run,
+  OrchestrationV2RunJson,
+  OrchestrationV2TeamFlowRunState,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   type ServerProvider,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type TeamFlow,
   ThreadAgentTeamId,
   ThreadId,
@@ -33,6 +36,8 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -311,6 +316,13 @@ const judged: TeamFlow = {
     { from: "judge", to: "draft", kind: "return", limit: 1 },
   ],
 };
+
+const storedTeamFlowRun = OrchestrationV2RunJson.mapFields(({ teamFlowRun }) => ({ teamFlowRun }));
+const encodeStored = Schema.encodeSync(storedTeamFlowRun);
+const decodeStored = Schema.decodeSync(storedTeamFlowRun);
+const encodePlain = Schema.encodeSync(OrchestrationV2TeamFlowRunState);
+// A server from before the execution format reads the same fields and ignores the rest.
+const readOld = Schema.decodeUnknownSync(OrchestrationV2TeamFlowRunState);
 
 const flows: Record<string, TeamFlow> = {
   ship: forkJoin,
@@ -1295,6 +1307,20 @@ describe("TeamFlowRuntime", () => {
             const paused = yield* readRun(threadId, runId);
             assert.lengthOf(script.started, 1);
             assert.notInclude(JSON.stringify(paused.teamFlow), "Summary for the next turn.");
+            const sql = yield* SqlClient.SqlClient;
+            const [row] = yield* sql<{ readonly payload_json: string }>`
+              SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id = ${runId}
+            `.pipe(Effect.orDie);
+            const stored = JSON.parse(row!.payload_json).teamFlowRun;
+            // An older server finds a paused team with nothing to start; recovery still reads it.
+            assert.strictEqual(stored.status, "paused");
+            assert.notProperty(stored, "graph");
+            assert.deepStrictEqual(stored.steps, []);
+            assert.strictEqual(
+              row!.payload_json.split("Summary for the next turn.").length,
+              2,
+              "the summary is stored once",
+            );
             return sent;
           }),
         );
@@ -1800,6 +1826,101 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     assert.isFalse(
       applyTeamFlowInput(stopped.state, { type: "stopped", keys: ["lint#1"] }, at(50)).ok,
     );
+  });
+
+  describe("as a run's payload stores it", () => {
+    const write = (state: Applied["state"]) =>
+      JSON.parse(JSON.stringify(encodeStored({ teamFlowRun: state }))).teamFlowRun;
+    const read = (raw: unknown) => decodeStored({ teamFlowRun: raw });
+    const textFirst: TeamFlow = {
+      ...executing,
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "sum", name: "Summary", kind: "agent", agentId: "writer" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "sum", kind: "next" },
+        { from: "sum", to: "out", kind: "next" },
+      ],
+    };
+
+    it("gives an older server a paused run it cannot launch, resume or loop on", () => {
+      const pending = begin(textFirst);
+      assert.deepStrictEqual(
+        teamFlowStepsToLaunch(pending.state).map((s) => s.key),
+        ["sum#1"],
+      );
+      const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+      const scripted = must(approved.state, {
+        type: "launched",
+        key: "lint#1",
+        turnId: turn("l1"),
+      });
+      for (const state of [pending.state, approved.state, scripted.state]) {
+        const raw = write(state);
+        assert.deepStrictEqual(read(raw).teamFlowRun, state, "a current server reads it all");
+        const old = readOld(raw);
+        assert.strictEqual(old.status, "paused");
+        assert.isUndefined(old.graph);
+        assert.isUndefined(old.request);
+        assert.isUndefined(old.pendingStops);
+        assert.deepStrictEqual([old.steps, old.edges, old.agentThreads], [[], [], []]);
+        assert.isEmpty(teamFlowStepsToLaunch(old));
+        assert.isFalse(teamFlowHasWorkToRecover(old));
+        for (const input of [
+          { type: "control", action: "resume" },
+          { type: "recovered" },
+          { type: "stopped", keys: ["lint#1"] },
+        ] as const)
+          assert.isFalse(applyTeamFlowInput(old, input, at(90)).ok, input.type);
+        // The real state is kept once, next to an inert copy of the small fields.
+        const { executionRun, ...inert } = raw;
+        assert.notInclude(JSON.stringify(inert), state.request!);
+        assert.deepStrictEqual(executionRun, {
+          format: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+          state: encodePlain(state),
+        });
+      }
+    });
+
+    it("keeps an ended script run ended, and paused only while its stops are pending", () => {
+      const refused = must(toScript().state, {
+        type: "decision",
+        key: "lint#1",
+        approve: false,
+      });
+      const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+      const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l") });
+      const stopping = must(launched.state, { type: "settle" });
+      const stopped = must(stopping.state, { type: "stopped", keys: ["lint#1"] });
+      for (const [state, status] of [
+        [refused.state, "cancelled"],
+        [stopping.state, "paused"],
+        [stopped.state, "cancelled"],
+      ] as const) {
+        assert.isUndefined(state.graph);
+        const raw = write(state);
+        assert.deepStrictEqual(read(raw).teamFlowRun, state);
+        assert.strictEqual(raw.status, status);
+        assert.deepStrictEqual(raw.steps, []);
+        assert.notProperty(raw, "pendingStops");
+      }
+      assert.deepStrictEqual(read(write(stopping.state)).teamFlowRun?.pendingStops, ["lint#1"]);
+    });
+
+    it("stores a run of the first format exactly as before, and reads a newer one as paused", () => {
+      for (const state of [
+        begin(flows.ship!).state,
+        must(begin(executing).state, { type: "settle" }).state,
+      ]) {
+        assert.deepStrictEqual(write(state), encodePlain(state));
+      }
+      const raw = write(begin(textFirst).state);
+      const newer = { ...raw, executionRun: { ...raw.executionRun, format: 99 } };
+      assert.strictEqual(read(newer).teamFlowRun?.status, "paused");
+      assert.isUndefined(read(newer).teamFlowRun?.graph);
+    });
   });
 
   it("runs a text-only agent without a thread and full agents only with one", () => {
