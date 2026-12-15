@@ -2662,6 +2662,11 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    // Saves nothing, so it stays off the config queue; the editor drops a reply it no longer wants.
+    proposeTeamFlow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:propose",
+      tag: WS_METHODS.teamFlowsPropose,
+    }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",
       tag: WS_METHODS.scheduledTasksRotateWebhookToken,

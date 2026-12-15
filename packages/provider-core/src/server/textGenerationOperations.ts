@@ -24,6 +24,15 @@ import {
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
+// The graph travels as a string: strict structured output rejects the graph schema's optional keys.
+export const TeamFlowProposalOutput = Schema.Struct({
+  explanation: Schema.String,
+  graph: Schema.String,
+});
+
+const TEAM_FLOW_PROPOSAL_JSON_REPLY_INSTRUCTION =
+  'Return only a JSON object with an "explanation" string and a "graph" string. Do not include Markdown fences or commentary.';
+
 // Only for runners that decode JSON from plain text: with an enforced schema, also asking for
 // a JSON object makes some models put a JSON string inside the "transcription" field.
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
@@ -129,6 +138,8 @@ export function fromRunner(
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
+    /** Outside investigations the model gets no tools at all, not even read-only ones. */
+    readonly toolFree?: boolean;
   },
 ): ProviderTextGeneration {
   const run: Runner = options?.timesResponse
@@ -268,7 +279,23 @@ export function fromRunner(
     return { phase: generated.phase, label };
   });
 
+  const generateTeamFlowProposal: ProviderTextGeneration["generateTeamFlowProposal"] = Effect.fn(
+    `${name}.generateTeamFlowProposal`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateTeamFlowProposal",
+      cwd: input.cwd,
+      prompt: options?.enforcesOutputSchema
+        ? input.prompt
+        : `${input.prompt}\n\n${TEAM_FLOW_PROPOSAL_JSON_REPLY_INSTRUCTION}`,
+      outputSchema: TeamFlowProposalOutput,
+      modelSelection: input.modelSelection,
+      timeoutMs: input.timeoutMs,
+    });
+  });
+
   return {
+    ...(options?.toolFree ? { generateTeamFlowProposal } : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

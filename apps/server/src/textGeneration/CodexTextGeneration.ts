@@ -50,6 +50,27 @@ const CODEX_NO_PLUGIN_ARGS = [
   "--config",
   "features.apps=false",
 ] as const;
+// Codex exec can still advertise request_user_input. Non-interactive Default mode rejects it.
+const CODEX_NO_TOOL_FEATURES = [
+  "shell_tool",
+  "unified_exec",
+  "view_image",
+  "image_generation",
+  "browser_use",
+  "browser_use_external",
+  "computer_use",
+  "in_app_browser",
+  "multi_agent",
+  "tool_suggest",
+  "goals",
+  "sleep_tool",
+  "code_mode_host",
+  "skill_mcp_dependency_install",
+  "request_permissions_tool",
+  "agent_message_board",
+  "js_repl",
+  "shell_snapshot",
+] as const;
 const CodexMcpServers = Schema.fromJsonString(
   Schema.Array(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
 );
@@ -78,6 +99,7 @@ const CODEX_THREAD_SOURCE = {
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
+  generateTeamFlowProposal: "team_flow_proposal",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
@@ -386,6 +408,19 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "--config",
           "features.hooks=false",
           ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
+          ...(operation === "generateTeamFlowProposal"
+            ? [
+                ...CODEX_NO_TOOL_FEATURES.flatMap((feature) => [
+                  "--config",
+                  `features.${feature}=false`,
+                ]),
+                // A CLI that rejects these settings must fail before it sees the draft.
+                "--config",
+                'web_search="disabled"',
+                "--config",
+                'approval_policy="never"',
+              ]
+            : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
           schemaPath,
@@ -488,5 +523,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
   return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
     enforcesOutputSchema: true,
+    toolFree: true,
   });
 });

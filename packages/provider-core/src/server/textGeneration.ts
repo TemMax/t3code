@@ -134,7 +134,29 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface TeamFlowProposalGenerationInput {
+  /** An empty folder: the assistant reads nothing of the project. */
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+  timeoutMs?: number | undefined;
+}
+
+/** `graph` is the proposed team as a JSON string, empty when the reply changes nothing. */
+export interface TeamFlowProposalGenerationResult {
+  explanation: string;
+  graph: string;
+}
+
 export interface ProviderTextGeneration {
+  /**
+   * Present only where the provider answers with every tool turned off, which an editor
+   * assistant needs: its prompt carries text from runs and imported files.
+   */
+  readonly generateTeamFlowProposal?: (
+    input: TeamFlowProposalGenerationInput,
+  ) => Effect.Effect<TeamFlowProposalGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

@@ -16,6 +16,7 @@ import {
   RuntimeRequestId,
   ServerConfig,
   TeamFlowError,
+  TeamFlowProposalError,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -612,6 +613,11 @@ const handlers: Record<string, (input: never) => unknown> = {
     }),
   [WS_METHODS.teamFlowsArchive]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, true),
   [WS_METHODS.teamFlowsRestore]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, false),
+  // No model here; a test scripts the assistant's answer with `answerRpc`.
+  [WS_METHODS.teamFlowsPropose]: () =>
+    Effect.fail(
+      new TeamFlowProposalError({ reason: "unsupported", detail: "No assistant in this test." }),
+    ),
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>

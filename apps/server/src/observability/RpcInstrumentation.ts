@@ -102,6 +102,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.teamFlowsPublish]: "teamFlows",
   [WS_METHODS.teamFlowsArchive]: "teamFlows",
   [WS_METHODS.teamFlowsRestore]: "teamFlows",
+  [WS_METHODS.teamFlowsPropose]: "teamFlows",
   [WS_METHODS.serverSearchAcpRegistry]: "server",
   [WS_METHODS.serverPrepareAcpRegistryAgent]: "server",
   [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: "server",

@@ -12,6 +12,7 @@
     "voice-cleanup": "node --env-file-if-exists=../.env voice-cleanup/run.ts",
     "thread-activity": "node --env-file-if-exists=../.env thread-activity/run.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
+    "team-flow-proposals": "node --env-file-if-exists=../.env team-flow-proposals/run.ts",
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "test": "vp test run --config ../vite.config.ts --dir ."
   },

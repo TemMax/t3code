@@ -83,6 +83,11 @@ import {
   TeamFlowSummary,
   TeamFlowVersion,
 } from "./teamFlow.ts";
+import {
+  TeamFlowProposal,
+  TeamFlowProposalError,
+  TeamFlowProposalInput,
+} from "./teamFlowProposal.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -686,6 +691,7 @@ export const WS_METHODS = {
   teamFlowsPublish: "teamFlows.publish",
   teamFlowsArchive: "teamFlows.archive",
   teamFlowsRestore: "teamFlows.restore",
+  teamFlowsPropose: "teamFlows.propose",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -1260,6 +1266,12 @@ const WsTeamFlowsRestoreRpc = Rpc.make(WS_METHODS.teamFlowsRestore, {
   payload: TeamFlowArchiveInput,
   success: TeamFlowSummary,
   error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsProposeRpc = Rpc.make(WS_METHODS.teamFlowsPropose, {
+  payload: TeamFlowProposalInput,
+  success: TeamFlowProposal,
+  error: Schema.Union([TeamFlowProposalError, EnvironmentAuthorizationError]),
 });
 
 const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourceControl, {
@@ -2858,6 +2870,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTeamFlowsPublishRpc,
   WsTeamFlowsArchiveRpc,
   WsTeamFlowsRestoreRpc,
+  WsTeamFlowsProposeRpc,
   WsPromptStashTakeRpc,
   WsPromptStashRemoveRpc,
   WsPeerLinksListRpc,
