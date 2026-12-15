@@ -5,19 +5,24 @@ import type {
   TeamFlowStepStatus,
   ThreadId,
 } from "@t3tools/contracts";
-import { msg } from "gt-i18n";
+import { msg, part as gtPart, plural } from "gt-i18n";
 import { useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { type MessageResolver, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { controlTeamFlow, useTeamFlowGraph } from "../../state/teamFlows.ts";
 import {
   currentTeamFlowRun,
+  teamFlowAttemptUsage,
+  teamFlowAttemptWork,
+  teamFlowRunUsage,
   teamFlowStepNode,
+  teamFlowUsageMetrics,
   type TeamFlowControlAction,
   type TeamFlowRunView,
+  type TeamFlowUsageTally,
 } from "@t3tools/client-runtime/team-flows";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -53,6 +58,7 @@ function TeamFlowRunRows(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const openInspectorPreview = useThreadInspectorPreviewOpener();
   const [expanded, setExpanded] = useState(false);
@@ -118,6 +124,9 @@ function TeamFlowRunRows(props: {
     });
   };
 
+  const usage = (tally: TeamFlowUsageTally) => teamFlowUsageText(m, locale, tally);
+  const total = graph === null ? undefined : teamFlowRunUsage(run.progress, graph);
+
   const status = runStatusLabel[run.progress.status];
   const summary = m(
     msg`Team v${{ version: run.progress.version }} · ${{ status }} · ${{ finished: run.finished }}/${{ total: run.steps.length }}`,
@@ -137,6 +146,11 @@ function TeamFlowRunRows(props: {
       </Pressable>
       {expanded ? (
         <View layout={{ gap: 6 }}>
+          {total === undefined ? null : (
+            <Text fontSize={12} color={theme.muted}>
+              {m(msg`Total: ${{ usage: usage(total) }}`)}
+            </Text>
+          )}
           <ScrollView
             contentInsetAdjustmentBehavior="never"
             isNestedScrollingEnabled
@@ -146,6 +160,11 @@ function TeamFlowRunRows(props: {
               {[...run.steps].reverse().map((step) => {
                 const name =
                   (graph === null ? undefined : teamFlowStepNode(graph, step)?.name) ?? step.nodeId;
+                const work = teamFlowAttemptWork(graph, step);
+                const attempts = step.attempts.flatMap((attempt) => {
+                  const tally = teamFlowAttemptUsage(attempt, work);
+                  return tally === undefined ? [] : [{ key: attempt.key, attempt, tally }];
+                });
                 return (
                   <View
                     key={step.key}
@@ -189,6 +208,21 @@ function TeamFlowRunRows(props: {
                         {step.error ?? step.summary ?? ""}
                       </Text>
                     ) : null}
+                    {work === "script" ? (
+                      <Text fontSize={12} color={theme.muted}>
+                        {m(msg("No model use"))}
+                      </Text>
+                    ) : (
+                      attempts.map(({ key, attempt, tally }) => (
+                        <Text key={key} fontSize={12} color={theme.muted}>
+                          {step.attempts.length > 1
+                            ? m(
+                                msg`Attempt ${{ attempt: attempt.attempt }}: ${{ usage: usage(tally) }}`,
+                              )
+                            : usage(tally)}
+                        </Text>
+                      ))
+                    )}
                     {step.threadId !== undefined || (step.retryable && props.canOperate) ? (
                       <View layout={{ flexDirection: "row", gap: 4 }}>
                         {step.threadId !== undefined ? (
@@ -233,4 +267,36 @@ function TeamFlowRunRows(props: {
       ) : null}
     </View>
   );
+}
+
+/** apps/mobile's teamFlowUsageText: known counts only, a missing one never shown as zero. */
+function teamFlowUsageText(m: MessageResolver, locale: string, tally: TeamFlowUsageTally): string {
+  const parts = teamFlowUsageMetrics(tally).map(({ metric, value }) => {
+    const tokens = value.toLocaleString(locale);
+    switch (metric) {
+      case "inputTokens":
+        return m(msg({ context: "team step usage: tokens sent to the model" })`${{ tokens }} in`);
+      case "cachedInputTokens":
+        return m(
+          msg({ context: "team step usage: input tokens read from cache" })`${{ tokens }} cached`,
+        );
+      case "cacheCreationTokens":
+        return m(
+          msg({
+            context: "team step usage: input tokens written to cache",
+          })`${{ tokens }} cache write`,
+        );
+      case "outputTokens":
+        return m(msg({ context: "team step usage: tokens the model wrote" })`${{ tokens }} out`);
+      case "requests":
+        return m(
+          msg`${plural({ count: value }, { one: gtPart`${{ requests: tokens }} model request`, other: gtPart`${{ requests: tokens }} model requests` })}`,
+        );
+      case "legacyTokens":
+        return m(msg`${{ tokens }} tokens`);
+    }
+  });
+  if (parts.length === 0) return m(msg("Usage not reported"));
+  const usage = parts.join(" · ");
+  return tally.partial ? m(msg`${{ usage }} (incomplete)`) : usage;
 }

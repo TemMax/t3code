@@ -4,7 +4,7 @@ import type {
   TeamFlowStepStatus,
   ThreadId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT, useLocale } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 
@@ -14,9 +14,14 @@ import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import {
   currentTeamFlowRun,
+  teamFlowAttemptUsage,
+  teamFlowAttemptWork,
+  teamFlowRunUsage,
   teamFlowStepNode,
+  teamFlowUsageMetrics,
   type TeamFlowControlAction,
   type TeamFlowRunView,
+  type TeamFlowUsageTally,
 } from "@t3tools/client-runtime/team-flows";
 import { controlTeamFlow, useTeamFlowGraph } from "../../state/team-flows";
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
@@ -63,6 +68,7 @@ function TeamFlowRunRows(props: {
   readonly canOperateThread: boolean;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const openLinkedThread = useOpenLinkedThread();
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -108,6 +114,9 @@ function TeamFlowRunRows(props: {
     }).finally(() => setBusy(false));
   };
 
+  const usage = (tally: TeamFlowUsageTally) => teamFlowUsageText(gt, locale, tally);
+  const total = graph === null ? undefined : teamFlowRunUsage(run.progress, graph);
+
   const status = runStatusLabel[run.progress.status];
   const summary = gt`Team v${{ version: run.progress.version }} · ${{ status }} · ${{ finished: run.finished }}/${{ total: run.steps.length }}`;
 
@@ -137,6 +146,11 @@ function TeamFlowRunRows(props: {
       </Pressable>
       {expanded ? (
         <View className="gap-1.5">
+          {total === undefined ? null : (
+            <Text className="text-xs text-foreground-muted">
+              {gt`Total: ${{ usage: usage(total) }}`}
+            </Text>
+          )}
           <ScrollView
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
@@ -146,6 +160,11 @@ function TeamFlowRunRows(props: {
             {[...run.steps].reverse().map((step) => {
               const name =
                 (graph === null ? undefined : teamFlowStepNode(graph, step)?.name) ?? step.nodeId;
+              const work = teamFlowAttemptWork(graph, step);
+              const attempts = step.attempts.flatMap((attempt) => {
+                const tally = teamFlowAttemptUsage(attempt, work);
+                return tally === undefined ? [] : [{ key: attempt.key, attempt, tally }];
+              });
               return (
                 <View key={step.key} className="gap-0.5 rounded-xl bg-subtle px-3 py-2">
                   <View className="flex-row items-center gap-2">
@@ -175,6 +194,17 @@ function TeamFlowRunRows(props: {
                       {step.error ?? step.summary}
                     </Text>
                   ) : null}
+                  {work === "script" ? (
+                    <Text className="text-xs text-foreground-muted">{gt`No model use`}</Text>
+                  ) : (
+                    attempts.map(({ key, attempt, tally }) => (
+                      <Text key={key} className="text-xs text-foreground-muted">
+                        {step.attempts.length > 1
+                          ? gt`Attempt ${{ attempt: attempt.attempt }}: ${{ usage: usage(tally) }}`
+                          : usage(tally)}
+                      </Text>
+                    ))
+                  )}
                   {step.threadId !== undefined || (step.retryable && props.canOperateThread) ? (
                     <View className="flex-row gap-1">
                       {step.threadId !== undefined ? (
@@ -225,4 +255,36 @@ function TeamFlowRunRows(props: {
       ) : null}
     </View>
   );
+}
+
+/** Known counts only; a missing one is left out, never shown as zero. */
+function teamFlowUsageText(
+  gt: ReturnType<typeof useGT>,
+  locale: string,
+  tally: TeamFlowUsageTally,
+): string {
+  const parts = teamFlowUsageMetrics(tally).map(({ metric, value }) => {
+    const tokens = value.toLocaleString(locale);
+    switch (metric) {
+      case "inputTokens":
+        return gt({ context: "team step usage: tokens sent to the model" })`${{ tokens }} in`;
+      case "cachedInputTokens":
+        return gt({
+          context: "team step usage: input tokens read from cache",
+        })`${{ tokens }} cached`;
+      case "cacheCreationTokens":
+        return gt({
+          context: "team step usage: input tokens written to cache",
+        })`${{ tokens }} cache write`;
+      case "outputTokens":
+        return gt({ context: "team step usage: tokens the model wrote" })`${{ tokens }} out`;
+      case "requests":
+        return gt`${plural({ count: value }, { one: part`${{ requests: tokens }} model request`, other: part`${{ requests: tokens }} model requests` })}`;
+      case "legacyTokens":
+        return gt`${{ tokens }} tokens`;
+    }
+  });
+  if (parts.length === 0) return gt`Usage not reported`;
+  const usage = parts.join(" · ");
+  return tally.partial ? gt`${{ usage }} (incomplete)` : usage;
 }

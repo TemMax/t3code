@@ -4140,8 +4140,10 @@
   "00c7d74fcc606d43": "Proces dostawcy dla tego żądania nie jest już dostępny. Przerwij lub uruchom ponownie, aby kontynuować.",
   "92c2bd8b839ab9ac": "Odrzuć",
   "6f3ea8e2e3a2a640": "Zatwierdź",
+  "08ec300a9553a6a1": "Uruchom skrypt raz",
   "47e42d183b693f86": "Zezwól raz",
   "24f078c46b1fd531": "Zezwól na czas sesji",
+  "1f9b696875d84416": "Skrypt zespołu wymaga twojej zgody",
   "f4e4e51fed708f2a": "Krok zespołu wymaga Twojej decyzji",
   "641b628eee739c41": "Wymagane zatwierdzenie",
   "08d1c50bb67429c0": "Krok zatwierdzenia",
@@ -4158,6 +4160,7 @@
     ],
     " Tekst kończy się na:"
   ],
+  "65efc6d52bbea830": "Zatwierdzenie uruchamia ten plik wykonywalny raz, na komputerze, na którym działa T3 Code, dokładnie z argumentami powyżej. Ponowna próba zapyta znowu.",
   "8c7cf7c903cf8f2d": "Notatka dla zespołu (opcjonalnie)",
   "1da0581ed9634ac7": "To połączenie nie może odpowiadać na zatwierdzenia.",
   "c7fbdfe4a3bb4ac9": "Wymagane dane od użytkownika",
@@ -4207,8 +4210,30 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Razem: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (próba ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "Bez użycia modelu",
+  "cba7c2fa19a0283a": ["Próba ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Otwórz krok",
+  "5cc73800aa15c098": [["tokens"], " wejścia"],
+  "e93645264a86e5fd": [["tokens"], " z pamięci podręcznej"],
+  "05befefb94a3460f": [["tokens"], " zapisanych w pamięci podręcznej"],
+  "0ac666013624aeea": [["tokens"], " wyjścia"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " zapytanie do modelu"],
+        "few": [["requests"], " zapytania do modelu"],
+        "many": [["requests"], " zapytań do modelu"],
+        "other": [["requests"], " zapytania do modelu"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokenów"],
+  "b86b172aba273553": "Użycie nie zostało zgłoszone",
+  "a5f214047d3d0a4d": [["usage"], " (niepełne)"],
   "7a101aceb8045610": [
     [
       "count",

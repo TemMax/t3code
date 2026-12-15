@@ -1,11 +1,16 @@
 import {
+  addTeamFlowUsage,
   parseTeamFlowPick,
   teamFlowPick,
+  teamFlowScriptApprovalQuestion,
   type ModelSelection,
   type OrchestrationV2Run,
   type RunId,
   type TeamFlowProgress,
+  type TeamFlowScript,
+  type TeamFlowStepProgress,
   type TeamFlowStepStatus,
+  type TeamFlowUsage,
   type ThreadId,
   type TeamFlow,
   type TeamFlowAgent,
@@ -286,6 +291,8 @@ interface TeamFlowStepRow {
   readonly summary?: string;
   readonly error?: string;
   readonly retryable: boolean;
+  /** Every attempt of this step in the order they ran, the latest last. */
+  readonly attempts: ReadonlyArray<TeamFlowStepProgress>;
 }
 
 export interface TeamFlowRunView {
@@ -336,13 +343,17 @@ function teamFlowRunView(
   runStatus: OrchestrationV2Run["status"],
 ): TeamFlowRunView {
   const ended = ENDED_FLOWS.has(progress.status) || ENDED_RUNS.has(runStatus);
-  const latest = new Map<string, TeamFlowProgress["steps"][number]>();
+  const latest = new Map<string, TeamFlowStepProgress>();
+  const attempts = new Map<string, Map<string, TeamFlowStepProgress>>();
   for (const step of progress.steps) {
     const id = [...(step.subflowPath ?? []), step.nodeId].join("/");
     // Attempts restart at one when a subflow runs again. The last entry is the current one.
     latest.set(id, step);
+    const byKey = attempts.get(id) ?? new Map<string, TeamFlowStepProgress>();
+    byKey.set(step.key, step);
+    attempts.set(id, byKey);
   }
-  const steps = [...latest.values()].map((step): TeamFlowStepRow => ({
+  const steps = [...latest].map(([id, step]): TeamFlowStepRow => ({
     key: step.key,
     nodeId: step.nodeId,
     subflowPath: step.subflowPath ?? [],
@@ -353,6 +364,7 @@ function teamFlowRunView(
     ...(step.summary === undefined ? {} : { summary: step.summary }),
     ...(step.error === undefined ? {} : { error: step.error }),
     retryable: !ended && HELD_STEPS.has(step.status),
+    attempts: [...(attempts.get(id)?.values() ?? [])],
   }));
   return {
     runId,
@@ -395,4 +407,188 @@ export function teamFlowApprovalStepName(
   );
   const title = item?.title?.trim();
   return title === undefined || title === "" ? undefined : title;
+}
+
+/** What a step does with models: an agent's turns, a script's none, or a gate's nothing to count. */
+export type TeamFlowStepWork = "model" | "script" | "none";
+
+export function teamFlowStepWork(node: TeamFlowNode): TeamFlowStepWork {
+  if (node.kind === "script") return "script";
+  if (node.kind === "agent" || node.kind === "router" || node.kind === "output") {
+    // An output without an agent only joins results.
+    return node.agentId === undefined ? "none" : "model";
+  }
+  return "none";
+}
+
+/** Usage counted for one or more attempts. A metric absent from `usage` is unknown, never zero. */
+export interface TeamFlowUsageTally {
+  /** Counters as providers reported them; script attempts add a real zero. */
+  readonly usage: Omit<TeamFlowUsage, "partial">;
+  /** An older server's single token count, for attempts that report no `usage`. */
+  readonly legacyTokens?: number;
+  /** Some attempt or counter reported nothing, so the numbers shown are a lower bound. */
+  readonly partial: boolean;
+}
+
+const SCRIPT_USAGE: Omit<TeamFlowUsage, "partial"> = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedInputTokens: 0,
+  cacheCreationTokens: 0,
+  requests: 0,
+};
+
+const withoutPartial = ({ partial: _partial, ...counters }: TeamFlowUsage) => counters;
+
+/**
+ * One attempt's usage, or undefined when there is none to show: a gate, a step not started yet,
+ * or, without the graph, a step with no counts and no thread of its own.
+ */
+export function teamFlowAttemptUsage(
+  attempt: Pick<TeamFlowStepProgress, "usage" | "tokens" | "startedAt" | "threadId">,
+  work?: TeamFlowStepWork,
+): TeamFlowUsageTally | undefined {
+  if (work === "none") return undefined;
+  // A script calls no model, whatever it reports.
+  if (work === "script") return { usage: SCRIPT_USAGE, partial: false };
+  // `usage` covers every turn of the attempt, so `tokens` beside it would count them twice.
+  if (attempt.usage !== undefined) {
+    return { usage: withoutPartial(attempt.usage), partial: attempt.usage.partial === true };
+  }
+  if (attempt.tokens !== undefined) {
+    return { usage: {}, legacyTokens: attempt.tokens, partial: false };
+  }
+  const modelWork = work === "model" || (work === undefined && attempt.threadId !== undefined);
+  return modelWork && attempt.startedAt !== undefined ? { usage: {}, partial: true } : undefined;
+}
+
+/** Tallies added up, each counted once. Undefined when none has anything to show. */
+export function addTeamFlowUsageTallies(
+  tallies: ReadonlyArray<TeamFlowUsageTally | undefined>,
+): TeamFlowUsageTally | undefined {
+  let usage: TeamFlowUsage | undefined;
+  let zeros: TeamFlowUsageTally["usage"] | undefined;
+  let legacyTokens: number | undefined;
+  let partial = false;
+  let any = false;
+  for (const tally of tallies) {
+    if (tally === undefined) continue;
+    any = true;
+    if (tally.partial) partial = true;
+    if (tally.legacyTokens !== undefined) {
+      legacyTokens = Math.min(Number.MAX_SAFE_INTEGER, (legacyTokens ?? 0) + tally.legacyTokens);
+    }
+    const counters = Object.values(tally.usage);
+    if (counters.length === 0) continue;
+    // All zeros, as a script's, change no sum; joining it would only make another provider's
+    // unreported counter look incomplete. It stands alone when nothing else counted.
+    if (counters.every((value) => value === 0)) {
+      zeros = zeros === undefined ? tally.usage : { ...zeros, ...tally.usage };
+      continue;
+    }
+    // Attempts without counters never join the sum: they are marked partial above, so a missing
+    // first one is not lost the way `addTeamFlowUsage(undefined, …)` would lose it.
+    usage = usage === undefined ? { ...tally.usage } : addTeamFlowUsage(usage, tally.usage);
+  }
+  if (!any) return undefined;
+  if (usage === undefined && zeros !== undefined && legacyTokens === undefined)
+    usage = { ...zeros };
+  if (usage?.partial === true) partial = true;
+  // Old single counts cannot be split into input and output, so the counters miss them.
+  if (legacyTokens !== undefined && usage !== undefined) partial = true;
+  return {
+    usage: usage === undefined ? {} : withoutPartial(usage),
+    ...(legacyTokens === undefined ? {} : { legacyTokens }),
+    partial,
+  };
+}
+
+/** Every attempt of the run added up, retries and subflow runs included. */
+export function teamFlowRunUsage(
+  progress: Pick<TeamFlowProgress, "steps">,
+  graph: TeamFlow | null,
+): TeamFlowUsageTally | undefined {
+  const attempts = new Map<string, TeamFlowStepProgress>();
+  for (const step of progress.steps) attempts.set(step.key, step);
+  return addTeamFlowUsageTallies(
+    [...attempts.values()].map((attempt) =>
+      teamFlowAttemptUsage(attempt, teamFlowAttemptWork(graph, attempt)),
+    ),
+  );
+}
+
+/** How an attempt's step works in the pinned graph; undefined while the graph is not loaded. */
+export function teamFlowAttemptWork(
+  graph: TeamFlow | null,
+  attempt: Pick<TeamFlowStepProgress, "nodeId" | "subflowPath">,
+): TeamFlowStepWork | undefined {
+  if (graph === null) return undefined;
+  const node = teamFlowStepNode(graph, {
+    nodeId: attempt.nodeId,
+    subflowPath: attempt.subflowPath ?? [],
+  });
+  return node === undefined ? undefined : teamFlowStepWork(node);
+}
+
+export type TeamFlowUsageMetric =
+  | "inputTokens"
+  | "cachedInputTokens"
+  | "cacheCreationTokens"
+  | "outputTokens"
+  | "requests"
+  | "legacyTokens";
+
+/**
+ * The known metrics in reading order, zeros included. Cached and cache-creation tokens are part
+ * of input tokens: show them as its detail, never add them to it.
+ */
+export function teamFlowUsageMetrics(
+  tally: TeamFlowUsageTally,
+): ReadonlyArray<{ readonly metric: TeamFlowUsageMetric; readonly value: number }> {
+  const metrics: Array<{ metric: TeamFlowUsageMetric; value: number }> = [];
+  for (const metric of [
+    "inputTokens",
+    "cachedInputTokens",
+    "cacheCreationTokens",
+    "outputTokens",
+    "requests",
+  ] as const) {
+    const value = tally.usage[metric];
+    if (value !== undefined) metrics.push({ metric, value });
+  }
+  if (tally.legacyTokens !== undefined) {
+    metrics.push({ metric: "legacyTokens", value: tally.legacyTokens });
+  }
+  return metrics;
+}
+
+/**
+ * The path and arguments of a script step's approval, when `question` is exactly what
+ * `teamFlowScriptApprovalQuestion` builds; any other text, however close, is not one.
+ */
+export function teamFlowScriptApproval(question: string): TeamFlowScript | undefined {
+  const lines = question.split("\n");
+  if (lines.length !== 3) return undefined;
+  const path = lines[1]?.match(/^Executable: (.*)$/)?.[1];
+  const args = lines[2]?.match(/^Arguments \(\d+\): (.*)$/)?.[1];
+  if (path === undefined || args === undefined) return undefined;
+  try {
+    const parsedPath: unknown = JSON.parse(path);
+    const parsedArgs: unknown = JSON.parse(args);
+    if (
+      typeof parsedPath !== "string" ||
+      !Array.isArray(parsedArgs) ||
+      !parsedArgs.every((arg) => typeof arg === "string")
+    ) {
+      return undefined;
+    }
+    const script: TeamFlowScript = {
+      path: parsedPath,
+      ...(parsedArgs.length === 0 ? {} : { args: parsedArgs }),
+    };
+    return teamFlowScriptApprovalQuestion(script) === question ? script : undefined;
+  } catch {
+    return undefined;
+  }
 }

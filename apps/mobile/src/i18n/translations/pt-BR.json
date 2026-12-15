@@ -3986,8 +3986,10 @@
   "00c7d74fcc606d43": "O processo do provedor desta solicitação não está mais disponível. Interrompa ou reinicie a execução para continuar.",
   "92c2bd8b839ab9ac": "Recusar",
   "6f3ea8e2e3a2a640": "Aprovar",
+  "08ec300a9553a6a1": "Executar script uma vez",
   "47e42d183b693f86": "Permitir uma vez",
   "24f078c46b1fd531": "Permitir na sessão",
+  "1f9b696875d84416": "Um script da equipe precisa da sua aprovação",
   "f4e4e51fed708f2a": "Uma etapa da equipe precisa da sua decisão",
   "641b628eee739c41": "Aprovação necessária",
   "08d1c50bb67429c0": "Etapa de aprovação",
@@ -4002,6 +4004,7 @@
     ],
     " O texto termina com:"
   ],
+  "65efc6d52bbea830": "Ao aprovar, este executável roda uma vez, na máquina que executa o T3 Code, exatamente com os argumentos acima. Uma nova tentativa pergunta de novo.",
   "8c7cf7c903cf8f2d": "Nota para a equipe (opcional)",
   "1da0581ed9634ac7": "Esta conexão não pode responder a aprovações.",
   "c7fbdfe4a3bb4ac9": "Resposta do usuário necessária",
@@ -4051,8 +4054,28 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Total: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (tentativa ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "Sem uso de modelo",
+  "cba7c2fa19a0283a": ["Tentativa ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Abrir etapa",
+  "5cc73800aa15c098": [["tokens"], " de entrada"],
+  "e93645264a86e5fd": [["tokens"], " em cache"],
+  "05befefb94a3460f": [["tokens"], " gravados em cache"],
+  "0ac666013624aeea": [["tokens"], " de saída"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " requisição ao modelo"],
+        "other": [["requests"], " requisições ao modelo"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "b86b172aba273553": "Uso não informado",
+  "a5f214047d3d0a4d": [["usage"], " (incompleto)"],
   "7a101aceb8045610": [
     [
       "count",

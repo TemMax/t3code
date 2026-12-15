@@ -20,7 +20,10 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
-import { teamFlowApprovalStepName } from "@t3tools/client-runtime/team-flows";
+import {
+  teamFlowApprovalStepName,
+  teamFlowScriptApproval,
+} from "@t3tools/client-runtime/team-flows";
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
 
 export interface PendingApprovalCardProps {
@@ -46,9 +49,20 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     structure === null
       ? undefined
       : teamFlowApprovalStepName(structure.projection.turnItems, props.approval.requestId);
+  // A script step's question names the exact executable and arguments; approving runs it once.
+  const script =
+    teamFlow && props.approval.detail !== undefined
+      ? teamFlowScriptApproval(props.approval.detail)
+      : undefined;
   const [note, setNote] = useState("");
   const teamFlowOptions: ReadonlyArray<ProviderApprovalOption> = [
-    { decision: "accept", label: gt({ context: "button: approve a team step" })`Approve` },
+    {
+      decision: "accept",
+      label:
+        script === undefined
+          ? gt({ context: "button: approve a team step" })`Approve`
+          : gt({ context: "button: approve one run of a team script" })`Run script once`,
+    },
     {
       decision: "decline",
       label: gt({ context: "verb, rejects the approval request" })`Decline`,
@@ -75,7 +89,13 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-        {teamFlow ? <T>Team step needs your decision</T> : <T>Approval needed</T>}
+        {script !== undefined ? (
+          gt`Team script needs your approval`
+        ) : teamFlow ? (
+          <T>Team step needs your decision</T>
+        ) : (
+          <T>Approval needed</T>
+        )}
       </Text>
       <Text className="font-t3-bold text-lg text-foreground">
         {pushHooks
@@ -115,6 +135,11 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
             </>
           ) : null}
         </>
+      ) : null}
+      {script !== undefined ? (
+        <Text className="font-sans text-xs leading-normal text-warning-foreground">
+          {gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`}
+        </Text>
       ) : null}
       {props.approval.reason ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
