@@ -8,6 +8,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 
+import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
@@ -75,6 +76,7 @@ export class DesktopAutoInstall extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
+  const desktopState = yield* DesktopState.DesktopState;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
   const reportsRef = yield* Ref.make<ReadonlyMap<number, AgentActivityReport>>(new Map());
@@ -99,6 +101,7 @@ export const make = Effect.gen(function* () {
       yield* logInfo("downloading update automatically");
       yield* updates.download;
     } else if (step.action === "install") {
+      if (!DesktopState.canDiscardTeamDrafts(desktopState, "unattended")) return;
       yield* Ref.update(attemptedRef, (versions) => new Set([...versions, step.version]));
       yield* logInfo("installing update automatically", { version: step.version });
       yield* updates.installPrepared(step.version);

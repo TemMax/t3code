@@ -109,7 +109,7 @@ On web or desktop, open **Settings → Agent teams**. Your graphs are listed und
    - **Copy a named team** creates an independent graph from a team you already use. The original stays as it is.
 2. Check the model for each agent and change any you want before publishing.
 3. Edit the graph on the canvas. Drag steps, connect them, and select a step or connection to change it in the side panel. **Simulate** shows which path the team takes with choices you make. No model runs and nothing is sent.
-4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Reloading or closing the window loses unpublished changes.
+4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Unpublished changes live only in this window. On desktop, choose **Keep Editing** when prompted to keep the draft. Automatic updates wait until you publish or discard it.
 
 For each agent step, write its task and choose the context it receives.
 
@@ -134,7 +134,7 @@ An agent can run several steps. Editing it changes every step it runs. To change
 
 In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step first to ask about that step only.
 
-When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, its proposal is dropped and you ask again.
+When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, the proposal is marked out of date. Ask again using the new draft.
 
 - The editor runs on the model you choose under **Editor model**. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
 - A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.

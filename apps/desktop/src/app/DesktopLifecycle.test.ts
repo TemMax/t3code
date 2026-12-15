@@ -218,6 +218,14 @@ describe("DesktopLifecycle", () => {
           yield* lifecycle.register;
 
           const event = { preventDefault: () => undefined } as Electron.Event;
+          const state = yield* DesktopState.DesktopState;
+          let discard = false;
+          state.teamDraftWindows.set(42, { dirty: true, confirmDiscard: () => discard });
+          appListeners.get("before-quit")?.(event);
+          assert.isFalse(yield* Ref.get(state.quitting));
+          assert.isFalse(yield* Deferred.isDone(shutdownRequested));
+          assert.deepEqual(events, []);
+          discard = true;
           appListeners.get("before-quit")?.(event);
 
           yield* Deferred.await(shutdownRequested);

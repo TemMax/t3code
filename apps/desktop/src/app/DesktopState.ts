@@ -13,11 +13,27 @@ export type PrimaryBackendStartup =
   | { readonly _tag: "Ready" }
   | ({ readonly _tag: "Failing" } & BackendStartupFailure);
 
+interface TeamDraftWindow {
+  dirty: boolean;
+  readonly confirmDiscard: () => boolean;
+}
+
+export function canDiscardTeamDrafts(
+  state: DesktopState["Service"],
+  interaction: "prompt" | "unattended",
+): boolean {
+  for (const window of state.teamDraftWindows.values()) {
+    if (window.dirty && (interaction === "unattended" || !window.confirmDiscard())) return false;
+  }
+  return true;
+}
+
 export class DesktopState extends Context.Service<
   DesktopState,
   {
     readonly backendReady: Ref.Ref<boolean>;
     readonly quitting: Ref.Ref<boolean>;
+    readonly teamDraftWindows: Map<number, TeamDraftWindow>;
     // Set by DesktopUpdates.configure, which runs before the first backend start.
     readonly canInstallUpdates: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
@@ -28,6 +44,7 @@ export class DesktopState extends Context.Service<
 const make = Effect.all({
   backendReady: Ref.make(false),
   quitting: Ref.make(false),
+  teamDraftWindows: Effect.sync(() => new Map<number, TeamDraftWindow>()),
   canInstallUpdates: Ref.make(false),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
   databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),

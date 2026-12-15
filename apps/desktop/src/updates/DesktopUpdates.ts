@@ -232,6 +232,7 @@ export class DesktopUpdates extends Context.Service<
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
       expectedVersion: string,
+      interaction?: "prompt" | "unattended",
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -961,7 +962,10 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
+  const installDownloadedUpdate = (
+    expectedVersion: string | undefined,
+    interaction: "prompt" | "unattended",
+  ) =>
     Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
@@ -988,6 +992,8 @@ export const make = Effect.gen(function* () {
               (state.status === "error" &&
                 (state.errorContext === null || state.errorContext === "install"));
             if (!hasInstallableDownload) return "refused" as const;
+            if (!DesktopState.canDiscardTeamDrafts(desktopState, interaction))
+              return "refused" as const;
             return (yield* tryStartUpdateAction("install"))
               ? ("admitted" as const)
               : ("refused" as const);
@@ -1079,7 +1085,8 @@ export const make = Effect.gen(function* () {
   );
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
-    expectedVersion?: string,
+    expectedVersion: string | undefined,
+    interaction: "prompt" | "unattended",
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1145,7 +1152,7 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion);
+    const result = yield* installDownloadedUpdate(installVersion, interaction);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1592,11 +1599,14 @@ export const make = Effect.gen(function* () {
         state: yield* Ref.get(updateStateRef),
       };
     }).pipe(Effect.withSpan("desktop.updates.download")),
-    install: installWithExpectedVersion().pipe(
+    install: installWithExpectedVersion(undefined, "prompt").pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (
+      expectedVersion,
+      interaction = "unattended",
+    ) {
+      return installWithExpectedVersion(expectedVersion, interaction);
     }),
   });
 });

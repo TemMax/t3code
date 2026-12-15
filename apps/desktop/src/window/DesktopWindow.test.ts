@@ -39,6 +39,7 @@ import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
@@ -258,6 +259,10 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  readonly showMessageBoxSync?: (
+    options: Electron.MessageBoxSyncOptions,
+    owner?: Electron.BrowserWindow,
+  ) => number;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -345,6 +350,12 @@ function layerTest(input: {
         layerDesktopServerExposure,
         DesktopState.layer,
         layerElectronApp,
+        Layer.mock(ElectronDialog.ElectronDialog)({
+          showMessageBoxSync: (options, owner) =>
+            input.showMessageBoxSync === undefined
+              ? Effect.die("unexpected message box")
+              : Effect.sync(() => input.showMessageBoxSync!(options, owner)),
+        }),
         Layer.succeed(ElectronMenu.ElectronMenu, {
           pasteAndMatchStyle: Effect.void,
           setApplicationMenu: () => Effect.void,
@@ -644,6 +655,58 @@ describe("DesktopWindow", () => {
         assert.equal(popup.reload.mock.calls.length, 0);
         assert.equal(popup.reloadIgnoringCache.mock.calls.length, 0);
         assert.equal(popup.toggleDevTools.mock.calls.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("asks before an unload the app holds and lets a quit through unasked", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const responses = [0, 1, 0];
+      const boxes: Array<{ options: Electron.MessageBoxSyncOptions; owner: unknown }> = [];
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        showMessageBoxSync: (options, owner) => {
+          boxes.push({ options, owner });
+          return responses.shift() ?? 0;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const unloadBlocked = fakeWindow.webContentsListeners.get("will-prevent-unload");
+        if (!unloadBlocked)
+          return yield* Effect.die("will-prevent-unload listener was not registered");
+        const unload = () => {
+          const event = { preventDefault: vi.fn() };
+          unloadBlocked(event);
+          return event.preventDefault.mock.calls.length > 0;
+        };
+
+        assert.isFalse(unload(), "Keep Editing leaves the page in place");
+        assert.isTrue(unload(), "Discard lets the unload go");
+        assert.equal(boxes.length, 2);
+        assert.deepEqual(boxes[0]?.options.buttons, ["Keep Editing", "Discard"]);
+        assert.equal(boxes[0]?.options.cancelId, 0);
+        assert.equal(boxes[0]?.options.message, "Discard unpublished drafts?");
+        assert.equal(boxes[0]?.owner, fakeWindow.window);
+
+        const state = yield* DesktopState.DesktopState;
+        const id = fakeWindow.window.webContents.id;
+        const registration = state.teamDraftWindows.get(id)!;
+        assert.isFalse(registration.dirty);
+        registration.dirty = true;
+        assert.isFalse(DesktopState.canDiscardTeamDrafts(state, "prompt"));
+        fakeWindow.webContentsListeners.get("did-navigate")!();
+        assert.isTrue(DesktopState.canDiscardTeamDrafts(state, "unattended"));
+        yield* Ref.set(state.quitting, true);
+        assert.isTrue(unload(), "an already confirmed quit is not held by the page");
+        assert.equal(boxes.length, 3);
+        fakeWindow.windowListeners.get("closed")!();
+        assert.isFalse(state.teamDraftWindows.has(id));
       }).pipe(Effect.provide(layer));
     }),
   );
