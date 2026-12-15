@@ -126,7 +126,7 @@ const HIDDEN_CHARACTER =
   /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u;
 
 /** Why `path` cannot name a project executable, or undefined when it can. */
-export function teamFlowScriptPathProblem(path: string): string | undefined {
+function teamFlowScriptPathProblem(path: string): string | undefined {
   if (path.length === 0 || path.length > SCRIPT_PATH_MAX_CHARS)
     return `Use 1 to ${SCRIPT_PATH_MAX_CHARS} characters.`;
   if (HIDDEN_CHARACTER.test(path)) return "The path has a control or invisible character.";

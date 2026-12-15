@@ -10,12 +10,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeBuffer from "node:buffer";
 
 export const TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS = 8000;
-export const TEAM_FLOW_SCRIPT_MAX_STDIN_BYTES = 256 * 1024;
-export const TEAM_FLOW_SCRIPT_MAX_ARGS = 64;
-export const TEAM_FLOW_SCRIPT_MAX_ARG_CHARS = 4096;
-export const TEAM_FLOW_SCRIPT_MAX_PATH_CHARS = 1024;
-export const TEAM_FLOW_SCRIPT_DEFAULT_TIMEOUT_MS = 60_000;
-export const TEAM_FLOW_SCRIPT_MAX_TIMEOUT_MS = 30 * 60_000;
+const TEAM_FLOW_SCRIPT_MAX_STDIN_BYTES = 256 * 1024;
+const TEAM_FLOW_SCRIPT_MAX_ARGS = 64;
+const TEAM_FLOW_SCRIPT_MAX_ARG_CHARS = 4096;
+const TEAM_FLOW_SCRIPT_MAX_PATH_CHARS = 1024;
+const TEAM_FLOW_SCRIPT_DEFAULT_TIMEOUT_MS = 60_000;
+const TEAM_FLOW_SCRIPT_MAX_TIMEOUT_MS = 30 * 60_000;
 // A UTF-8 character is at most 4 bytes, so a larger stdout cannot fit the result limit.
 const MAX_STDOUT_BYTES = TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS * 4;
 const MAX_STDERR_BYTES = 64 * 1024;
