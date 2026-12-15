@@ -10,6 +10,8 @@ import {
   TEAM_FLOW_LIMITS,
   TeamFlow,
   TeamFlowFile,
+  TeamFlowGetInput,
+  TeamFlowPublishInput,
   TeamFlowScript,
   addTeamFlowUsage,
   exportTeamFlowFile,
@@ -19,7 +21,9 @@ import {
   isReservedAgentTeamId,
   parseTeamFlowPick,
   resolveThreadAgentTeamChoice,
+  teamFlowFormatVersion,
   teamFlowPick,
+  teamFlowReadableAt,
   teamFlowReliableInputs,
   validateTeamFlow,
   type TeamFlowEdge,
@@ -870,6 +874,44 @@ describe("portable files with execution choices", () => {
     expect(
       imported.ok && imported.graph.agents.every((agent) => agent.execution === undefined),
     ).toBe(true);
+  });
+});
+
+describe("readers of the first format", () => {
+  // The agent and get input of T3 Code before the execution format, field for field.
+  const decodeOldAgent = Schema.decodeUnknownSync(
+    Schema.Struct({ id: Schema.String, name: Schema.String, modelSelection: Schema.Unknown }),
+  );
+  const decodeOldGetInput = Schema.decodeUnknownSync(
+    Schema.Struct({ id: Schema.String, version: Schema.Number }),
+  );
+
+  it("needs the execution format only for a graph that uses it", () => {
+    const writer = execution().agents.find((agent) => agent.id === "writer")!;
+    // What a server must not hand such a reader: the text-only agent comes back as a full one.
+    expect(decodeOldAgent(writer)).not.toHaveProperty("execution");
+    expect(teamFlowFormatVersion(starter())).toBe(TEAM_FLOW_FILE_FORMAT_VERSION);
+    expect(teamFlowFormatVersion(execution())).toBe(TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION);
+    for (const formatVersion of [undefined, 1, 2, 3])
+      expect(teamFlowReadableAt(starter(), formatVersion)).toBe(true);
+    expect(teamFlowReadableAt(execution(), undefined)).toBe(false);
+    expect(teamFlowReadableAt(execution(), TEAM_FLOW_FILE_FORMAT_VERSION)).toBe(false);
+    expect(teamFlowReadableAt(execution(), TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION)).toBe(true);
+  });
+
+  it("lets a client name its format to new servers and still reach older ones", () => {
+    const decodeGet = Schema.decodeUnknownSync(TeamFlowGetInput);
+    const decodePublish = Schema.decodeUnknownSync(TeamFlowPublishInput);
+    expect(decodeGet({ id: "team", version: 2 })).toEqual({ id: "team", version: 2 });
+    expect(decodeGet({ id: "team", version: 2, formatVersion: 2 }).formatVersion).toBe(2);
+    expect(() => decodeGet({ id: "team", version: 2, formatVersion: 0 })).toThrow();
+    expect(decodePublish({ graph: starter() }).formatVersion).toBeUndefined();
+    expect(decodePublish({ graph: execution(), formatVersion: 2 }).formatVersion).toBe(2);
+    // A server that predates the field drops it instead of refusing the request.
+    expect(decodeOldGetInput({ id: "team", version: 2, formatVersion: 2 })).toEqual({
+      id: "team",
+      version: 2,
+    });
   });
 });
 

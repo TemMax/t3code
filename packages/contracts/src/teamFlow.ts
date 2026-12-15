@@ -898,6 +898,27 @@ export function teamFlowUsesExecution(
   );
 }
 
+/** The format a graph needs: the execution format when it uses what only that format carries. */
+export function teamFlowFormatVersion(
+  graph: Parameters<typeof teamFlowUsesExecution>[0],
+): typeof TEAM_FLOW_FILE_FORMAT_VERSION | typeof TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION {
+  return teamFlowUsesExecution(graph)
+    ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
+    : TEAM_FLOW_FILE_FORMAT_VERSION;
+}
+
+/**
+ * Whether a client that keeps team formats up to `formatVersion` keeps all of `graph`. A client
+ * that names none predates the execution format: decoding would drop a text-only agent's
+ * `execution` and the next publication would give it full tools.
+ */
+export function teamFlowReadableAt(
+  graph: Parameters<typeof teamFlowUsesExecution>[0],
+  formatVersion: number | undefined,
+): boolean {
+  return teamFlowFormatVersion(graph) <= (formatVersion ?? TEAM_FLOW_FILE_FORMAT_VERSION);
+}
+
 // Provider-specific options can name accounts, machines or credentials even in a short identifier.
 const portableEfforts = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const portableModelName = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._+-]*)?$/;
@@ -910,9 +931,7 @@ const portableModelName = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:\/[a-zA-Z0-9][a-zA-Z0-
 export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
   return {
     format: TEAM_FLOW_FILE_FORMAT,
-    formatVersion: teamFlowUsesExecution(graph)
-      ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
-      : TEAM_FLOW_FILE_FORMAT_VERSION,
+    formatVersion: teamFlowFormatVersion(graph),
     flow: {
       name: graph.name,
       ...(graph.description === undefined ? {} : { description: graph.description }),
@@ -1118,17 +1137,31 @@ export const TeamFlowHistoryResult = Schema.Struct({
 });
 export type TeamFlowHistoryResult = typeof TeamFlowHistoryResult.Type;
 
-export const TeamFlowGetInput = Schema.Struct({ id: TeamFlowId, version: PositiveInt });
+/**
+ * The newest team format the client keeps whole (`TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION` for
+ * one that knows text-only agents, scripts and source steps). Older clients send none, so the
+ * server refuses them a team that needs a later format (`forbidden`) instead of letting them drop
+ * fields; servers that predate this field ignore it.
+ */
+export const TeamFlowReaderFormatVersion = Schema.optionalKey(PositiveInt);
+
+export const TeamFlowGetInput = Schema.Struct({
+  id: TeamFlowId,
+  version: PositiveInt,
+  formatVersion: TeamFlowReaderFormatVersion,
+});
 export type TeamFlowGetInput = typeof TeamFlowGetInput.Type;
 
 /**
  * Without `id`, creates a team at version 1. With `id`, publishes the next version only while
- * `expectedVersion` is still the latest; otherwise fails with `conflict`.
+ * `expectedVersion` is still the latest; otherwise fails with `conflict`. A client whose
+ * `formatVersion` does not keep the latest version whole cannot publish over it (`forbidden`).
  */
 export const TeamFlowPublishInput = Schema.Struct({
   graph: TeamFlow,
   id: Schema.optionalKey(TeamFlowId),
   expectedVersion: Schema.optionalKey(PositiveInt),
+  formatVersion: TeamFlowReaderFormatVersion,
 });
 export type TeamFlowPublishInput = typeof TeamFlowPublishInput.Type;
 

@@ -4,6 +4,7 @@ import {
   CodexSettings,
   ProviderDriverKind,
   ProviderInstanceId,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TeamFlow,
   TeamFlowProposalInput,
   type ServerProvider,
@@ -260,7 +261,11 @@ const hidden = (graph: TeamFlow): TeamFlow => ({
 });
 
 it("never shows the model a script's file or arguments and keeps them on a kept step", () => {
-  const request = input({ graph: scripted, request: "Rename Lint to Lint the change." });
+  const request = input({
+    graph: scripted,
+    request: "Rename Lint to Lint the change.",
+    formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  });
   const prompt = TeamFlowProposal.buildTeamFlowProposalPrompt(request);
   assert.notInclude(prompt, "scripts/lint.sh");
   assert.notInclude(prompt, "--secret-flag");
@@ -344,6 +349,30 @@ it.each([
     TeamFlowProposal.checkTeamFlowProposalReply(request, reply(change(hidden(scripted)))),
   );
   assert.strictEqual(error.reason, "unsafe");
+});
+
+it("hands a text-only proposal only to an editor that keeps it text-only", () => {
+  const textReview = withRework((graph) => ({
+    ...mapAgent(graph, "reviewer", (agent) => ({ ...agent, execution: "text" as const })),
+    nodes: graph.nodes.map((node) =>
+      node.agentId === "reviewer" ? { ...node, context: "fresh" as const } : node,
+    ),
+  }));
+  // An older editor names no format: it would decode the reviewer as a full agent.
+  const error = checkError(TeamFlowProposal.checkTeamFlowProposalReply(input(), reply(textReview)));
+  assert.strictEqual(error.reason, "unsupported");
+  assert.include(error.detail, "Update T3 Code");
+  const current = TeamFlowProposal.checkTeamFlowProposalReply(
+    input({ formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION }),
+    reply(textReview),
+  );
+  assert.isTrue(current.ok);
+  assert.strictEqual(
+    current.ok ? current.proposal.graph?.agents.find((a) => a.id === "reviewer")?.execution : null,
+    "text",
+  );
+  // Plain proposals keep reaching older editors.
+  assert.isTrue(TeamFlowProposal.checkTeamFlowProposalReply(input(), reply(withRework())).ok);
 });
 
 it("refuses a script in a team designed from scratch", () => {

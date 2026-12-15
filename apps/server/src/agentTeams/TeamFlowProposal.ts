@@ -9,6 +9,7 @@ import {
   isRuntimeModeAbove,
   resolveProjectProviderInstanceEnabled,
   teamFlowExecutionEscalations,
+  teamFlowReadableAt,
   validateTeamFlow,
   type RuntimeMode,
   type TeamFlowAgent,
@@ -330,6 +331,15 @@ export function checkTeamFlowProposalReply(
   if (escalations.length > 0) return { ok: false, error: fail("unsafe", escalations.join(" ")) };
   if (input.graph !== undefined && JSON.stringify(graph) === JSON.stringify(input.graph))
     return { ok: true, proposal: { explanation } };
+  // An older editor would decode a text-only agent as a full one and save it that way.
+  if (!teamFlowReadableAt(graph, input.formatVersion))
+    return {
+      ok: false,
+      error: fail(
+        "unsupported",
+        "The assistant proposed text-only agents, scripts or source steps, which this version of T3 Code would drop. Update T3 Code to use them.",
+      ),
+    };
   return { ok: true, proposal: { explanation, graph } };
 }
 

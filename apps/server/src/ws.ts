@@ -3670,7 +3670,8 @@ export const layerWsRpc = (
         [WS_METHODS.promptStashRemove]: (input) => promptStash.remove(input),
         [WS_METHODS.teamFlowsSubscribe]: () => teamFlows.subscribe,
         [WS_METHODS.teamFlowsHistory]: ({ id }) => teamFlows.history(id),
-        [WS_METHODS.teamFlowsGet]: ({ id, version }) => teamFlows.get(id, version),
+        [WS_METHODS.teamFlowsGet]: ({ id, version, formatVersion }) =>
+          teamFlows.get(id, version, { formatVersion }),
         [WS_METHODS.teamFlowsPublish]: (input) => teamFlows.publish(input, currentSession),
         [WS_METHODS.teamFlowsArchive]: ({ id }) => teamFlows.archive(id, currentSession),
         [WS_METHODS.teamFlowsRestore]: ({ id }) => teamFlows.restore(id, currentSession),

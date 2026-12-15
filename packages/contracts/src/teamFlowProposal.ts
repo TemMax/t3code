@@ -8,6 +8,7 @@ import {
   TeamFlowEdgeUse,
   TeamFlowIssue,
   TeamFlowKey,
+  TeamFlowReaderFormatVersion,
   TeamFlowRunStatus,
   TeamFlowStepProgress,
   TeamFlowStepStatus,
@@ -106,6 +107,8 @@ export const TeamFlowProposalInput = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),
   /** The model that answers; it is used as chosen, with no fallback. */
   modelSelection: ModelSelection,
+  /** A proposal that needs a later team format than this fails with `unsupported`. */
+  formatVersion: TeamFlowReaderFormatVersion,
 });
 export type TeamFlowProposalInput = typeof TeamFlowProposalInput.Type;
 
@@ -119,7 +122,10 @@ export type TeamFlowProposal = typeof TeamFlowProposal.Type;
 export const TeamFlowProposalErrorReason = Schema.Literals([
   /** Agent teams are off or managed by the organization, or the caller is not a person. */
   "forbidden",
-  /** The chosen model's provider cannot answer without tools. */
+  /**
+   * The chosen model's provider cannot answer without tools, or the proposal needs a team format
+   * the client did not say it keeps.
+   */
   "unsupported",
   /** The chosen provider or model is off, signed out, missing or out of usage. */
   "unavailable",
