@@ -325,6 +325,8 @@ export function teamFlowStepInputs(
   }
   const inputs = scope.edges.flatMap((edge) => {
     if (edge.kind !== "next" || edge.to !== node.id) return [];
+    // The handoff replaces this result. Other incoming branches still supply their own results.
+    if (node.context === "compact" && edge.from === node.sourceStepId) return [];
     const source = current(edge.from);
     if (source?.status !== "completed") return [];
     const from = scope.nodes.find((candidate) => candidate.id === edge.from);

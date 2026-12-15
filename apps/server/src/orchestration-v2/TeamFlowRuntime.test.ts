@@ -1109,6 +1109,7 @@ describe("TeamFlowRuntime", () => {
           yield* quiet.awaitIdle;
           const reply = script.asked[1]!;
           assert.include(reply.request.prompt, "Draft v1 is in src/app.ts.");
+          assert.include(reply.request.prompt, "lint: 0 problems");
           assert.include(reply.request.prompt, "You have no tools, files, project or conversation");
           assert.include(reply.request.prompt, "Reply with your full answer as plain text");
           assert.notInclude(reply.request.prompt, "submit");
@@ -1180,6 +1181,7 @@ describe("TeamFlowRuntime", () => {
         const write = script.started[1]!;
         assert.isUndefined(write.input.thread, "a fresh session, not the source's");
         assert.include(write.input.prompt, "The bug is in a/b.ts.");
+        assert.notInclude(write.input.prompt, "Found the bug in a/b.ts.");
         assert.notInclude(write.input.prompt, "The conversation before it");
         yield* Deferred.succeed(write.answer, {
           ending: "completed",
