@@ -6,6 +6,8 @@ import {
   type ModelSelection,
   type OrchestratorMcpTaskRole,
   type RuntimeMode,
+  type TeamFlow,
+  type TeamFlowAgent,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -241,4 +243,134 @@ export function withTeam(
   return teams.some((candidate) => candidate.id === team.id)
     ? teams.map((candidate) => (candidate.id === team.id ? team : candidate))
     : [...teams, team];
+}
+
+export interface TeamFlowLabels {
+  readonly lead: string;
+  readonly start: string;
+  readonly work: string;
+  readonly output: string;
+}
+
+/** A graph with one agent that works on the message and answers: where a team from scratch starts. */
+export function blankTeamFlow(
+  name: string,
+  model: ModelSelection,
+  labels: TeamFlowLabels,
+): TeamFlow {
+  return {
+    name,
+    agents: [{ id: "lead", name: labels.lead, modelSelection: model }],
+    entry: "start",
+    nodes: [
+      { id: "start", name: labels.start, kind: "start", position: { x: 0, y: 0 } },
+      {
+        id: "work",
+        name: labels.work,
+        kind: "agent",
+        agentId: "lead",
+        context: "thread",
+        icon: "bot",
+        tone: "blue",
+        position: { x: 0, y: 132 },
+      },
+      {
+        id: "output",
+        name: labels.output,
+        kind: "output",
+        agentId: "lead",
+        context: "thread",
+        icon: "check-check",
+        tone: "green",
+        position: { x: 0, y: 264 },
+      },
+    ],
+    edges: [
+      { from: "start", to: "work", kind: "next" },
+      { from: "work", to: "output", kind: "next" },
+    ],
+  };
+}
+
+/**
+ * A named team as a graph, for an explicit independent copy: the lead works on the message, members
+ * it always involves run after it in parallel, the others take subtasks it hands them, and the
+ * lead answers. The named team itself stays as it is.
+ */
+export function teamFlowOfAgentTeam(
+  team: AgentTeam,
+  leadModel: ModelSelection,
+  labels: TeamFlowLabels,
+): TeamFlow {
+  const lead = team.lead ?? leadModel;
+  const required = team.members.filter((member) => member.required);
+  const optional = team.members.filter((member) => !member.required);
+  const agents: TeamFlowAgent[] = [
+    {
+      id: "lead",
+      name: labels.lead,
+      modelSelection: lead,
+      ...(team.strategySkill === undefined ? {} : { skills: [team.strategySkill] }),
+    },
+    ...team.members.map((member) => ({
+      id: member.role,
+      name: member.name,
+      modelSelection: member.modelSelection,
+      ...(member.instructions === undefined ? {} : { instructions: member.instructions }),
+      ...(member.runtimeMode === undefined ? {} : { runtimeMode: member.runtimeMode }),
+    })),
+  ];
+  const memberNode = (member: AgentTeam["members"][number]) => ({
+    id: `${member.role}Step`,
+    name: member.name,
+    kind: "agent" as const,
+    agentId: member.role,
+    context: "fresh" as const,
+    ...(member.useWhen === undefined ? {} : { task: member.useWhen }),
+    icon: "bot",
+    tone: member.required ? ("purple" as const) : ("muted" as const),
+  });
+  return {
+    name: team.name,
+    agents,
+    entry: "start",
+    nodes: [
+      { id: "start", name: labels.start, kind: "start" },
+      {
+        id: "work",
+        name: labels.work,
+        kind: "agent",
+        agentId: "lead",
+        context: "thread",
+        icon: "bot",
+        tone: "blue",
+      },
+      ...required.map(memberNode),
+      ...optional.map(memberNode),
+      {
+        id: "output",
+        name: labels.output,
+        kind: "output",
+        agentId: "lead",
+        context: "thread",
+        icon: "check-check",
+        tone: "green",
+      },
+    ],
+    edges: [
+      { from: "start", to: "work", kind: "next" },
+      ...(required.length === 0
+        ? [{ from: "work", to: "output", kind: "next" as const }]
+        : required.flatMap((member) => [
+            { from: "work", to: `${member.role}Step`, kind: "next" as const },
+            { from: `${member.role}Step`, to: "output", kind: "next" as const },
+          ])),
+      ...optional.map((member) => ({
+        from: "work",
+        to: `${member.role}Step`,
+        kind: "delegate" as const,
+        limit: 2,
+      })),
+    ],
+  };
 }

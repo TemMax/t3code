@@ -38,6 +38,8 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import type { TeamFlowProposeHandler } from "../agent-teams/TeamFlowChat";
+import { TeamFlowLibrarySection } from "../agent-teams/TeamFlowLibrarySection";
 import { useAgentTeamDialog } from "./AgentTeamDialog";
 import { AGENT_TEAM_TEMPLATES } from "./agentTeamTemplates";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -45,8 +47,14 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
-/** Settings → Agent teams: turns them on for the environment, then lists its saved teams. */
-export function AgentTeamsSettingsPanel() {
+/**
+ * Settings → Agent teams: turns them on for the environment, then lists its saved teams and, where
+ * the server keeps them, its versioned team graphs. `onProposeTeamFlow` connects the graph editor's
+ * chat to the assistant.
+ */
+export function AgentTeamsSettingsPanel({
+  onProposeTeamFlow,
+}: { readonly onProposeTeamFlow?: TeamFlowProposeHandler } = {}) {
   const gt = useGT();
   const { environment } = useSettingsScope();
   const enabled = useScopedSettings((settings) => settings.enableAgentTeams);
@@ -77,6 +85,7 @@ export function AgentTeamsSettingsPanel() {
         <SavedTeamsSection
           key={environment.environmentId}
           environmentId={environment.environmentId}
+          {...(onProposeTeamFlow === undefined ? {} : { onProposeTeamFlow })}
         />
       ) : null}
     </SettingsPageContainer>
@@ -106,13 +115,19 @@ function EnableAgentTeamsRow({ enabled }: { readonly enabled: boolean }) {
   );
 }
 
-function SavedTeamsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function SavedTeamsSection({
+  environmentId,
+  onProposeTeamFlow,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onProposeTeamFlow?: TeamFlowProposeHandler;
+}) {
   const gt = useGT();
   const m = useMessages();
   const { scope } = useSettingsScope();
-  const supportsStrategies =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
-      .agentTeamStrategies === true;
+  const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
+    .capabilities;
+  const supportsStrategies = capabilities?.agentTeamStrategies === true;
   const loaded = useAtomValue(serverEnvironment.settingsValueAtom(environmentId)) !== null;
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -318,6 +333,15 @@ function SavedTeamsSection({ environmentId }: { readonly environmentId: Environm
           ))
         )}
       </SettingsSection>
+      {capabilities?.teamFlows === true ? (
+        <TeamFlowLibrarySection
+          environmentId={environmentId}
+          canEdit={canEdit}
+          lockedReason={lockedReason}
+          namedTeams={teams}
+          {...(onProposeTeamFlow === undefined ? {} : { onPropose: onProposeTeamFlow })}
+        />
+      ) : null}
       {dialog.dialog}
       <DeleteAgentTeamDialog
         environmentId={environmentId}

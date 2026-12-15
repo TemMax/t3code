@@ -2,6 +2,9 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type AgentTeam,
+  type TeamFlow,
+  type TeamFlowVersion,
+  validateTeamFlow,
   MAX_AGENT_TEAMS,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -17,12 +20,21 @@ import {
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "../index.css";
 
 import { AppRoot } from "~/AppRoot";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { TeamFlowStudio } from "./agent-teams/TeamFlowStudio";
+import type { TeamFlowProposeReply, TeamFlowProposeRequest } from "./agent-teams/TeamFlowChat";
+import {
+  discardTeamFlowDraft,
+  ensurePublishedDraft,
+  openTeamFlowStudio,
+  teamFlowDraftKey,
+} from "./agent-teams/teamFlowDrafts";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -166,10 +178,17 @@ const approval: FakeThread = {
   ],
 };
 
-async function install(teams: ReadonlyArray<AgentTeam>, enableAgentTeams = true) {
+type TeamFlowLibrary = NonNullable<Parameters<typeof installFakeEnvironment>[1]>["teamFlows"];
+
+async function install(
+  teams: ReadonlyArray<AgentTeam>,
+  enableAgentTeams = true,
+  teamFlows?: TeamFlowLibrary,
+  size = { width: 1280, height: 900 },
+) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   // Wide enough for the chip next to the model and the settings sidebar beside its page.
-  await page.viewport(1280, 900);
+  await page.viewport(size.width, size.height);
   localStorage.clear();
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -179,6 +198,7 @@ async function install(teams: ReadonlyArray<AgentTeam>, enableAgentTeams = true)
   const environment = installFakeEnvironment([first, second, third, fourth, fifth, approval], {
     acceptCommands: true,
     agentTeams: true,
+    ...(teamFlows === undefined ? {} : { teamFlows }),
     providers: [codexWithEffort, claudeForTemplates],
     settings: { enableAgentTeams, agentTeams: teams },
   });
@@ -802,4 +822,231 @@ it("creates, edits and deletes teams without dropping one saved elsewhere", asyn
   expect(saves).toHaveLength(3);
   await page.getByRole("button", { name: "Delete team" }).click();
   await vi.waitFor(() => expect(saves[3]).toEqual([elsewhere]));
+});
+
+describe("Team studio", () => {
+  const studioTeam: TeamFlow = {
+    name: "Review crew",
+    agents: [
+      { id: "dev", name: "Developer", modelSelection: { instanceId: codex, model: "gpt-5.5" } },
+      { id: "reviewer", name: "Reviewer", modelSelection: { instanceId: codex, model: "gpt-5.5" } },
+    ],
+    entry: "start",
+    nodes: [
+      { id: "start", name: "Message", kind: "start" },
+      { id: "build", name: "Build", kind: "agent", agentId: "dev", context: "thread" },
+      { id: "review", name: "Review", kind: "agent", agentId: "reviewer", context: "fresh" },
+      { id: "fix", name: "Fix", kind: "agent", agentId: "dev", context: "continue" },
+      { id: "output", name: "Answer", kind: "output", agentId: "dev", context: "thread" },
+    ],
+    edges: [
+      { from: "start", to: "build", kind: "next" },
+      { from: "build", to: "review", kind: "next" },
+      { from: "review", to: "fix", kind: "next" },
+      { from: "fix", to: "output", kind: "next" },
+    ],
+  };
+  const published: TeamFlowVersion = {
+    id: "flow-1",
+    version: 1,
+    publishedAt: "2026-12-01T10:00:00.000Z",
+    graph: studioTeam,
+  };
+
+  async function installStudio(
+    teamFlows?: TeamFlowLibrary,
+    size?: { width: number; height: number },
+  ) {
+    const environment = await install([], true, teamFlows, size);
+    const { router, app } = await openApp(`/settings/agent-teams?machine=${ENVIRONMENT_ID}`);
+    return {
+      router,
+      [Symbol.asyncDispose]: async () => {
+        openTeamFlowStudio(null);
+        discardTeamFlowDraft(teamFlowDraftKey(ENVIRONMENT_ID, published.id));
+        await app[Symbol.asyncDispose]();
+        await environment[Symbol.asyncDispose]();
+      },
+    };
+  }
+  const studio = () => page.getByRole("region", { name: /^Team editor: / });
+  const step = (name: string) => studio().getByRole("button", { name: new RegExp(`^${name},`) });
+
+  async function openCrew() {
+    await page.getByRole("button", { name: "Open Review crew" }).click();
+    await expect.element(studio()).toBeVisible();
+  }
+
+  async function pickModel(currentLabel: string, model: string) {
+    await studio().getByRole("button", { name: currentLabel }).click();
+    await page.getByRole("option", { name: model, exact: false }).click();
+  }
+
+  it("hides team graphs from a server that doesn't keep them", async () => {
+    await using _app = await installStudio();
+    await expect.element(page.getByRole("heading", { name: "Saved teams" })).toBeVisible();
+    expect(page.getByRole("heading", { name: "Team graphs" }).elements()).toEqual([]);
+  });
+
+  it("changes a model for one step or for every step of its agent, then publishes a version", async () => {
+    expect(validateTeamFlow(studioTeam)).toEqual([]);
+    await using _app = await installStudio({ versions: [published] });
+    await expect.element(page.getByRole("heading", { name: "Team graphs" })).toBeVisible();
+    await expect.element(page.getByText("v1 · published", { exact: false })).toBeVisible();
+    await openCrew();
+    // Without the assistant the chat says so instead of pretending to answer.
+    await expect.element(studio().getByLabelText("Request for the team editor")).toBeDisabled();
+
+    await step("Build").click();
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    await expect.element(studio().getByText("Shared by Build, Fix, Answer.")).toBeVisible();
+    await studio().getByRole("button", { name: "Own copy for this step" }).click();
+    await pickModel("Model of Developer for Build: gpt-5.5", "GPT-5.4");
+    await expect.element(step("Build")).toHaveAccessibleName(/GPT-5\.4/);
+    await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.5/);
+
+    await step("Fix").click();
+    await studio().getByRole("button", { name: "Edit agent for all its steps" }).click();
+    await pickModel("Model of Developer: gpt-5.5", "GPT-5.4");
+    await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.4/);
+    await expect.element(step("Answer")).toHaveAccessibleName(/GPT-5\.4/);
+    await expect.element(step("Review")).toHaveAccessibleName(/GPT-5\.5/);
+
+    await studio().getByRole("button", { name: "Publish v2" }).click();
+    await expect.element(page.getByText("Published Review crew v2")).toBeVisible();
+    await expect.element(studio().getByRole("button", { name: "Publish v3" })).toBeDisabled();
+    await studio().getByRole("button", { name: "Close the editor" }).click();
+    await expect.element(page.getByText("v2 · published", { exact: false })).toBeVisible();
+
+    await openCrew();
+    await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.4/);
+    await studio().getByRole("button", { name: "Versions", exact: true }).click();
+    await expect
+      .element(studio().getByRole("region", { name: "Versions" }).getByText("Latest"))
+      .toBeVisible();
+  });
+
+  it("shows the assistant's proposal as a diff to refine, reject or apply, and undoes it", async () => {
+    const requests: TeamFlowProposeRequest[] = [];
+    const propose = async (request: TeamFlowProposeRequest): Promise<TeamFlowProposeReply> => {
+      requests.push(request);
+      if (request.request.startsWith("Call it")) {
+        return {
+          explanation: "Renamed it.",
+          graph: {
+            ...request.graph,
+            nodes: request.graph.nodes.map((node) =>
+              node.id === "security" ? { ...node, name: "Security review" } : node,
+            ),
+          },
+        };
+      }
+      return {
+        explanation: "Added a security review after the review.",
+        graph: {
+          ...request.graph,
+          nodes: [
+            ...request.graph.nodes,
+            {
+              id: "security",
+              name: "Security",
+              kind: "agent",
+              agentId: "reviewer",
+              context: "fresh",
+            },
+          ],
+          edges: [
+            ...request.graph.edges.filter((edge) => edge.from !== "review"),
+            { from: "review", to: "security", kind: "next" },
+            { from: "security", to: "fix", kind: "next" },
+          ],
+        },
+      };
+    };
+    await using app = await installStudio({ versions: [published] });
+    await expect.element(page.getByRole("button", { name: "Open Review crew" })).toBeVisible();
+    // Settings doesn't have the assistant until the server service lands, so the studio is mounted
+    // on its own with one, sharing the app's registry and connected environment. The settings
+    // modal closes first so it doesn't cover it.
+    await app.router.navigate({ to: "/" });
+    await expect
+      .element(page.getByRole("heading", { name: "Team graphs" }))
+      .not.toBeInTheDocument();
+    await using _studio = await render(
+      <AppAtomRegistryProvider>
+        <TeamFlowStudio
+          environmentId={ENVIRONMENT_ID}
+          draftKey={ensurePublishedDraft(ENVIRONMENT_ID, published)}
+          onClose={() => {}}
+          onPropose={propose}
+        />
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(studio()).toBeVisible();
+    const ask = async (text: string) => {
+      await studio().getByLabelText("Request for the team editor").fill(text);
+      await userEvent.keyboard("{Enter}");
+    };
+
+    await ask("Add a security review");
+    await expect
+      .element(studio().getByText("Added a security review after the review."))
+      .toBeVisible();
+    await expect.element(step("Security")).toBeVisible();
+    await studio().getByRole("button", { name: "Before", exact: true }).click();
+    await expect.element(step("Security")).not.toBeInTheDocument();
+    await studio().getByRole("button", { name: "After", exact: true }).click();
+
+    // A refinement starts from the proposal, not from the draft.
+    await ask("Call it Security review");
+    await expect.element(step("Security review")).toBeVisible();
+    expect(requests[1]?.graph.nodes.some((node) => node.id === "security")).toBe(true);
+    expect(requests.map((request) => request.modelSelection.instanceId)).toEqual([codex, codex]);
+
+    await studio().getByRole("button", { name: "Reject", exact: true }).click();
+    await expect
+      .element(studio().getByText("Proposal rejected. The draft is unchanged."))
+      .toBeVisible();
+    await expect.element(step("Security review")).not.toBeInTheDocument();
+    await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+
+    await ask("Add a security review");
+    await expect.element(step("Security")).toBeVisible();
+    await studio().getByRole("button", { name: "Apply to draft" }).click();
+    await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeEnabled();
+    await expect.element(step("Security")).toBeVisible();
+
+    await studio().getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.element(step("Security")).not.toBeInTheDocument();
+    await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+    await studio().getByRole("button", { name: "Redo", exact: true }).click();
+    await expect.element(step("Security")).toBeVisible();
+  });
+
+  it("opens an archived team read-only and fits a narrow window", async () => {
+    await using _app = await installStudio(
+      { versions: [published], archivedIds: ["flow-1"] },
+      { width: 420, height: 860 },
+    );
+    await expect.element(page.getByText("Archived", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Open Review crew" }).click();
+    await expect.element(studio()).toBeVisible();
+    await expect.element(studio().getByRole("note")).toBeVisible();
+    await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+    await expect.element(studio().getByLabelText("Request for the team editor")).toBeDisabled();
+
+    await step("Build").click();
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    expect(studio().getByRole("button", { name: "Own copy for this step" }).elements()).toEqual([]);
+
+    // The side panel stacks under the canvas instead of squeezing it, and nothing scrolls sideways.
+    const region = studio().element();
+    const canvas = studio().getByRole("group", { name: "Team graph" }).element();
+    const pane = studio().getByRole("complementary", { name: "Side panel" }).element();
+    expect(region.scrollWidth).toBeLessThanOrEqual(region.clientWidth);
+    expect(pane.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      canvas.getBoundingClientRect().bottom - 1,
+    );
+    expect(canvas.getBoundingClientRect().width).toBeGreaterThan(360);
+  });
 });

@@ -905,7 +905,7 @@ function MemberRow({
 }
 
 /** The permission modes the member's provider offers. */
-function memberModes(
+export function memberModes(
   providers: ReadonlyArray<ServerProvider>,
   instanceId: ProviderInstanceId | undefined,
 ): ReadonlyArray<RuntimeMode> {
@@ -977,7 +977,7 @@ function MemberModeField({
 }
 
 /** The provider, model and options picker, showing a model that can't run as it was saved. */
-function TeamModelField({
+export function TeamModelField({
   environmentId,
   label,
   selection,
