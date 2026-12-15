@@ -414,7 +414,7 @@ export function teamFlowApprovalStepName(
 /** What a step does with models: an agent's turns, a script's none, or a gate's nothing to count. */
 export type TeamFlowStepWork = "model" | "script" | "none";
 
-export function teamFlowStepWork(node: TeamFlowNode): TeamFlowStepWork {
+function teamFlowStepWork(node: TeamFlowNode): TeamFlowStepWork {
   if (node.kind === "script") return "script";
   if (node.kind === "agent" || node.kind === "router" || node.kind === "output") {
     // An output without an agent only joins results.
@@ -468,7 +468,7 @@ export function teamFlowAttemptUsage(
 }
 
 /** Tallies added up, each counted once. Undefined when none has anything to show. */
-export function addTeamFlowUsageTallies(
+function addTeamFlowUsageTallies(
   tallies: ReadonlyArray<TeamFlowUsageTally | undefined>,
 ): TeamFlowUsageTally | undefined {
   let usage: TeamFlowUsage | undefined;
