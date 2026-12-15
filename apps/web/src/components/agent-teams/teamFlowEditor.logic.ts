@@ -8,6 +8,7 @@ import {
   type TeamFlowNodeKind,
   type TeamFlowPosition,
   type TeamFlowSubflow,
+  teamFlowReliableInputs,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -591,20 +592,10 @@ export function addSubflow(
   return { graph: { ...graph, subflows: [...(graph.subflows ?? []), subflow] }, subflowId };
 }
 
-/** The steps that finish before `nodeId` on every path: what `selected` context may read. */
+/** The earlier steps that have completed whenever `nodeId` runs: what `selected` context may read. */
 export function stepsBefore(scope: TeamFlowScope, nodeId: string): ReadonlyArray<TeamFlowNode> {
-  const into = new Map<string, string[]>();
-  for (const edge of scope.edges)
-    if (edge.kind === "next") into.set(edge.to, [...(into.get(edge.to) ?? []), edge.from]);
-  const seen = new Set<string>();
-  const stack = [...(into.get(nodeId) ?? [])];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    stack.push(...(into.get(id) ?? []));
-  }
-  return scope.nodes.filter((node) => seen.has(node.id) && node.kind !== "start");
+  const reliable = teamFlowReliableInputs(scope, nodeId);
+  return scope.nodes.filter((node) => reliable.has(node.id) && node.kind !== "start");
 }
 
 const stripPositions = (graph: TeamFlow): unknown =>

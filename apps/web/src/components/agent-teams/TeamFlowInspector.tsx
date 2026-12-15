@@ -718,7 +718,11 @@ function NodePanel({
     })),
   ];
   const contexts: ReadonlyArray<TeamFlowContext> = ["thread", "fresh", "continue", "selected"];
-  const earlier = stepsBefore(scope, node.id);
+  const reliable = new Set(stepsBefore(scope, node.id).map((candidate) => candidate.id));
+  // A result that is already chosen stays listed, so the person can clear what validation flags.
+  const earlier = scope.nodes.filter(
+    (candidate) => reliable.has(candidate.id) || (node.inputs?.includes(candidate.id) ?? false),
+  );
   const outgoing = scope.edges
     .map((edge, index) => ({ edge, index }))
     .filter(({ edge }) => edge.from === node.id);

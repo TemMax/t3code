@@ -116,7 +116,7 @@ For each agent step, write its task and choose the context it receives.
 - **The thread** includes recent messages from completed turns in this chat.
 - **A fresh session** starts with only the request and earlier results. Use it for an independent review.
 - **Its last session in this run** continues where the same agent last worked.
-- **Only chosen results** gives the step only the results you list. If one of those steps didn't run, for example because a router took another branch, the run stops and says which input is missing.
+- **Only chosen results** gives the step the results you select. Choose steps that always finish before this one. For example, after parallel tests and review you can use both results. If a router can skip the tests, the editor asks you to remove that input before publishing.
 
 Choose how the steps work together.
 

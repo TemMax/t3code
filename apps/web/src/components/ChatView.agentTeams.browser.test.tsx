@@ -1301,6 +1301,77 @@ describe("Team studio", () => {
     expect(page.getByRole("button", { name: "Open Routed crew" }).elements()).toEqual([]);
   });
 
+  it("offers a step only results every route to it produces and lets it clear one that isn't", async () => {
+    const dev = (id: string, name: string, kind: "agent" | "router" = "agent") =>
+      ({ id, name, kind, agentId: "dev", context: "fresh" }) as const;
+    const joined: TeamFlow = {
+      name: "Joined crew",
+      agents: [
+        { id: "dev", name: "Developer", modelSelection: { instanceId: codex, model: "gpt-5.5" } },
+      ],
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        dev("route", "Sort", "router"),
+        dev("fast", "Quick fix"),
+        dev("deep", "Rewrite"),
+        { ...dev("join", "Merge"), context: "selected", inputs: ["fast"] },
+        dev("lint", "Lint"),
+        dev("test", "Tests"),
+        { ...dev("check", "Summary"), context: "selected", inputs: ["lint"] },
+        { id: "out", name: "Result", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "route", kind: "next" },
+        { from: "route", to: "fast", kind: "next", when: "Small" },
+        { from: "route", to: "deep", kind: "next", when: "Large" },
+        { from: "fast", to: "join", kind: "next" },
+        { from: "deep", to: "join", kind: "next" },
+        { from: "join", to: "lint", kind: "next" },
+        { from: "join", to: "test", kind: "next" },
+        { from: "lint", to: "check", kind: "next" },
+        { from: "test", to: "check", kind: "next" },
+        { from: "check", to: "out", kind: "next" },
+      ],
+    };
+    expect(validateTeamFlow(joined).map((issue) => issue.path)).toEqual(["nodes.join"]);
+    await using _app = await installStudio({ versions: [published] });
+    await expect.element(page.getByRole("heading", { name: "Saved teams" })).toBeVisible();
+    const key = createUnpublishedDraft(ENVIRONMENT_ID, joined);
+    const problems = () =>
+      validateTeamFlow(getTeamFlowDraft(key)!.draft).map((issue) => issue.path);
+    openTeamFlowStudio(key);
+    await expect.element(studio()).toBeVisible();
+    const reads = () => studio().getByRole("group", { name: "Results this step reads" });
+    const offered = () =>
+      reads()
+        .getByRole("checkbox")
+        .elements()
+        .map((box) => box.closest("label")?.textContent);
+
+    // The Large route skips Quick fix, so Merge may not read it; the chosen one stays to clear.
+    await step("Merge").click();
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    await expect.element(reads()).toBeVisible();
+    expect(offered()).toEqual(["Sort", "Quick fix"]);
+    await reads().getByRole("checkbox", { name: "Quick fix" }).click();
+    await reads().getByRole("checkbox", { name: "Sort" }).click();
+    await vi.waitFor(() => expect(problems()).toEqual([]));
+    expect(offered()).toEqual(["Sort"]);
+
+    // Lint and Tests run side by side after Merge, so Summary may read either or both.
+    await step("Summary").click();
+    await expect.element(reads().getByRole("checkbox", { name: "Tests" })).toBeVisible();
+    expect(offered()).toEqual(["Sort", "Merge", "Lint", "Tests"]);
+    await reads().getByRole("checkbox", { name: "Tests" }).click();
+    await vi.waitFor(() =>
+      expect(
+        getTeamFlowDraft(key)!.draft.nodes.find((node) => node.id === "check")?.inputs,
+      ).toEqual(["lint", "test"]),
+    );
+    expect(problems()).toEqual([]);
+  });
+
   it("imports a file only after each agent without a ready model gets one", async () => {
     const file = exportTeamFlowFile(studioTeam);
     const hinted = {

@@ -295,6 +295,70 @@ interface GraphScope {
   readonly edges: ReadonlyArray<TeamFlowEdge>;
 }
 
+/**
+ * The earlier steps that have completed whenever `nodeId` starts: what `selected` context may
+ * read. A step runs once any step before it hands it a result, and a router hands its result to
+ * one branch, so this is neither every earlier step nor only those on every path. Sound but not
+ * complete: memoized set unions and intersections, never an enumeration of paths.
+ */
+export function teamFlowReliableInputs(
+  scope: Pick<GraphScope, "nodes" | "edges">,
+  nodeId: string,
+): ReadonlySet<string> {
+  const kinds = new Map(scope.nodes.map((node) => [node.id, node.kind]));
+  const after = new Map<string, string[]>();
+  const before = new Map<string, string[]>();
+  for (const edge of scope.edges) {
+    if (edge.kind !== "next" || edge.from === edge.to) continue;
+    if (!kinds.has(edge.from) || !kinds.has(edge.to)) continue;
+    after.set(edge.from, [...(after.get(edge.from) ?? []), edge.to]);
+    before.set(edge.to, [...(before.get(edge.to) ?? []), edge.from]);
+  }
+  const intersect = (sets: ReadonlyArray<ReadonlySet<string>>): Set<string> =>
+    sets.length === 0
+      ? new Set()
+      : new Set([...sets[0]!].filter((id) => sets.every((set) => set.has(id))));
+
+  // What runs once `id` has run: every next step, or what every branch of a router leads to.
+  const forward = new Map<string, ReadonlySet<string>>();
+  const runsAfter = (id: string): ReadonlySet<string> => {
+    const known = forward.get(id);
+    if (known !== undefined) return known;
+    // A loop in a draft: assume nothing more until the walk returns.
+    forward.set(id, new Set([id]));
+    const targets = (after.get(id) ?? []).map(runsAfter);
+    const result = new Set([id]);
+    const implied =
+      kinds.get(id) === "router" ? intersect(targets) : targets.flatMap((s) => [...s]);
+    for (const step of implied) result.add(step);
+    forward.set(id, result);
+    return result;
+  };
+  // What has run whenever `id` runs: what every step before it implies, then what that implies.
+  const backward = new Map<string, ReadonlySet<string>>();
+  const ranWith = (id: string): ReadonlySet<string> => {
+    const known = backward.get(id);
+    if (known !== undefined) return known;
+    backward.set(id, new Set());
+    const result = new Set<string>();
+    for (const step of [id, ...intersect((before.get(id) ?? []).map(ranWith))])
+      for (const implied of runsAfter(step)) result.add(implied);
+    backward.set(id, result);
+    return result;
+  };
+
+  const earlier = new Set<string>();
+  const stack = [...(before.get(nodeId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (earlier.has(id) || id === nodeId) continue;
+    earlier.add(id);
+    stack.push(...(before.get(id) ?? []));
+  }
+  const ran = ranWith(nodeId);
+  return new Set([...earlier].filter((id) => ran.has(id)));
+}
+
 const AGENT_KINDS: ReadonlySet<TeamFlowNodeKind> = new Set(["agent", "router"]);
 const BOUNDED_KINDS: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult", "delegate"]);
 
@@ -442,11 +506,18 @@ function validateScope(
   });
 
   for (const node of scope.nodes) {
+    const reliable = (node.inputs?.length ?? 0) > 0 ? teamFlowReliableInputs(scope, node.id) : null;
     for (const input of node.inputs ?? []) {
       if (!nodes.has(input))
         issue("missing-reference", `nodes.${node.id}`, `No step "${input}" to read.`);
       else if (!(ancestors.get(node.id)?.has(input) ?? false))
         issue("context", `nodes.${node.id}`, `"${input}" does not finish before this step.`);
+      else if (!(reliable?.has(input) ?? false))
+        issue(
+          "context",
+          `nodes.${node.id}`,
+          `"${input}" does not run on every route to this step; a router can skip it.`,
+        );
     }
   }
 

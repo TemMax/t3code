@@ -8,7 +8,7 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { addStep, removeStep, updateNode } from "./teamFlowEditor.logic";
+import { addStep, removeStep, stepsBefore, updateNode } from "./teamFlowEditor.logic";
 import { EMPTY_SCENARIO, simulateTeamFlow, simulationChoices } from "./teamFlowSimulation.logic";
 
 const isProgress = Schema.is(TeamFlowProgress);
@@ -128,6 +128,46 @@ describe("team simulation", () => {
         ),
       }),
     ).toBe(true);
+  });
+
+  it("offers a joined step only results that every route to it produced", () => {
+    const agent = (id: string, kind: "agent" | "router" = "agent") =>
+      ({ id, kind, name: id.toUpperCase(), agentId: "builder" }) as const;
+    const joined = (fork: "router" | "agent", inputs: ReadonlyArray<string>): TeamFlow => ({
+      ...graph,
+      subflows: [],
+      nodes: [
+        { id: "start", kind: "start", name: "Start" },
+        agent("fork", fork),
+        agent("x"),
+        agent("y"),
+        { ...agent("j"), context: "selected", inputs },
+        { id: "end", kind: "output", name: "Done" },
+      ],
+      edges: [
+        { kind: "next", from: "start", to: "fork" },
+        { kind: "next", from: "fork", to: "x", ...(fork === "router" ? { when: "X" } : {}) },
+        { kind: "next", from: "fork", to: "y", ...(fork === "router" ? { when: "Y" } : {}) },
+        { kind: "next", from: "x", to: "j" },
+        { kind: "next", from: "y", to: "j" },
+        { kind: "next", from: "j", to: "end" },
+      ],
+    });
+    const names = (team: TeamFlow) => stepsBefore(team, "j").map((node) => node.id);
+
+    const routed = joined("router", ["x"]);
+    expect(names(routed)).toEqual(["fork"]);
+    expect(validateTeamFlow(routed).map((issue) => issue.path)).toEqual(["nodes.j"]);
+    const onY = simulateTeamFlow(routed, { ...EMPTY_SCENARIO, branches: { fork: "Y" } }, {}, now);
+    expect(onY.at(-1)?.progress.status).toBe("failed");
+    expect(onY.some((event) => event.kind === "run" && event.nodeIds.includes("fork"))).toBe(false);
+
+    const parallel = joined("agent", ["x", "y"]);
+    expect(names(parallel)).toEqual(["fork", "x", "y"]);
+    expect(validateTeamFlow(parallel)).toEqual([]);
+    const both = simulateTeamFlow(parallel, EMPTY_SCENARIO, {}, now);
+    expect(both.at(-1)).toMatchObject({ kind: "completed", nodeIds: ["end"] });
+    expect(both.some((event) => event.kind === "run" && event.nodeIds.includes("j"))).toBe(true);
   });
 
   it("asks again after a declined gate with a return, then approves or exhausts that attempt", () => {

@@ -23,6 +23,7 @@ import {
   teamFlowPick,
 } from "@t3tools/contracts";
 import { makeController, Quiescence } from "@t3tools/shared/Quiescence";
+import { applyTeamFlowInput } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -512,28 +513,53 @@ describe("team flows", () => {
     }),
   );
 
-  it.live("a step that reads a result its route skipped stops the run before it starts", () =>
-    Effect.gen(function* () {
-      const { layer, scenario } = yield* flowHarness("team-flow-missing-input");
-      yield* Effect.gen(function* () {
-        const h = yield* scenario;
-        const version = yield* h.publish(selective);
-        yield* h.choose(teamFlowPick(version.id, version.version));
-        const runId = yield* h.send("What does the flag do?");
-        yield* h.settle(runId);
-        yield* h.answer(0, { result: "A question.", route: "question" }, runId);
-        yield* h.answer(1, { result: "It caches." }, runId);
+  it.live(
+    "only guaranteed inputs can be published, and an older run still stops on a missing input",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-missing-input");
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const invalid = yield* Effect.flip(h.publish(selective));
+          assert.equal(invalid.reason, "invalid");
+          assert.isTrue(invalid.issues?.some((issue) => issue.code === "context"));
+          assert.isEmpty(h.steps.started);
 
-        const failed = yield* h.run(runId);
-        assert.equal(failed.status, "failed");
-        assert.deepEqual(stepTitles(h.steps.started), [
-          "Selective: Sort the request",
-          "Selective: Answer it",
-        ]);
-        assert.include((yield* h.notices).join("\n"), "because its branch was not taken");
-        assert.deepEqual(yield* h.answers, [], "no partial answer is posted");
-      }).pipe(Effect.provide(layer));
-    }),
+          const version = yield* h.publish({
+            ...selective,
+            nodes: selective.nodes.map((node) =>
+              node.id === "out" ? { ...node, inputs: ["sort"] } : node,
+            ),
+          });
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const runId = yield* h.send("What does the flag do?");
+          yield* h.settle(runId);
+          yield* h.answer(0, { result: "A question.", route: "question" }, runId);
+
+          // An in-flight run can have pinned its graph before the stricter publication check.
+          const running = (yield* h.run(runId)).teamFlowRun!;
+          const answering = running.steps.find((step) => step.nodeId === "answer" && step.current)!;
+          const old = applyTeamFlowInput(
+            { ...running, graph: selective },
+            {
+              type: "finished",
+              key: answering.key,
+              turnId: answering.turnId!,
+              outcome: { ok: true, result: "It caches." },
+            },
+            running.updatedAt,
+          );
+          if (!old.ok || old.ended?.status !== "failed") throw new Error("Expected missing input");
+          assert.include(old.ended.reason, "because its branch was not taken");
+          assert.deepEqual(yield* h.answers, [], "no partial answer is posted");
+
+          yield* h.answer(1, { result: "It caches." }, runId);
+          assert.include(h.steps.started[2]!.input.prompt, "A question.");
+          assert.notInclude(h.steps.started[2]!.input.prompt, "It caches.");
+          yield* h.answer(2, { result: "Done." }, runId);
+          assert.equal((yield* h.run(runId)).status, "completed");
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.live("declining at the gate cancels the run, and only a person can decide", () =>

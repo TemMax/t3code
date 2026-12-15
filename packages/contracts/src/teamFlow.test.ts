@@ -15,6 +15,7 @@ import {
   parseTeamFlowPick,
   resolveThreadAgentTeamChoice,
   teamFlowPick,
+  teamFlowReliableInputs,
   validateTeamFlow,
   type TeamFlowEdge,
   type TeamFlowNode,
@@ -249,6 +250,160 @@ describe("validateTeamFlow", () => {
       );
     expect(codes(reads(["test"]))).toContain("context");
     expect(codes(reads(undefined))).toContain("context");
+  });
+
+  it("lets a step read only results every route that reaches it has produced", () => {
+    const step = (id: string, kind: TeamFlowNode["kind"] = "agent"): TeamFlowNode =>
+      kind === "start" ? { id, name: id, kind } : { id, name: id, kind, agentId: "dev" };
+    const flow = (
+      steps: ReadonlyArray<TeamFlowNode>,
+      edges: ReadonlyArray<[string, string, string?]>,
+      reader: string,
+      inputs: ReadonlyArray<string>,
+    ): TeamFlow => ({
+      ...starter(),
+      nodes: [
+        step("start", "start"),
+        ...steps.map((node) =>
+          node.id === reader ? { ...node, context: "selected" as const, inputs } : node,
+        ),
+        { id: "out", name: "Out", kind: "output" },
+      ],
+      edges: edges.map(([from, to, when]) => ({
+        from,
+        to,
+        kind: "next" as const,
+        ...(when === undefined ? {} : { when }),
+      })),
+    });
+    const routed = (inputs: ReadonlyArray<string>) =>
+      flow(
+        [step("r", "router"), step("x"), step("y"), step("j")],
+        [
+          ["start", "r"],
+          ["r", "x", "X"],
+          ["r", "y", "Y"],
+          ["x", "j"],
+          ["y", "j"],
+          ["j", "out"],
+        ],
+        "j",
+        inputs,
+      );
+    // On route Y, `x` is skipped, so `j` would fail the run when it reads it.
+    expect(validateTeamFlow(routed(["x"]))).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.j" }),
+    );
+    expect(teamFlowReliableInputs(routed(["r"]), "j")).toEqual(new Set(["start", "r"]));
+    expect(validateTeamFlow(routed(["r"]))).toEqual([]);
+
+    const parallel = (inputs: ReadonlyArray<string>) =>
+      flow(
+        [step("a"), step("b"), step("j")],
+        [
+          ["start", "a"],
+          ["start", "b"],
+          ["a", "j"],
+          ["b", "j"],
+          ["j", "out"],
+        ],
+        "j",
+        inputs,
+      );
+    expect(validateTeamFlow(parallel(["a", "b"]))).toEqual([]);
+    expect(validateTeamFlow(parallel(["a"]))).toEqual([]);
+
+    // A branch that rejoins inside another branch: the inner router always ran by the inner join.
+    const nested = (reader: string, inputs: ReadonlyArray<string>) =>
+      flow(
+        [
+          step("r1", "router"),
+          step("r2", "router"),
+          step("b"),
+          step("c"),
+          step("d"),
+          step("j2"),
+          step("j1"),
+        ],
+        [
+          ["start", "r1"],
+          ["r1", "r2", "Inner"],
+          ["r1", "b", "Other"],
+          ["r2", "c", "C"],
+          ["r2", "d", "D"],
+          ["c", "j2"],
+          ["d", "j2"],
+          ["j2", "j1"],
+          ["b", "j1"],
+          ["j1", "out"],
+        ],
+        reader,
+        inputs,
+      );
+    expect(validateTeamFlow(nested("j2", ["r2"]))).toEqual([]);
+    expect(validateTeamFlow(nested("j1", ["r1"]))).toEqual([]);
+    expect(codes(nested("j1", ["r2"]))).toEqual(["context"]);
+    expect(codes(nested("j2", ["c"]))).toEqual(["context"]);
+
+    // A router whose branches meet again runs that meeting step whichever branch it takes.
+    const merged = flow(
+      [step("r", "router"), step("x"), step("y"), step("m"), step("n")],
+      [
+        ["start", "r"],
+        ["start", "n"],
+        ["r", "x", "X"],
+        ["r", "y", "Y"],
+        ["x", "m"],
+        ["y", "m"],
+        ["m", "n"],
+        ["n", "out"],
+      ],
+      "n",
+      ["m", "r"],
+    );
+    expect(validateTeamFlow(merged)).toEqual([]);
+
+    // Thirty routers in a row give 2^30 routes; the check never lists them.
+    const chain: Array<[string, string, string?]> = [["start", "r0"]];
+    const routers = Array.from({ length: 30 }, (_, index) => index);
+    for (const index of routers)
+      chain.push(
+        [`r${index}`, `x${index}`, "X"],
+        [`r${index}`, `y${index}`, "Y"],
+        [`x${index}`, `r${index + 1}`],
+        [`y${index}`, `r${index + 1}`],
+      );
+    const long = flow(
+      [
+        ...routers.flatMap((index) => [
+          step(`r${index}`, "router"),
+          step(`x${index}`),
+          step(`y${index}`),
+        ]),
+        step("r30"),
+      ],
+      [...chain, ["r30", "out"]],
+      "r30",
+      ["r0", "r29"],
+    );
+    expect(validateTeamFlow(long)).toEqual([]);
+    expect(teamFlowReliableInputs(long, "r30").has("x29")).toBe(false);
+
+    // Drafts with a loop, a missing step or no steps stay safe to ask about; a loop offers less.
+    const loop = flow(
+      [step("a"), step("b")],
+      [
+        ["start", "a"],
+        ["a", "b"],
+        ["b", "a"],
+        ["b", "out"],
+      ],
+      "b",
+      [],
+    );
+    expect(teamFlowReliableInputs(loop, "b")).toEqual(new Set(["a"]));
+    expect(teamFlowReliableInputs(loop, "missing")).toEqual(new Set());
+    expect(teamFlowReliableInputs({ nodes: [], edges: [] }, "start")).toEqual(new Set());
   });
 
   it("bounds subflow recursion", () => {
