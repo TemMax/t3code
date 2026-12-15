@@ -259,7 +259,7 @@ export function ThreadDetailsTeamFlow({
         </Button>
       </div>
     );
-  const total = teamFlowRunUsage(progress, graph);
+  const total = graph === null ? undefined : teamFlowRunUsage(progress, graph);
   const journal = (
     <>
       {total === undefined ? null : (
@@ -642,7 +642,7 @@ function TeamFlowUsageText({ tally }: { readonly tally: TeamFlowUsageTally }) {
     metrics.find((candidate) => candidate.metric === metric)?.value;
   const count = (tokens: number) => tokens.toLocaleString(locale);
   if (
-    metrics.length > 0 &&
+    tally.usage.requests === 0 &&
     !tally.partial &&
     metrics.every((metric) => metric.value === 0 && metric.metric !== "legacyTokens")
   ) {

@@ -467,37 +467,36 @@ export function teamFlowAttemptUsage(
   return modelWork && attempt.startedAt !== undefined ? { usage: {}, partial: true } : undefined;
 }
 
-/** Tallies added up, each counted once. Undefined when none has anything to show. */
-function addTeamFlowUsageTallies(
-  tallies: ReadonlyArray<TeamFlowUsageTally | undefined>,
+/** Every attempt of the run added up, retries and subflow runs included. */
+export function teamFlowRunUsage(
+  progress: Pick<TeamFlowProgress, "steps">,
+  graph: TeamFlow | null,
 ): TeamFlowUsageTally | undefined {
+  const attempts = new Map<string, TeamFlowStepProgress>();
+  for (const step of progress.steps) attempts.set(step.key, step);
   let usage: TeamFlowUsage | undefined;
-  let zeros: TeamFlowUsageTally["usage"] | undefined;
+  let script: TeamFlowUsageTally | undefined;
   let legacyTokens: number | undefined;
   let partial = false;
   let any = false;
-  for (const tally of tallies) {
+  for (const attempt of attempts.values()) {
+    const work = teamFlowAttemptWork(graph, attempt);
+    const tally = teamFlowAttemptUsage(attempt, work);
     if (tally === undefined) continue;
+    // Script zeros never fill in unreported model counters. A model's own zeros still count.
+    if (work === "script") {
+      script = tally;
+      continue;
+    }
     any = true;
     if (tally.partial) partial = true;
     if (tally.legacyTokens !== undefined) {
       legacyTokens = Math.min(Number.MAX_SAFE_INTEGER, (legacyTokens ?? 0) + tally.legacyTokens);
     }
-    const counters = Object.values(tally.usage);
-    if (counters.length === 0) continue;
-    // All zeros, as a script's, change no sum; joining it would only make another provider's
-    // unreported counter look incomplete. It stands alone when nothing else counted.
-    if (counters.every((value) => value === 0)) {
-      zeros = zeros === undefined ? tally.usage : { ...zeros, ...tally.usage };
-      continue;
-    }
-    // Attempts without counters never join the sum: they are marked partial above, so a missing
-    // first one is not lost the way `addTeamFlowUsage(undefined, …)` would lose it.
+    if (Object.keys(tally.usage).length === 0) continue;
     usage = usage === undefined ? { ...tally.usage } : addTeamFlowUsage(usage, tally.usage);
   }
-  if (!any) return undefined;
-  if (usage === undefined && zeros !== undefined && legacyTokens === undefined)
-    usage = { ...zeros };
+  if (!any) return script;
   if (usage?.partial === true) partial = true;
   // Old single counts cannot be split into input and output, so the counters miss them.
   if (legacyTokens !== undefined && usage !== undefined) partial = true;
@@ -506,20 +505,6 @@ function addTeamFlowUsageTallies(
     ...(legacyTokens === undefined ? {} : { legacyTokens }),
     partial,
   };
-}
-
-/** Every attempt of the run added up, retries and subflow runs included. */
-export function teamFlowRunUsage(
-  progress: Pick<TeamFlowProgress, "steps">,
-  graph: TeamFlow | null,
-): TeamFlowUsageTally | undefined {
-  const attempts = new Map<string, TeamFlowStepProgress>();
-  for (const step of progress.steps) attempts.set(step.key, step);
-  return addTeamFlowUsageTallies(
-    [...attempts.values()].map((attempt) =>
-      teamFlowAttemptUsage(attempt, teamFlowAttemptWork(graph, attempt)),
-    ),
-  );
 }
 
 /** How an attempt's step works in the pinned graph; undefined while the graph is not loaded. */

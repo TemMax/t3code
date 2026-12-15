@@ -2076,7 +2076,8 @@ describe("Team studio", () => {
             subflowPath: ["sub"],
             threadId: ThreadId.make("thread-team-flow-inner"),
           }),
-          flowStep("summary", 1, "completed", {
+          flowStep("summary", 1, "failed", { usage: { outputTokens: 0 } }),
+          flowStep("summary", 2, "completed", {
             usage: { inputTokens: 40, outputTokens: 0 },
           }),
         ],
@@ -2104,7 +2105,9 @@ describe("Team studio", () => {
       .toBeVisible();
     await expect
       .element(
-        steps.getByRole("button", { name: /^Summary\s*Writer · GPT-5\.5 · Text only\s*Done/ }),
+        steps.getByRole("button", {
+          name: /^Summary\s*Writer · GPT-5\.5 · Text only · Attempt 2\s*Done/,
+        }),
       )
       .toBeVisible();
     await expect
@@ -2144,6 +2147,9 @@ describe("Team studio", () => {
     const check = section.getByRole("list", { name: "Attempts of Check" });
     await expect.element(check.getByText("No model use")).toBeVisible();
     await steps.getByRole("button", { name: /^Summary/ }).click();
+    // A provider can report zero output without reporting whether it made a request.
+    const summary = section.getByRole("list", { name: "Attempts of Summary" });
+    await expect.element(summary.getByText("0 out", { exact: true })).toBeVisible();
     // Requests the provider didn't report are left out, never shown as zero.
     await expect
       .element(

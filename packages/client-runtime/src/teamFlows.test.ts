@@ -236,6 +236,14 @@ describe("team flow usage", () => {
   });
 
   it("marks totals partial for a missing first turn, unreported counters and old token counts", () => {
+    const zero = attempt("build", 1, { usage: { outputTokens: 0 } });
+    expect(teamFlowRunUsage(progress([zero, attempt("lint", 1)]), graph)).toEqual({
+      usage: { outputTokens: 0 },
+      partial: false,
+    });
+    expect(
+      teamFlowRunUsage(progress([zero, attempt("review", 1, { usage: claude })]), graph),
+    ).toEqual({ usage: claude, partial: true });
     const empty = attempt("build", 1, { usage: {} });
     const reported = attempt("review", 1, { usage: claude });
     for (const steps of [
