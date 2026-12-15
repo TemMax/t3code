@@ -464,7 +464,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const selectableLabel = wrapLabel || opensFileName;
   const pendingApproval =
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
-  if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
+  if (pendingApproval)
+    return <TimelinePendingApprovalRow approval={pendingApproval} title={item?.title} />;
   const notice = workEntry.structuredPayload;
   // The sign-in that finishes a server an agent added for the user; other notices stay rows.
   if (

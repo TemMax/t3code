@@ -181,7 +181,10 @@ export function TeamFlowStudio({
         useAtomValue(serverEnvironment.teamFlowsLive({ environmentId, input: {} })),
       ),
     ) ?? [];
-  const [selection, setSelection] = useState<TeamFlowSelection>(null);
+  const [selection, setSelection] = useState<TeamFlowSelection>(() => {
+    const nodeId = session?.review?.selectedNodeId;
+    return nodeId === undefined ? null : { type: "node", id: nodeId };
+  });
   const [subflowId, setSubflowId] = useState<string | null>(null);
   const [pane, setPane] = useState<PaneMode>("chat");
   const [paneOpen, setPaneOpen] = useState(true);
@@ -238,6 +241,7 @@ export function TeamFlowStudio({
         ? gt`This team is archived. Restore it to edit.`
         : undefined);
   const proposal = session.proposal;
+  const seed = seedRequest ?? session.review?.request;
   const comparing = proposal !== null;
   const simulating = simulated !== null;
   const previewing = preview !== null && previewVersion !== null && previewVersion !== undefined;
@@ -473,10 +477,9 @@ export function TeamFlowStudio({
       });
       return;
     }
-    const wasNew = session.flowId === null;
-    markTeamFlowPublished(draftKey, result.value.version);
+    const publishedKey = markTeamFlowPublished(draftKey, result.value.version);
     setPublishIssues(null);
-    if (wasNew) openTeamFlowStudio(`${environmentId}:${result.value.version.id}`);
+    if (publishedKey !== draftKey) openTeamFlowStudio(publishedKey);
     toastManager.add({
       type: "success",
       title: gt`Published ${{ team: result.value.version.graph.name }} v${{ version: result.value.version.version }}`,
@@ -889,6 +892,15 @@ export function TeamFlowStudio({
           {gt`v${{ version: summary.version }} was published elsewhere. Publishing asks before replacing it.`}
         </p>
       ) : null}
+      {session.review === undefined || session.base === null ? null : (
+        <p
+          className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+          role="note"
+        >
+          <HistoryIcon aria-hidden className="size-3.5" />
+          {gt`Reviewing a finished run of v${{ version: session.base.version }}. The editor sees its steps and how they ended, not the messages. Only Apply changes this draft.`}
+        </p>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
         <TeamFlowCanvas
@@ -1041,7 +1053,7 @@ export function TeamFlowStudio({
                   changeTarget(change, compareSide === "after" ? proposal!.graph : session.draft),
                 )
               }
-              {...(seedRequest === undefined ? {} : { seedRequest })}
+              {...(seed === undefined ? {} : { seedRequest: seed })}
             />
           </div>
           {pane === "settings" ? (

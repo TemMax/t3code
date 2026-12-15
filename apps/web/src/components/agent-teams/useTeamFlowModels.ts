@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ModelSelection, TeamFlow } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type EnvironmentId,
+  type ModelSelection,
+  type TeamFlow,
+} from "@t3tools/contracts";
 
 import { agentTeamModelProblem } from "../../agentTeams";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -8,6 +13,12 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
+
+/** Providers whose models the server lets answer the team editor: they can answer without tools. */
+export const TEAM_FLOW_EDITOR_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
+  ProviderDriverKind.make("claudeAgent"),
+  ProviderDriverKind.make("codex"),
+];
 
 /** Names models as the pickers do and tells which of a graph's models can't run here now. */
 export function useTeamFlowModels(environmentId: EnvironmentId) {
@@ -36,6 +47,13 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     graph.agents.filter((agent) => describe(agent.modelSelection).unavailable);
   /** A model to start a new agent on; the person can change it before anything runs. */
   const defaultModel = () => scheduledTaskDefaultModel(settings, null, entries);
+  /** A ready model for the editor assistant, from a provider that can answer it. */
+  const editorModel = () =>
+    scheduledTaskDefaultModel(
+      settings,
+      null,
+      entries.filter((entry) => TEAM_FLOW_EDITOR_DRIVERS.includes(entry.driverKind)),
+    );
   /** The ready model a file's hint names, for the person to confirm or change on import. */
   const matchHint = (model: string): ModelSelection | null => {
     for (const entry of entries) {
@@ -44,5 +62,5 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     }
     return null;
   };
-  return { describe, unavailableAgents, defaultModel, matchHint, entries };
+  return { describe, unavailableAgents, defaultModel, editorModel, matchHint, entries };
 }

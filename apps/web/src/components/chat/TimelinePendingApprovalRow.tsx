@@ -4,7 +4,8 @@ import {
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { msg, T, useMessages, type Msg } from "gt-react";
+import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
 import { type PendingApproval } from "../../session-logic";
@@ -29,12 +30,23 @@ const APPROVAL_PRESENTATION = {
 /** A pending approval as one card: what is asked, the request itself, then the answers. */
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
   approval,
+  title,
 }: {
   approval: PendingApproval;
+  /** The request's own title; a team's approval names its step there. */
+  title?: string | null | undefined;
 }) {
   const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const gt = useGT();
   const m = useMessages();
-  const presentation = APPROVAL_PRESENTATION[approval.requestKind];
+  const teamStep = isTeamFlowApprovalRequestId(approval.requestId) ? (title?.trim() ?? "") : null;
+  const presentation =
+    teamStep === null
+      ? APPROVAL_PRESENTATION[approval.requestKind]
+      : {
+          label: teamStep === "" ? gt`Team approval` : gt`Team approval: ${{ step: teamStep }}`,
+          detailLabel: gt({ context: "noun, what a team asks a person to approve" })`Question`,
+        };
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;

@@ -887,7 +887,7 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
 }
 
 /** Replaces the team library and pushes the new catalog to the app. */
-function setTeamFlows(
+export function setTeamFlows(
   versions: ReadonlyArray<TeamFlowVersion>,
   options?: { readonly archivedIds?: ReadonlyArray<string> },
 ): void {
@@ -896,4 +896,25 @@ function setTeamFlows(
     (options?.archivedIds ?? []).map((id) => [id, DateTime.formatIso(AT)]),
   );
   publishTeamFlowEvent({ type: "snapshot", flows: teamFlowSummaries() });
+}
+
+/** Replaces a thread as the server would after its events, and pushes the new snapshot to it. */
+export function updateFakeThread(thread: FakeThread): void {
+  threads = threads.map((candidate) => (candidate.id === thread.id ? thread : candidate));
+  sequence += 1;
+  const queue = threadSubscribers.get(thread.id);
+  if (queue !== undefined) {
+    Queue.offerAllUnsafe(queue, [
+      { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+      { kind: "synchronized" },
+    ]);
+  }
+  if (shellSubscriber !== null) {
+    Queue.offerUnsafe(shellSubscriber, {
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread: shellOf(thread),
+    });
+  }
 }

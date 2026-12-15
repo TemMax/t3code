@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
 import { T, useGT, useMessages } from "gt-react";
 import {
+  ArrowUpCircleIcon,
   PlusIcon,
   Settings2Icon,
   TriangleAlertIcon,
@@ -56,13 +57,17 @@ export function ComposerAgentTeamControl({
   const name =
     choice.kind === "team"
       ? choice.team.name
-      : choice.kind === "solo"
-        ? gt({ context: "agent team choice, the agent works alone" })`Solo`
-        : choice.kind === "auto"
-          ? gt({ context: "agent team choice, the agent decides" })`Auto`
-          : choice.kind === "unknown"
-            ? gt`Loading team…`
-            : gt`Team unavailable`;
+      : choice.kind === "flow"
+        ? gt({
+            context: "a versioned agent team and the version a thread uses",
+          })`${{ team: choice.status.summary?.name ?? choice.status.id }} v${{ version: choice.status.pinnedVersion }}`
+        : choice.kind === "solo"
+          ? gt({ context: "agent team choice, the agent works alone" })`Solo`
+          : choice.kind === "auto"
+            ? gt({ context: "agent team choice, the agent decides" })`Auto`
+            : choice.kind === "unknown"
+              ? gt`Loading team…`
+              : gt`Team unavailable`;
   const label = gt`Agent team: ${{ team: name }}`;
   return (
     <Menu open={open} onOpenChange={setOpen}>
@@ -106,7 +111,8 @@ export function ComposerAgentTeamControl({
 export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: ComposerAgentTeam }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const { choice, options, supported } = agentTeam;
+  const { choice, options, flowOptions, flowUpdate, supported } = agentTeam;
+  const pinned = choice.kind === "flow" ? choice.status : null;
   return (
     <div className="w-72 max-w-full">
       <MenuGroup>
@@ -126,6 +132,11 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
               description={
                 choice.reason === "deleted" ? (
                   <T>It isn't on this environment. Pick another team, or Auto.</T>
+                ) : choice.reason === "flows-unsupported" ? (
+                  <T>
+                    This environment's T3 Code doesn't support versioned teams. Pick another team,
+                    or Auto.
+                  </T>
                 ) : (
                   <T>This environment's T3 Code doesn't support agent teams. Pick Auto.</T>
                 )
@@ -159,15 +170,50 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
               warning={disabledReason !== null || warning !== null}
             />
           ))}
+          {flowOptions.map(({ pick, summary, version }) => {
+            const current = pinned?.id === summary.id;
+            return (
+              <TeamItem
+                key={summary.id}
+                value={pick}
+                disabled={agentTeam.disabled}
+                name={summary.name}
+                description={
+                  current && pinned.archived
+                    ? gt`Archived. This thread keeps version ${{ version }}.`
+                    : current && pinned.updateAvailable
+                      ? gt`Version ${{ version }}. Version ${{ latest: summary.version }} is available.`
+                      : gt`Version ${{ version }}`
+                }
+                warning={current && pinned.archived}
+              />
+            );
+          })}
         </MenuRadioGroup>
       </MenuGroup>
+      {flowUpdate === null ? null : (
+        <>
+          <MenuSeparator />
+          <MenuItem disabled={agentTeam.disabled} onClick={flowUpdate.onUpdate}>
+            <ArrowUpCircleIcon aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 wrap-anywhere">
+                {gt`Update to version ${{ version: flowUpdate.latestVersion }}`}
+              </span>
+              <span className="line-clamp-2 text-xs text-muted-foreground">
+                <T>Your next messages use it. Sent and queued ones keep their version.</T>
+              </span>
+            </span>
+          </MenuItem>
+        </>
+      )}
       {agentTeam.skill ? (
         <TeamSkillItem skill={agentTeam.skill} disabled={agentTeam.disabled} />
       ) : null}
       {supported ? (
         <>
           <MenuSeparator />
-          {!agentTeam.canCreate ? null : options.length === 0 ? (
+          {!agentTeam.canCreate ? null : options.length === 0 && flowOptions.length === 0 ? (
             <MenuGroup>
               <MenuGroupLabel>
                 <T>Try a team</T>
@@ -187,7 +233,7 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
               </MenuSubPopup>
             </MenuSub>
           )}
-          {agentTeam.canCreate && options.length === 0 ? null : (
+          {agentTeam.canCreate && options.length === 0 && flowOptions.length === 0 ? null : (
             <MenuItem
               onClick={() =>
                 void navigate({

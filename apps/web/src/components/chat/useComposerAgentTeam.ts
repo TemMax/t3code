@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { latestTeamFlowPick, pickableTeamFlows } from "@t3tools/client-runtime/team-flows";
 import {
   type AgentTeam,
   AuthSettingsWriteScope,
@@ -7,6 +8,8 @@ import {
   MAX_AGENT_TEAMS,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type TeamFlowSummary,
+  parseTeamFlowPick,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { msg, useMessages } from "gt-react";
@@ -18,6 +21,7 @@ import {
   agentTeamsEnabled,
   AUTO_AGENT_TEAM_ID,
   resolveAgentTeamChoice,
+  teamFlowsEnabled,
   type AgentTeamChoice,
 } from "../../agentTeams";
 import {
@@ -41,6 +45,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
+import { readTeamFlowCatalog, useTeamFlowCatalog } from "../agent-teams/teamFlowCatalog";
 import { AGENT_TEAM_TEMPLATES, type AgentTeamTemplate } from "../settings/agentTeamTemplates";
 import { toastManager } from "../ui/toast";
 import type { ChatComposerProps } from "./ChatComposer";
@@ -52,6 +57,23 @@ export interface ComposerAgentTeamOption {
   readonly disabledReason: string | null;
   /** It can be picked, but part of it can't run now. */
   readonly warning: string | null;
+}
+
+/** A versioned team the menu offers, at the version a pick of it takes. */
+export interface ComposerTeamFlowOption {
+  /** The pick its row selects: the thread's own version for the team it uses, else the latest. */
+  readonly pick: string;
+  readonly summary: TeamFlowSummary;
+  /** The version that pick runs. */
+  readonly version: number;
+}
+
+/** A newer version of the thread's team; only the person moves the next messages to it. */
+export interface ComposerTeamFlowUpdate {
+  readonly name: string;
+  readonly pinnedVersion: number;
+  readonly latestVersion: number;
+  readonly onUpdate: () => void;
 }
 
 /** The skill the chosen team offers. It runs only in a message the user adds it to. */
@@ -78,6 +100,9 @@ export interface ComposerAgentTeam {
   /** False on an older server, where only going back to Auto makes sense. */
   readonly supported: boolean;
   readonly options: ReadonlyArray<ComposerAgentTeamOption>;
+  /** Versioned teams, empty where the server keeps none. */
+  readonly flowOptions: ReadonlyArray<ComposerTeamFlowOption>;
+  readonly flowUpdate: ComposerTeamFlowUpdate | null;
   /** Null when the choice offers none, or the environment's server doesn't keep them. */
   readonly skill: ComposerTeamSkill | null;
   readonly disabled: boolean;
@@ -184,7 +209,9 @@ export function useComposerAgentTeam(input: {
     (store) => store.getComposerDraft(composerDraftTarget)?.agentTeamId,
   );
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
-  const choice = resolveAgentTeamChoice(selectedId, config);
+  const flowsOn = teamFlowsEnabled(config);
+  const catalog = useTeamFlowCatalog(environmentId, flowsOn);
+  const choice = resolveAgentTeamChoice(selectedId, config, catalog);
   const skillName =
     choice.kind === "team" && config?.environment.capabilities.agentTeamStrategies === true
       ? choice.team.strategySkill
@@ -239,6 +266,22 @@ export function useComposerAgentTeam(input: {
     disabledReason: leadBlockReason(team),
     warning: memberWarning(team),
   }));
+  const namedIds = new Set(options.map((option) => option.team.id));
+  const pinned = choice.kind === "flow" ? choice.status : null;
+  const flowOptions: ReadonlyArray<ComposerTeamFlowOption> = flowsOn
+    ? [
+        ...pickableTeamFlows(catalog ?? []),
+        // Archived, it takes no new threads, but the thread that uses it still shows it.
+        ...(pinned?.summary !== undefined && pinned.archived ? [pinned.summary] : []),
+      ].flatMap((summary) => {
+        if (pinned !== null && pinned.id === summary.id) {
+          return [{ pick: selectedId, summary, version: pinned.pinnedVersion }];
+        }
+        const pick = latestTeamFlowPick(summary);
+        // A named team that holds this id would win, so the row could never pick the version.
+        return namedIds.has(pick) ? [] : [{ pick, summary, version: summary.version }];
+      })
+    : [];
 
   /** Takes out the skill the menu added, never one the user typed, then adds `skill` if given. */
   const replaceAddedSkill = (skill: string | null) => {
@@ -286,8 +329,28 @@ export function useComposerAgentTeam(input: {
     if (input.disabled || (supported && !enabled)) return;
     const option = options.find((candidate) => candidate.team.id === agentTeamId);
     if (option && option.disabledReason !== null) return;
+    // A version runs the models its graph names, so the thread's model stays as it is.
+    if (
+      option === undefined &&
+      parseTeamFlowPick(agentTeamId) !== undefined &&
+      !flowOptions.some((flow) => flow.pick === agentTeamId)
+    )
+      return;
     select(agentTeamId, option?.team);
   });
+
+  const flowUpdate: ComposerTeamFlowUpdate | null =
+    pinned?.summary !== undefined && pinned.updateAvailable && !pinned.archived
+      ? {
+          name: pinned.summary.name,
+          pinnedVersion: pinned.pinnedVersion,
+          latestVersion: pinned.summary.version,
+          onUpdate: () => {
+            if (input.disabled || pinned.summary === undefined) return;
+            select(latestTeamFlowPick(pinned.summary), undefined);
+          },
+        }
+      : null;
 
   // Runs only while the form, and so the draft it was opened for, is still here.
   const onCreated = useStableCallback((team: AgentTeam) => {
@@ -329,6 +392,8 @@ export function useComposerAgentTeam(input: {
     choice,
     supported,
     options,
+    flowOptions,
+    flowUpdate,
     skill:
       skillName === undefined
         ? null
@@ -363,10 +428,14 @@ export function readComposerAgentTeam(input: {
     .getComposerDraft(input.composerDraftTarget)?.agentTeamId;
   const selectedId = pendingId ?? input.threadAgentTeamId ?? AUTO_AGENT_TEAM_ID;
   const config = appAtomRegistry.get(configWithSavedTeamAtom(input.environmentId));
+  const catalog =
+    teamFlowsEnabled(config) && parseTeamFlowPick(selectedId) !== undefined
+      ? readTeamFlowCatalog(input.environmentId)
+      : undefined;
   return {
     /** Picked here and not yet on the server. Left out while teams are off; the draft keeps it. */
     pendingId: config === null || agentTeamsEnabled(config) ? pendingId : undefined,
     selectedId,
-    blockReason: agentTeamSendBlockReason(resolveAgentTeamChoice(selectedId, config)),
+    blockReason: agentTeamSendBlockReason(resolveAgentTeamChoice(selectedId, config, catalog)),
   };
 }

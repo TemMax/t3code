@@ -40,6 +40,7 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import type { TeamFlowProposeHandler } from "../agent-teams/TeamFlowChat";
 import { TeamFlowLibrarySection } from "../agent-teams/TeamFlowLibrarySection";
+import { useTeamFlowProposer } from "../agent-teams/useTeamFlowProposer";
 import { useAgentTeamDialog } from "./AgentTeamDialog";
 import { AGENT_TEAM_TEMPLATES } from "./agentTeamTemplates";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -49,8 +50,8 @@ import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings"
 
 /**
  * Settings → Agent teams: turns them on for the environment, then lists its saved teams and, where
- * the server keeps them, its versioned team graphs. `onProposeTeamFlow` connects the graph editor's
- * chat to the assistant.
+ * the server keeps them, its versioned team graphs. The graph editor's chat asks the environment's
+ * assistant unless `onProposeTeamFlow` replaces it.
  */
 export function AgentTeamsSettingsPanel({
   onProposeTeamFlow,
@@ -140,6 +141,7 @@ function SavedTeamsSection({
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const policy = useManagedPolicy(environmentId);
   const dialog = useAgentTeamDialog(environmentId);
+  const environmentProposer = useTeamFlowProposer(environmentId);
   const [deleting, setDeleting] = useState<AgentTeam | null>(null);
   const teams = settings.agentTeams;
   const projectScoped = scope.kind === "project" || scope.kind === "checkout";
@@ -321,7 +323,7 @@ function SavedTeamsSection({
           canEdit={canEdit}
           lockedReason={lockedReason}
           namedTeams={teams}
-          {...(onProposeTeamFlow === undefined ? {} : { onPropose: onProposeTeamFlow })}
+          onPropose={onProposeTeamFlow ?? environmentProposer}
           roleChoices={
             <>
               {templateChoices}

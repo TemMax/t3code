@@ -1,4 +1,5 @@
 import {
+  isTeamFlowApprovalRequestId,
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
   type RuntimeRequestId,
@@ -51,9 +52,13 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const gt = useGT();
   const m = useMessages();
   // Provider options carry server-authored labels; only the built-in defaults are translated.
-  const options: ReadonlyArray<ProviderApprovalOption> =
-    providerOptions ??
-    DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  // A team's approval step takes a yes or a no from a person, never a standing permission.
+  const options: ReadonlyArray<ProviderApprovalOption> = isTeamFlowApprovalRequestId(requestId)
+    ? DEFAULT_APPROVAL_OPTIONS.filter(
+        (option) => option.decision === "decline" || option.decision === "accept",
+      ).map((option) => ({ ...option, label: m(option.label) }))
+    : (providerOptions ??
+      DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) })));
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );

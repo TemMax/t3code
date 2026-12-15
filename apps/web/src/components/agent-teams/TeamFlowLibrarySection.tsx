@@ -54,6 +54,7 @@ import { toastManager } from "../ui/toast";
 import {
   createUnpublishedDraft,
   ensurePublishedDraft,
+  isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
   openTeamFlowStudio,
   teamFlowDraftKey,
@@ -133,8 +134,11 @@ export function TeamFlowLibrarySection({
   const [opening, setOpening] = useState<string | null>(null);
   const prefix = `${environmentId}:`;
   const studioKey = openKey !== null && openKey.startsWith(prefix) ? openKey : null;
+  // Drafts no row of the catalog opens: new teams, and drafts made apart from a team's own.
   const unpublished = [...drafts.values()].filter(
-    (draft) => draft.environmentId === environmentId && draft.flowId === null,
+    (draft) =>
+      draft.environmentId === environmentId &&
+      (draft.flowId === null || isDetachedTeamFlowDraft(draft)),
   );
   const writable = canEdit && lockedReason === undefined;
 
@@ -251,7 +255,13 @@ export function TeamFlowLibrarySection({
           <SettingsRow
             key={draft.key}
             title={draft.draft.name}
-            description={<T>Not published yet. Only you see this draft, in this window.</T>}
+            description={
+              draft.base === null ? (
+                <T>Not published yet. Only you see this draft, in this window.</T>
+              ) : (
+                gt`Based on v${{ version: draft.base.version }}. Only you see this draft, in this window.`
+              )
+            }
             status={
               <Badge variant="info">
                 <T context="unpublished changes to a team">Draft</T>
@@ -369,6 +379,7 @@ export function TeamFlowLibrarySection({
               }
             >
               <TeamFlowStudio
+                key={studioKey}
                 environmentId={environmentId}
                 draftKey={studioKey}
                 onClose={() => openTeamFlowStudio(null)}

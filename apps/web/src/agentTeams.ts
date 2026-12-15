@@ -1,9 +1,12 @@
-import type {
-  AgentTeam,
-  ModelSelection,
-  OrchestratorMcpTaskRole,
-  ProviderInstanceId,
-  ServerConfig,
+import { teamFlowPickStatus, type TeamFlowPickStatus } from "@t3tools/client-runtime/team-flows";
+import {
+  parseTeamFlowPick,
+  type AgentTeam,
+  type ModelSelection,
+  type OrchestratorMcpTaskRole,
+  type ProviderInstanceId,
+  type ServerConfig,
+  type TeamFlowSummary,
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { msg, type Msg } from "gt-react";
@@ -84,16 +87,32 @@ export type AgentTeamChoice =
   | { readonly kind: "auto" }
   | { readonly kind: "solo" }
   | { readonly kind: "team"; readonly team: AgentTeam }
+  /** A published version of a team graph. It stays on that version until the person updates it. */
+  | { readonly kind: "flow"; readonly pick: string; readonly status: TeamFlowPickStatus }
   /** The environment's settings haven't loaded, so nothing is known to be missing. */
   | { readonly kind: "unknown" }
   /** Teams are off here. The saved choice waits unused until they are on again. */
   | { readonly kind: "off" }
-  | { readonly kind: "unavailable"; readonly reason: "deleted" | "unsupported" };
+  | {
+      readonly kind: "unavailable";
+      /** `flows-unsupported`: the server keeps named teams but not versioned ones. */
+      readonly reason: "deleted" | "unsupported" | "flows-unsupported";
+    };
 
-/** What a thread's `agentTeamId` stands for on its environment. Never swaps in another choice. */
+/** The environment keeps versioned team graphs, and teams are on. */
+export function teamFlowsEnabled(config: AgentTeamsConfig | null | undefined): boolean {
+  return agentTeamsEnabled(config) && config?.environment.capabilities.teamFlows === true;
+}
+
+/**
+ * What a thread's `agentTeamId` stands for on its environment. Never swaps in another choice.
+ * A named team with the exact id wins over a version pick. `catalog` is undefined until the
+ * environment's versioned teams load; until then a pick resolves without its summary.
+ */
 export function resolveAgentTeamChoice(
   agentTeamId: string | undefined,
   config: AgentTeamsConfig | null,
+  catalog?: ReadonlyArray<TeamFlowSummary>,
 ): AgentTeamChoice {
   if (agentTeamId === undefined || agentTeamId === AUTO_AGENT_TEAM_ID) return { kind: "auto" };
   if (config === null) return { kind: "unknown" };
@@ -104,7 +123,18 @@ export function resolveAgentTeamChoice(
   if (!agentTeamsEnabled(config)) return { kind: "off" };
   if (agentTeamId === SOLO_AGENT_TEAM_ID) return { kind: "solo" };
   const team = config.settings.agentTeams.find((candidate) => candidate.id === agentTeamId);
-  return team ? { kind: "team", team } : { kind: "unavailable", reason: "deleted" };
+  if (team) return { kind: "team", team };
+  if (parseTeamFlowPick(agentTeamId) === undefined)
+    return { kind: "unavailable", reason: "deleted" };
+  // Such a server would take the pick for a named team it lacks.
+  if (config.environment.capabilities.teamFlows !== true) {
+    return { kind: "unavailable", reason: "flows-unsupported" };
+  }
+  const status = teamFlowPickStatus(agentTeamId, catalog ?? []);
+  if (status === undefined || (catalog !== undefined && status.summary === undefined)) {
+    return { kind: "unavailable", reason: "deleted" };
+  }
+  return { kind: "flow", pick: agentTeamId, status };
 }
 
 /** Why a message can't go out with this choice, or null when it can. */
@@ -113,6 +143,13 @@ export function agentTeamSendBlockReason(
   resolve: MessageResolver = m,
 ): string | null {
   if (choice.kind !== "unavailable") return null;
+  if (choice.reason === "flows-unsupported") {
+    return resolve(
+      msg(
+        "This environment's T3 Code doesn't support versioned agent teams. Update it, or pick another team.",
+      ),
+    );
+  }
   return choice.reason === "deleted"
     ? resolve(
         msg("This thread's agent team isn't on this environment. Pick another team, or Auto."),

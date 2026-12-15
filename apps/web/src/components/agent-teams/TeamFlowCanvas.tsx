@@ -227,6 +227,31 @@ const MARK_EDGE_TONE: Readonly<Record<NodeMark, string>> = {
  * One scope of a team graph: steps as cards over their connections, with zoom, pan and fit.
  * Editing callbacks turn on dragging and connecting; without them it only shows, as for a run.
  */
+/** A step status in a few words, as the graph and the run journal show it. */
+export function useTeamFlowStepStatusText() {
+  const gt = useGT();
+  return (status: TeamFlowStepProgress["status"]) => {
+    switch (status) {
+      case "running":
+        return gt({ context: "team step status" })`Running`;
+      case "completed":
+        return gt({ context: "team step status" })`Done`;
+      case "waiting-approval":
+        return gt({ context: "team step status" })`Waiting for you`;
+      case "failed":
+        return gt({ context: "team step status" })`Failed`;
+      case "cancelled":
+        return gt({ context: "team step status" })`Stopped`;
+      case "exhausted":
+        return gt({ context: "team step status" })`Out of retries`;
+      case "skipped":
+        return gt({ context: "team step status" })`Skipped`;
+      case "pending":
+        return gt({ context: "team step status" })`Not yet`;
+    }
+  };
+}
+
 export function TeamFlowCanvas({
   graph,
   subflowId = null,
@@ -444,26 +469,7 @@ export function TeamFlowCanvas({
         return <CircleDashedIcon aria-hidden className="size-4 text-muted-foreground" />;
     }
   };
-  const statusText = (status: TeamFlowStepProgress["status"]) => {
-    switch (status) {
-      case "running":
-        return gt({ context: "team step status" })`Running`;
-      case "completed":
-        return gt({ context: "team step status" })`Done`;
-      case "waiting-approval":
-        return gt({ context: "team step status" })`Waiting for you`;
-      case "failed":
-        return gt({ context: "team step status" })`Failed`;
-      case "cancelled":
-        return gt({ context: "team step status" })`Stopped`;
-      case "exhausted":
-        return gt({ context: "team step status" })`Out of retries`;
-      case "skipped":
-        return gt({ context: "team step status" })`Skipped`;
-      case "pending":
-        return gt({ context: "team step status" })`Not yet`;
-    }
-  };
+  const statusText = useTeamFlowStepStatusText();
 
   const markText = (mark: NodeMark) =>
     mark === "added"

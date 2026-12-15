@@ -1,8 +1,11 @@
 import {
   type EnvironmentId,
   type ModelSelection,
+  type ProjectId,
   type TeamFlow,
   type TeamFlowNode,
+  type TeamFlowProposalTurn,
+  type TeamFlowRunEvidence,
   validateTeamFlow,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT } from "gt-react";
@@ -47,12 +50,20 @@ import {
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
 import { useIssueExplanation } from "./useIssueExplanation";
-import { useTeamFlowModels } from "./useTeamFlowModels";
+import { TEAM_FLOW_EDITOR_DRIVERS, useTeamFlowModels } from "./useTeamFlowModels";
 
-/** What the editor assistant gets: the draft as it stands, with a proposal being refined applied. */
+/** What the editor assistant gets: the draft as it stands and a proposal being refined. */
 export interface TeamFlowProposeRequest {
   readonly request: string;
+  /** The draft, with every change the person applied. */
   readonly graph: TeamFlow;
+  /** The proposal on screen that the person hasn't applied, when the request refines it. */
+  readonly proposal?: TeamFlow;
+  /** Earlier messages of this chat, oldest first. */
+  readonly history: ReadonlyArray<TeamFlowProposalTurn>;
+  /** The finished run the draft was opened to review. */
+  readonly evidence?: TeamFlowRunEvidence;
+  readonly projectId?: ProjectId;
   readonly selectedNodeId?: string;
   /** The subflow open on the canvas, when the request is about one. */
   readonly subflowId?: string;
@@ -241,7 +252,7 @@ export function TeamFlowChat({
   const models = useTeamFlowModels(environmentId);
   const describeChange = useDescribeChange(environmentId);
   const [text, setText] = useState(seedRequest ?? "");
-  const [model, setModel] = useState<ModelSelection | null>(() => models.defaultModel());
+  const [model, setModel] = useState<ModelSelection | null>(() => models.editorModel());
   const [pending, setPending] = useState<{
     readonly id: number;
     readonly controller: AbortController;
@@ -267,7 +278,13 @@ export function TeamFlowChat({
     latestRequest.current = id;
     const controller = new AbortController();
     const against = session.draft;
-    const graph = proposal?.graph ?? session.draft;
+    const history = session.chat.flatMap((entry): TeamFlowProposalTurn[] =>
+      entry.role === "person"
+        ? [{ role: "user", text: entry.text }]
+        : entry.role === "assistant"
+          ? [{ role: "assistant", text: entry.text }]
+          : [],
+    );
     setText("");
     inFlight.current = controller;
     setPending({ id, controller });
@@ -283,7 +300,17 @@ export function TeamFlowChat({
     try {
       const reply = await onPropose({
         request,
-        graph,
+        graph: against,
+        ...(proposal === null ? {} : { proposal: proposal.graph }),
+        history,
+        ...(session.review === undefined
+          ? {}
+          : {
+              evidence: session.review.evidence,
+              ...(session.review.projectId === undefined
+                ? {}
+                : { projectId: session.review.projectId }),
+            }),
         ...(selectedNode === null ? {} : { selectedNodeId: selectedNode.id }),
         ...(subflowId === null ? {} : { subflowId }),
         modelSelection: model,
@@ -652,6 +679,7 @@ export function TeamFlowChat({
                 label={gt`Editor model`}
                 selection={model}
                 hiddenModels="unusable"
+                drivers={TEAM_FLOW_EDITOR_DRIVERS}
                 onChange={setModel}
               />
             </div>

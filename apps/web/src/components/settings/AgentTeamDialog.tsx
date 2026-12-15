@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   ModelSelection,
   OrchestratorMcpTaskRole,
+  ProviderDriverKind,
   ProviderInstanceId,
   RuntimeMode,
   ServerProvider,
@@ -983,6 +984,7 @@ export function TeamModelField({
   selection,
   suggestedModel,
   hiddenModels,
+  drivers,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
@@ -990,13 +992,17 @@ export function TeamModelField({
   readonly selection: ModelSelection | null;
   readonly suggestedModel?: string | undefined;
   readonly hiddenModels: "usable" | "unusable";
+  /** Offers only these providers' models. */
+  readonly drivers?: ReadonlyArray<ProviderDriverKind>;
   readonly onChange: (selection: ModelSelection) => void;
 }) {
   const gt = useGT();
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const entries = providerInstanceEntriesFor(providers, settings, null);
+  const entries = providerInstanceEntriesFor(providers, settings, null).filter(
+    (candidate) => drivers === undefined || drivers.includes(candidate.driverKind),
+  );
   const modelOptionsByInstance = getCustomModelOptionsByInstance(
     settings,
     providers,

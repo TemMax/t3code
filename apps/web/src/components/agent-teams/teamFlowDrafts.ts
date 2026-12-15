@@ -1,4 +1,10 @@
-import type { EnvironmentId, TeamFlow, TeamFlowVersion } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  TeamFlow,
+  TeamFlowRunEvidence,
+  TeamFlowVersion,
+} from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
 import { isElectron } from "../../env";
@@ -28,6 +34,17 @@ export interface TeamFlowProposal {
   readonly against: TeamFlow;
 }
 
+/** A finished run the editor reviews: the assistant sees what happened, never ids or prompts. */
+export interface TeamFlowRunReview {
+  readonly evidence: TeamFlowRunEvidence;
+  /** The run's project, which decides the providers the assistant may use. */
+  readonly projectId?: ProjectId;
+  /** A step of the top graph the person picked in the run, which the editor opens selected. */
+  readonly selectedNodeId?: string;
+  /** What the composer starts with. */
+  readonly request: string;
+}
+
 export interface TeamFlowDraftSession {
   readonly key: string;
   readonly environmentId: EnvironmentId;
@@ -40,6 +57,8 @@ export interface TeamFlowDraftSession {
   readonly future: ReadonlyArray<TeamFlow>;
   readonly chat: ReadonlyArray<TeamFlowChatEntry>;
   readonly proposal: TeamFlowProposal | null;
+  /** Set when the draft was opened to review a run of `base`. */
+  readonly review?: TeamFlowRunReview;
 }
 
 const HISTORY_LIMIT = 60;
@@ -119,6 +138,45 @@ export function ensurePublishedDraft(
   return key;
 }
 
+/**
+ * A draft to review a finished run of `version`. The team's own draft is used when it is still
+ * that version unchanged; otherwise the review gets a draft of its own, so it never replaces
+ * edits in progress.
+ */
+export function createReviewDraft(
+  environmentId: EnvironmentId,
+  version: TeamFlowVersion,
+  review: TeamFlowRunReview,
+): string {
+  const own = teamFlowDraftKey(environmentId, version.id);
+  const current = sessions.get(own);
+  const fits =
+    current === undefined ||
+    (current.base?.version === version.version &&
+      !isTeamFlowDraftDirty(current) &&
+      current.proposal === null);
+  const key = fits ? own : `${environmentId}:review-${++counter}`;
+  sessions.set(key, {
+    key,
+    environmentId,
+    flowId: version.id,
+    base: version,
+    draft: version.graph,
+    past: [],
+    future: [],
+    chat: fits ? (current?.chat ?? []) : [],
+    proposal: null,
+    review,
+  });
+  notify();
+  return key;
+}
+
+/** A draft of a published team kept apart from the team's own, as one made to review a run. */
+export const isDetachedTeamFlowDraft = (session: TeamFlowDraftSession) =>
+  session.flowId !== null &&
+  session.key !== teamFlowDraftKey(session.environmentId, session.flowId);
+
 /** A draft for a team that doesn't exist yet: from a template, a file, a copy or a run. */
 export function createUnpublishedDraft(environmentId: EnvironmentId, graph: TeamFlow): string {
   const key = `${environmentId}:new-${++counter}`;
@@ -185,9 +243,13 @@ export function redoTeamFlowDraft(key: string): void {
   });
 }
 
-/** After a publish: the draft is now the latest version, and its history starts over. */
-export function markTeamFlowPublished(key: string, version: TeamFlowVersion): void {
-  update(key, (session) => ({
+/**
+ * After a publish: the draft is now the latest version, and its history starts over. Returns the
+ * key the draft now lives under.
+ */
+export function markTeamFlowPublished(key: string, version: TeamFlowVersion): string {
+  // A review was of the version before; the new one has no run yet.
+  update(key, ({ review: _review, ...session }) => ({
     ...session,
     flowId: version.id,
     base: version,
@@ -196,15 +258,18 @@ export function markTeamFlowPublished(key: string, version: TeamFlowVersion): vo
     future: [],
     proposal: null,
   }));
-  // A new team's draft moves under its id, where opening the team finds it.
+  // A new team's draft moves under its id, where opening the team finds it, unless the team
+  // already has a draft there, which it must not replace.
   const session = sessions.get(key);
   const published =
     session === undefined ? key : teamFlowDraftKey(session.environmentId, version.id);
-  if (session !== undefined && published !== key) {
+  if (session !== undefined && published !== key && !sessions.has(published)) {
     sessions.delete(key);
     sessions.set(published, { ...session, key: published });
     notify();
+    return published;
   }
+  return key;
 }
 
 /** Replaces the draft with another graph as one undoable edit: a restored version or a file. */
