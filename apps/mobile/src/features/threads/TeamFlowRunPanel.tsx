@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -108,11 +108,6 @@ function TeamFlowRunRows(props: {
     }).finally(() => setBusy(false));
   };
 
-  const steps = run.steps.flatMap((step) => {
-    const node = graph === null ? undefined : teamFlowStepNode(graph, step);
-    // The start step only hands the message on.
-    return node?.kind === "start" ? [] : [{ step, name: node?.name ?? step.nodeId }];
-  });
   const status = runStatusLabel[run.progress.status];
   const summary = gt`Team v${{ version: run.progress.version }} · ${{ status }} · ${{ finished: run.finished }}/${{ total: run.steps.length }}`;
 
@@ -142,65 +137,76 @@ function TeamFlowRunRows(props: {
       </Pressable>
       {expanded ? (
         <View className="gap-1.5">
-          {steps.map(({ step, name }) => (
-            <View key={step.key} className="gap-0.5 rounded-xl bg-subtle px-3 py-2">
-              <View className="flex-row items-center gap-2">
-                <View
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    STEP_TONE[step.status] ?? "bg-foreground-muted",
-                  )}
-                />
-                <Text className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
-                  {step.attempt > 1
-                    ? gt`${{ step: name }} (attempt ${{ attempt: step.attempt }})`
-                    : name}
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  {stepStatusLabel[step.status]}
-                </Text>
-              </View>
-              {step.error || step.summary ? (
-                <Text
-                  className={cn(
-                    "text-xs",
-                    step.error ? "text-warning-foreground" : "text-foreground-muted",
-                  )}
-                  numberOfLines={2}
-                >
-                  {step.error ?? step.summary}
-                </Text>
-              ) : null}
-              {step.threadId !== undefined || (step.retryable && props.canOperateThread) ? (
-                <View className="flex-row gap-1">
-                  {step.threadId !== undefined ? (
-                    <Button
-                      label={gt`Open step`}
-                      accessibilityLabel={gt`Open the thread of ${{ step: name }}`}
-                      tone="text"
-                      size="compact"
-                      onPress={() =>
-                        openLinkedThread({
-                          environmentId: props.environmentId,
-                          threadId: step.threadId!,
-                        })
-                      }
+          <ScrollView
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            style={{ maxHeight: 224 }}
+            contentContainerClassName="gap-1.5"
+          >
+            {[...run.steps].reverse().map((step) => {
+              const name =
+                (graph === null ? undefined : teamFlowStepNode(graph, step)?.name) ?? step.nodeId;
+              return (
+                <View key={step.key} className="gap-0.5 rounded-xl bg-subtle px-3 py-2">
+                  <View className="flex-row items-center gap-2">
+                    <View
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        STEP_TONE[step.status] ?? "bg-foreground-muted",
+                      )}
                     />
+                    <Text className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
+                      {step.attempt > 1
+                        ? gt`${{ step: name }} (attempt ${{ attempt: step.attempt }})`
+                        : name}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {stepStatusLabel[step.status]}
+                    </Text>
+                  </View>
+                  {step.error || step.summary ? (
+                    <Text
+                      className={cn(
+                        "text-xs",
+                        step.error ? "text-warning-foreground" : "text-foreground-muted",
+                      )}
+                      numberOfLines={2}
+                    >
+                      {step.error ?? step.summary}
+                    </Text>
                   ) : null}
-                  {step.retryable && props.canOperateThread ? (
-                    <Button
-                      label={actionLabel.retry}
-                      accessibilityLabel={gt`Retry ${{ step: name }}`}
-                      tone="text"
-                      size="compact"
-                      disabled={busy}
-                      onPress={() => control("retry", step.key)}
-                    />
+                  {step.threadId !== undefined || (step.retryable && props.canOperateThread) ? (
+                    <View className="flex-row gap-1">
+                      {step.threadId !== undefined ? (
+                        <Button
+                          label={gt`Open step`}
+                          accessibilityLabel={gt`Open the thread of ${{ step: name }}`}
+                          tone="text"
+                          size="compact"
+                          onPress={() =>
+                            openLinkedThread({
+                              environmentId: props.environmentId,
+                              threadId: step.threadId!,
+                            })
+                          }
+                        />
+                      ) : null}
+                      {step.retryable && props.canOperateThread ? (
+                        <Button
+                          label={actionLabel.retry}
+                          accessibilityLabel={gt`Retry ${{ step: name }}`}
+                          tone="text"
+                          size="compact"
+                          disabled={busy}
+                          onPress={() => control("retry", step.key)}
+                        />
+                      ) : null}
+                    </View>
                   ) : null}
                 </View>
-              ) : null}
-            </View>
-          ))}
+              );
+            })}
+          </ScrollView>
           {props.canOperateThread && run.actions.length > 0 ? (
             <View className="flex-row gap-2">
               {run.actions.map((action) => (

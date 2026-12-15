@@ -29,6 +29,11 @@ export type ApprovalResponder = (
   feedback?: string,
 ) => Promise<AtomCommandResult<unknown, unknown> | undefined>;
 
+/** A new message can redirect a provider, but only the decision card can answer a team step. */
+export function approvalsForRedirect(approvals: ReadonlyArray<ThreadPendingApproval>) {
+  return approvals.filter((approval) => !isTeamFlowApprovalRequestId(approval.requestId));
+}
+
 /** Feedback belongs to the displayed request, which may be a native child's tool call. */
 export async function sendApprovalFeedback(
   approval: ThreadPendingApproval,

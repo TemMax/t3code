@@ -1,4 +1,5 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { approvalsForRedirect } from "@t3tools/client-runtime/state/thread-requests";
 import {
   resolveThreadWorkingStartedAt,
   threadRuntimeCanArchive,
@@ -1655,7 +1656,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               workspaceMissing={missingWorkspace !== null}
               run={{
                 controls: runControls,
-                approvals: userInput === null ? (requests?.approvals ?? []) : [],
+                approvals:
+                  userInput === null ? approvalsForRedirect(requests?.approvals ?? []) : [],
                 promptSuggestion: approval === null && userInput === null ? promptSuggestion : null,
                 onStop: stop,
                 onResume: resume,

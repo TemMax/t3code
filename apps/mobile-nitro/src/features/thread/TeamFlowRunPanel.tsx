@@ -8,7 +8,7 @@ import type {
 import { msg } from "gt-i18n";
 import { useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -118,11 +118,6 @@ function TeamFlowRunRows(props: {
     });
   };
 
-  const steps = run.steps.flatMap((step) => {
-    const node = graph === null ? undefined : teamFlowStepNode(graph, step);
-    // The start step only hands the message on.
-    return node?.kind === "start" ? [] : [{ step, name: node?.name ?? step.nodeId }];
-  });
   const status = runStatusLabel[run.progress.status];
   const summary = m(
     msg`Team v${{ version: run.progress.version }} · ${{ status }} · ${{ finished: run.finished }}/${{ total: run.steps.length }}`,
@@ -142,64 +137,84 @@ function TeamFlowRunRows(props: {
       </Pressable>
       {expanded ? (
         <View layout={{ gap: 6 }}>
-          {steps.map(({ step, name }) => (
-            <View
-              key={step.key}
-              layout={{
-                gap: 2,
-                paddingTop: 8,
-                paddingBottom: 8,
-                paddingLeft: 12,
-                paddingRight: 12,
-              }}
-              style={{ background: theme.subtle, cornerRadius: 12 }}
-            >
-              <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <View
-                  layout={{ width: 6, height: 6 }}
-                  style={{ background: stepTone[step.status] ?? theme.muted, cornerRadius: 3 }}
-                />
-                <Text fontSize={14} color={theme.foreground} numberOfLines={1} layout={{ flex: 1 }}>
-                  {step.attempt > 1
-                    ? m(msg`${{ step: name }} (attempt ${{ attempt: step.attempt }})`)
-                    : name}
-                </Text>
-                <Text fontSize={12} color={theme.muted}>
-                  {stepStatusLabel[step.status]}
-                </Text>
-              </View>
-              {step.error || step.summary ? (
-                <Text
-                  fontSize={12}
-                  color={step.error ? theme.warningForeground : theme.muted}
-                  numberOfLines={2}
-                >
-                  {step.error ?? step.summary ?? ""}
-                </Text>
-              ) : null}
-              {step.threadId !== undefined || (step.retryable && props.canOperate) ? (
-                <View layout={{ flexDirection: "row", gap: 4 }}>
-                  {step.threadId !== undefined ? (
-                    <Button
-                      label={m(msg("Open step"))}
-                      tone="text"
-                      compact
-                      onPress={() => openStep(step.threadId!, name)}
-                    />
-                  ) : null}
-                  {step.retryable && props.canOperate ? (
-                    <Button
-                      label={actionLabel.retry}
-                      tone="text"
-                      compact
-                      disabled={busy}
-                      onPress={() => control("retry", step.key)}
-                    />
-                  ) : null}
-                </View>
-              ) : null}
-            </View>
-          ))}
+          <ScrollView
+            contentInsetAdjustmentBehavior="never"
+            isNestedScrollingEnabled
+            layout={{ flex: undefined, maxHeight: 224 }}
+          >
+            <ScrollViewContent layout={{ gap: 6 }}>
+              {[...run.steps].reverse().map((step) => {
+                const name =
+                  (graph === null ? undefined : teamFlowStepNode(graph, step)?.name) ?? step.nodeId;
+                return (
+                  <View
+                    key={step.key}
+                    layout={{
+                      gap: 2,
+                      paddingTop: 8,
+                      paddingBottom: 8,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                    }}
+                    style={{ background: theme.subtle, cornerRadius: 12 }}
+                  >
+                    <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <View
+                        layout={{ width: 6, height: 6 }}
+                        style={{
+                          background: stepTone[step.status] ?? theme.muted,
+                          cornerRadius: 3,
+                        }}
+                      />
+                      <Text
+                        fontSize={14}
+                        color={theme.foreground}
+                        numberOfLines={1}
+                        layout={{ flex: 1 }}
+                      >
+                        {step.attempt > 1
+                          ? m(msg`${{ step: name }} (attempt ${{ attempt: step.attempt }})`)
+                          : name}
+                      </Text>
+                      <Text fontSize={12} color={theme.muted}>
+                        {stepStatusLabel[step.status]}
+                      </Text>
+                    </View>
+                    {step.error || step.summary ? (
+                      <Text
+                        fontSize={12}
+                        color={step.error ? theme.warningForeground : theme.muted}
+                        numberOfLines={2}
+                      >
+                        {step.error ?? step.summary ?? ""}
+                      </Text>
+                    ) : null}
+                    {step.threadId !== undefined || (step.retryable && props.canOperate) ? (
+                      <View layout={{ flexDirection: "row", gap: 4 }}>
+                        {step.threadId !== undefined ? (
+                          <Button
+                            label={m(msg("Open step"))}
+                            tone="text"
+                            compact
+                            onPress={() => openStep(step.threadId!, name)}
+                          />
+                        ) : null}
+                        {step.retryable && props.canOperate ? (
+                          <Button
+                            label={actionLabel.retry}
+                            tone="text"
+                            compact
+                            disabled={busy}
+                            onPress={() => control("retry", step.key)}
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ScrollViewContent>
+          </ScrollView>
           {props.canOperate && run.actions.length > 0 ? (
             <View layout={{ flexDirection: "row", gap: 8 }}>
               {run.actions.map((action) => (
