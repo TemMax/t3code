@@ -72,6 +72,7 @@ import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
   editTeamFlowDraft,
+  isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
   markTeamFlowPublished,
   openTeamFlowStudio,
@@ -518,6 +519,9 @@ export function TeamFlowStudio({
         description: gt`Reopen it from Saved teams to publish or discard it. It lasts until this window closes.`,
       });
     onClose();
+    if (isDetachedTeamFlowDraft(session) && !dirty && !session.review && !session.proposal) {
+      discardTeamFlowDraft(draftKey);
+    }
   };
 
   const forget = () => {
@@ -793,7 +797,7 @@ export function TeamFlowStudio({
                 {gt`Revert to v${{ version: session.base.version }}`}
               </MenuItem>
             ) : null}
-            {session.flowId === null ? (
+            {session.flowId === null || isDetachedTeamFlowDraft(session) ? (
               <MenuItem variant="destructive" onClick={() => setDropping("discard")}>
                 <Trash2Icon aria-hidden />
                 <T>Discard this draft</T>
@@ -859,7 +863,7 @@ export function TeamFlowStudio({
           {session.base === null ? (
             <T>Publish</T>
           ) : (
-            gt`Publish v${{ version: session.base.version + 1 }}`
+            gt`Publish v${{ version: (newer ? summary.version : session.base.version) + 1 }}`
           )}
         </Button>
       </header>
@@ -1273,7 +1277,9 @@ export function TeamFlowStudio({
                   them back while the editor is open.
                 </T>
               ) : (
-                <T>This team was never published, so the draft and its chat are gone for good.</T>
+                <T>
+                  This permanently removes this draft and its chat. Published versions are kept.
+                </T>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

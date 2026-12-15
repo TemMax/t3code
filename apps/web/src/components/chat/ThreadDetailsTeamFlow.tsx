@@ -16,13 +16,16 @@ import { T, useGT, useLocale } from "gt-react";
 import {
   ChevronDownIcon,
   CopyIcon,
+  HandIcon,
+  Maximize2Icon,
+  MessageSquareIcon,
   PauseIcon,
   PlayIcon,
   RotateCcwIcon,
   ScanSearchIcon,
   SquareIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { cn, randomUUID } from "../../lib/utils";
@@ -40,6 +43,7 @@ import {
 } from "../agent-teams/teamFlowDrafts";
 import { useTeamFlowModels } from "../agent-teams/useTeamFlowModels";
 import { Button } from "../ui/button";
+import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { Spinner } from "../ui/spinner";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -51,6 +55,12 @@ import {
 } from "./ThreadDetailsTeam.logic";
 
 type OpenStep = (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
+
+function approvalInChat(requestId: string | undefined) {
+  return requestId === undefined
+    ? null
+    : document.querySelector<HTMLElement>(`[data-team-approval="${CSS.escape(requestId)}"]`);
+}
 
 function useRunStatusText() {
   const gt = useGT();
@@ -180,6 +190,7 @@ export function ThreadDetailsTeamFlow({
     const step = run.steps.find((candidate) => candidate.id === selected);
     openInEditor(
       createReviewDraft(environmentId, version.data, {
+        runId: run.runId,
         evidence: teamFlowRunEvidence(progress),
         ...(projectId === null ? {} : { projectId }),
         ...(step === undefined || step.subflowPath.length > 0
@@ -203,6 +214,116 @@ export function ThreadDetailsTeamFlow({
   const selectedTop = run.steps.find(
     (step) => step.id === selected && step.subflowPath.length === 0,
   );
+  const waiting = run.steps.find((step) => step.latest.status === "waiting-approval");
+  const canvas = (compactView: boolean, className: string) =>
+    graph === null ? null : (
+      <TeamFlowCanvas
+        className={className}
+        compact={compactView}
+        graph={graph}
+        viewKey={`${progress.flowId}@${progress.version}`}
+        label={gt`Graph of this run`}
+        progress={progress}
+        selectedNodeId={selectedTop?.nodeId ?? null}
+        onSelectNode={(nodeId) =>
+          setSelected(
+            nodeId === null
+              ? null
+              : (run.steps.find((step) => step.subflowPath.length === 0 && step.nodeId === nodeId)
+                  ?.id ?? null),
+          )
+        }
+        describeAgent={(agent) => models.describe(agent.modelSelection).name}
+      />
+    );
+  const approvalNote = (onAnswer: () => void) =>
+    waiting === undefined ? null : (
+      <div className="mx-2.5 flex flex-col items-start gap-1.5 rounded-lg border border-warning/40 bg-warning/5 px-2.5 py-2">
+        <p className="flex items-start gap-1.5 text-foreground/90">
+          <HandIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warning" />
+          <span className="min-w-0 wrap-anywhere">
+            {gt`${{ step: stepName(waiting) }} waits for you. Approve or decline it in the chat.`}
+          </span>
+        </p>
+        <Button size="xs" variant="outline" onClick={onAnswer}>
+          <MessageSquareIcon aria-hidden />
+          {gt`Answer in the chat`}
+        </Button>
+      </div>
+    );
+  const journal = (
+    <>
+      {run.steps.length === 0 ? (
+        <p className="px-2.5 text-muted-foreground">
+          <T>No step has started yet.</T>
+        </p>
+      ) : (
+        <ul aria-label={gt`Steps of this run`}>
+          {run.steps.map((step) => (
+            <TeamFlowStepItem
+              key={step.id}
+              step={step}
+              name={stepName(step)}
+              agent={(() => {
+                const node = graph === null ? undefined : teamFlowStepNode(graph, step);
+                const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId);
+                return agent === undefined
+                  ? null
+                  : `${agent.name} · ${models.describe(agent.modelSelection).name}`;
+              })()}
+              selected={selected === step.id}
+              statusText={statusText}
+              canRetry={canOperate && step.retryable}
+              retrying={sending === step.latest.key}
+              onSelect={() => setSelected((current) => (current === step.id ? null : step.id))}
+              onRetry={() => void send("retry", step.latest.key)}
+              onOpenStep={onOpenStep}
+            />
+          ))}
+        </ul>
+      )}
+      {run.actions.length > 0 && canOperate ? (
+        <div className="flex flex-wrap gap-1.5 px-2.5">
+          {run.actions.map((action) => (
+            <Button
+              key={action}
+              size="xs"
+              variant={action === "stop" ? "outline" : "secondary"}
+              disabled={sending !== null}
+              onClick={() => void send(action)}
+            >
+              {action === "pause" ? (
+                <PauseIcon aria-hidden />
+              ) : action === "resume" ? (
+                <PlayIcon aria-hidden />
+              ) : (
+                <SquareIcon aria-hidden />
+              )}
+              {action === "pause" ? (
+                <T context="verb, pauses a team run">Pause</T>
+              ) : action === "resume" ? (
+                <T context="verb, resumes a team run">Resume</T>
+              ) : (
+                <T context="verb, stops a team run">Stop</T>
+              )}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      {run.ended && canEditTeams && version.data != null ? (
+        <div className="flex flex-wrap gap-1.5 px-2.5">
+          <Button size="xs" variant="outline" onClick={review}>
+            <ScanSearchIcon aria-hidden />
+            <T>Review in the editor</T>
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => copy(version.data!.graph)}>
+            <CopyIcon aria-hidden />
+            <T>Copy as a new team</T>
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
   return (
     <ThreadDetailsSection
       headingId={`thread-details-team-flow-${run.runId}-heading`}
@@ -213,28 +334,26 @@ export function ThreadDetailsTeamFlow({
         data-thread-details-team-flow
         className="flex max-h-[min(36rem,70dvh)] flex-col gap-2 overflow-y-auto text-xs"
       >
-        <p className="px-2.5 text-muted-foreground" role="status">
-          {runStatusText(progress.status)}
-        </p>
+        <div className="flex min-w-0 items-start gap-2 ps-2.5 pe-1">
+          <p className="min-w-0 flex-1 py-1 wrap-anywhere text-muted-foreground" role="status">
+            {runStatusText(progress.status)}
+          </p>
+          {graph === null ? null : (
+            <TeamFlowRunDialog
+              title={title}
+              status={runStatusText(progress.status)}
+              count={count}
+              canvas={canvas(false, "min-h-0 max-md:border-b md:border-e")}
+              approvalNote={approvalNote}
+              approvalId={waiting?.latest.runtimeRequestId}
+            >
+              {journal}
+            </TeamFlowRunDialog>
+          )}
+        </div>
+        {approvalNote(() => approvalInChat(waiting?.latest.runtimeRequestId)?.focus())}
         {graph !== null ? (
-          <TeamFlowCanvas
-            className="mx-2.5 h-56 shrink-0 overflow-hidden rounded-lg border"
-            graph={graph}
-            viewKey={`${progress.flowId}@${progress.version}`}
-            label={gt`Graph of this run`}
-            progress={progress}
-            selectedNodeId={selectedTop?.nodeId ?? null}
-            onSelectNode={(nodeId) =>
-              setSelected(
-                nodeId === null
-                  ? null
-                  : (run.steps.find(
-                      (step) => step.subflowPath.length === 0 && step.nodeId === nodeId,
-                    )?.id ?? null),
-              )
-            }
-            describeAgent={(agent) => models.describe(agent.modelSelection).name}
-          />
+          canvas(true, "mx-2.5 h-56 shrink-0 overflow-hidden rounded-lg border")
         ) : version.error !== null ? (
           <p className="px-2.5 text-destructive" role="alert">
             {gt`Couldn't load v${{ version: progress.version }} of this team: ${{ error: version.error }}`}
@@ -244,77 +363,83 @@ export function ThreadDetailsTeamFlow({
             <Spinner size="sm" tone="muted" />
           </span>
         )}
-        {run.steps.length === 0 ? (
-          <p className="px-2.5 text-muted-foreground">
-            <T>No step has started yet.</T>
-          </p>
-        ) : (
-          <ul aria-label={gt`Steps of this run`}>
-            {run.steps.map((step) => (
-              <TeamFlowStepItem
-                key={step.id}
-                step={step}
-                name={stepName(step)}
-                agent={(() => {
-                  const node = graph === null ? undefined : teamFlowStepNode(graph, step);
-                  const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId);
-                  return agent === undefined
-                    ? null
-                    : `${agent.name} · ${models.describe(agent.modelSelection).name}`;
-                })()}
-                selected={selected === step.id}
-                statusText={statusText}
-                canRetry={canOperate && step.retryable}
-                retrying={sending === step.latest.key}
-                onSelect={() => setSelected((current) => (current === step.id ? null : step.id))}
-                onRetry={() => void send("retry", step.latest.key)}
-                onOpenStep={onOpenStep}
-              />
-            ))}
-          </ul>
-        )}
-        {run.actions.length > 0 && canOperate ? (
-          <div className="flex flex-wrap gap-1.5 px-2.5">
-            {run.actions.map((action) => (
-              <Button
-                key={action}
-                size="xs"
-                variant={action === "stop" ? "outline" : "secondary"}
-                disabled={sending !== null}
-                onClick={() => void send(action)}
-              >
-                {action === "pause" ? (
-                  <PauseIcon aria-hidden />
-                ) : action === "resume" ? (
-                  <PlayIcon aria-hidden />
-                ) : (
-                  <SquareIcon aria-hidden />
-                )}
-                {action === "pause" ? (
-                  <T context="verb, pauses a team run">Pause</T>
-                ) : action === "resume" ? (
-                  <T context="verb, resumes a team run">Resume</T>
-                ) : (
-                  <T context="verb, stops a team run">Stop</T>
-                )}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        {run.ended && canEditTeams && version.data != null ? (
-          <div className="flex flex-wrap gap-1.5 px-2.5">
-            <Button size="xs" variant="outline" onClick={review}>
-              <ScanSearchIcon aria-hidden />
-              <T>Review in the editor</T>
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => copy(version.data!.graph)}>
-              <CopyIcon aria-hidden />
-              <T>Copy as a new team</T>
-            </Button>
-          </div>
-        ) : null}
+        {journal}
       </div>
     </ThreadDetailsSection>
+  );
+}
+
+/**
+ * The run's graph at full size beside its journal. Only the open dialog mounts them, and the
+ * selected step is the details panel's, so both views stay on the same step.
+ */
+function TeamFlowRunDialog({
+  title,
+  status,
+  count,
+  canvas,
+  approvalNote,
+  approvalId,
+  children,
+}: {
+  readonly title: string;
+  readonly status: string;
+  readonly count: ReactNode;
+  readonly canvas: ReactNode;
+  readonly approvalNote: (onAnswer: () => void) => ReactNode;
+  readonly approvalId: string | undefined;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  const journalId = useId();
+  const [open, setOpen] = useState(false);
+  // Answering in the chat closes onto the approval card instead of this trigger.
+  const [toApproval, setToApproval] = useState(false);
+  const journalRef = useRef<HTMLElement>(null);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setToApproval(false);
+        setOpen(next);
+      }}
+    >
+      <DialogTrigger render={<Button size="xs" variant="ghost" />}>
+        <Maximize2Icon aria-hidden />
+        {gt`Expand graph`}
+      </DialogTrigger>
+      <DialogPopup
+        className="h-[min(48rem,calc(100dvh-2rem))] max-w-[min(80rem,calc(100vw-2rem))] overflow-hidden max-sm:h-[calc(100dvh-3rem)]"
+        // The journal takes focus: a step of the graph could scroll the canvas under its viewport.
+        initialFocus={() => journalRef.current?.querySelector<HTMLElement>("button") ?? true}
+        finalFocus={() => (toApproval ? approvalInChat(approvalId) : null) ?? true}
+      >
+        <div className="flex min-w-0 flex-col gap-0.5 border-b py-3 ps-4 pe-12">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <DialogTitle>{title}</DialogTitle>
+            {count}
+          </div>
+          <DialogDescription>{status}</DialogDescription>
+        </div>
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(10rem,1fr)_minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] md:grid-rows-1">
+          {canvas}
+          <section
+            ref={journalRef}
+            aria-labelledby={journalId}
+            className="flex min-h-0 flex-col gap-2 overflow-y-auto py-3 text-xs"
+          >
+            <h3 id={journalId} className="px-2.5 font-medium text-muted-foreground">
+              {gt`Run journal`}
+            </h3>
+            {approvalNote(() => {
+              setToApproval(true);
+              setOpen(false);
+            })}
+            {children}
+          </section>
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

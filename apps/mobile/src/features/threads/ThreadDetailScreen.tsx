@@ -1484,7 +1484,7 @@ function ThreadDetailBody(
               stillSendable?.() !== false &&
               // An approval that arrived during the decline would block the redirect; the draft
               // stays so the next send declines it too.
-              !currentPendingApprovals().some(
+              !approvalsForRedirect(currentPendingApprovals()).some(
                 (approval) =>
                   !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
               )

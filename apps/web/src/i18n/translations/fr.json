@@ -9845,6 +9845,7 @@
     ["version"],
     ". Vous seul voyez ce brouillon, dans cette fenêtre."
   ],
+  "08555286fe5010f7": ["Analyse de la v", ["version"]],
   "6c5204146758a3d4": ["Ouvrir ", ["team"]],
   "5fd4a84bca84c59e": ["v", ["version"], " · publiée le ", ["date"]],
   "095debbe394a4fe6": ["Restaurer ", ["team"]],
@@ -10084,7 +10085,7 @@
   "0ab970809ea57395": "Remplacer le brouillon",
   "94cac44969d95cd8": "Abandonner ce brouillon ?",
   "0c6d53e923c6f794": "Vos modifications non publiées sont remplacées par la dernière version publiée. Annuler les rétablit tant que l’éditeur est ouvert.",
-  "38b661df68eb9b92": "Cette équipe n’a jamais été publiée : le brouillon et sa discussion disparaissent définitivement.",
+  "d270d2b948449f8c": "Ce brouillon et sa discussion seront définitivement supprimés. Les versions publiées seront conservées.",
   "3e430dcce00cc19c": "Rétablir le brouillon",
   "7869c5b4fc3ef1ef": "Abandonner",
   "b55a96827aa07cd4": "L’équipe est trop grande. Supprimez des étapes ou raccourcissez les longs textes.",
@@ -11821,8 +11822,16 @@
     " dans cette exécution et propose ce qu’il faut changer."
   ],
   "215b1fedc3b1d715": "Graphe de cette exécution",
-  "90f4763406d63851": ["Impossible de charger la v", ["version"], " de cette équipe : ", ["error"]],
+  "72a77269e33644b7": [
+    "« ",
+    ["step"],
+    " » attend votre réponse. Approuvez-la ou refusez-la dans le chat."
+  ],
+  "da40fc5fcf24e4b9": "Répondre dans le chat",
   "8a255d6a768c9dd5": "Étapes de cette exécution",
+  "90f4763406d63851": ["Impossible de charger la v", ["version"], " de cette équipe : ", ["error"]],
+  "aec7232909cbdd7d": "Agrandir le graphe",
+  "11eca5b00dfb8c19": "Journal de l’exécution",
   "b41eecdce2838ddd": ["Tentatives de ", ["step"]],
   "0d5b2724c68e86f0": ["Réessayer ", ["step"]],
   "b29e8a539f3e812e": [["seconds"], " s"],

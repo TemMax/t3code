@@ -91,6 +91,8 @@ const toneOf = (node: TeamFlowNode) =>
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 2;
 const PADDING = 56;
+const COMPACT_MIN_ZOOM = 0.15;
+const COMPACT_PADDING = 20;
 
 interface Viewport {
   readonly x: number;
@@ -136,6 +138,11 @@ export interface TeamFlowCanvasProps {
   readonly className?: string;
   /** The canvas fits the graph again whenever this changes, as when a proposal is shown. */
   readonly viewKey?: string;
+  /**
+   * A small overview inside a scrolling panel: always fitted to its size, without zoom or pan,
+   * so the wheel and touch scroll the panel instead.
+   */
+  readonly compact?: boolean;
 }
 
 const center = (node: TeamFlowNode, positions: ReadonlyMap<string, TeamFlowPosition>) =>
@@ -273,6 +280,7 @@ export function TeamFlowCanvas({
   bottomEnd,
   className,
   viewKey = "",
+  compact = false,
 }: TeamFlowCanvasProps) {
   const gt = useGT();
   const scope = scopeOf(graph, subflowId);
@@ -348,11 +356,15 @@ export function TeamFlowCanvas({
   const fitViewport = (): Viewport | null => {
     if (size === null || size.width === 0 || size.height === 0) return null;
     const box = bounds();
-    const width = box.maxX - box.minX + PADDING * 2;
-    const height = box.maxY - box.minY + PADDING * 2;
+    const padding = compact ? COMPACT_PADDING : PADDING;
+    const width = box.maxX - box.minX + padding * 2;
+    const height = box.maxY - box.minY + padding * 2;
     const zoom = Math.min(
       1.1,
-      Math.max(MIN_ZOOM, Math.min(size.width / width, size.height / height)),
+      Math.max(
+        compact ? COMPACT_MIN_ZOOM : MIN_ZOOM,
+        Math.min(size.width / width, size.height / height),
+      ),
     );
     return {
       zoom,
@@ -361,8 +373,8 @@ export function TeamFlowCanvas({
     };
   };
 
-  // Fit once the canvas has a size, and again when another scope opens.
-  const fitKey = `${subflowId ?? ""}:${viewKey}`;
+  // Fit once the canvas has a size, and again when another scope opens; an overview on every resize.
+  const fitKey = `${subflowId ?? ""}:${viewKey}${compact && size !== null ? `:${size.width}x${size.height}` : ""}`;
   if (size !== null && size.width > 0 && fittedFor !== fitKey) {
     const fitted = fitViewport();
     if (fitted !== null) {
@@ -388,7 +400,7 @@ export function TeamFlowCanvas({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a wheel listener must be non-passive to keep the page from scrolling while the canvas zooms or pans
   useEffect(() => {
     const element = containerRef.current;
-    if (element === null) return;
+    if (element === null || compact) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = element.getBoundingClientRect();
@@ -414,7 +426,7 @@ export function TeamFlowCanvas({
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [compact]);
 
   const toPlane = (clientX: number, clientY: number): TeamFlowPosition => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -505,13 +517,14 @@ export function TeamFlowCanvas({
       role="group"
       aria-label={label}
       className={cn(
-        "relative isolate min-h-0 touch-none select-none overflow-hidden bg-muted/30 [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:18px_18px]",
-        pan !== null ? "cursor-grabbing" : "cursor-grab",
+        "relative isolate min-h-0 select-none overflow-hidden bg-muted/30 [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:18px_18px]",
+        compact ? "touch-auto" : "touch-none",
+        compact ? "cursor-default" : pan !== null ? "cursor-grabbing" : "cursor-grab",
         className,
       )}
       style={{ backgroundPosition: `${view.x}px ${view.y}px` }}
       onPointerDown={(event) => {
-        if (event.button !== 0 || event.target !== event.currentTarget) return;
+        if (compact || event.button !== 0 || event.target !== event.currentTarget) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         setPan({
           pointerId: event.pointerId,
@@ -530,6 +543,10 @@ export function TeamFlowCanvas({
         }
       }}
       onPointerUp={(event) => {
+        if (compact && event.button === 0 && event.target === event.currentTarget) {
+          onSelectNode?.(null);
+          return;
+        }
         if (pan === null || event.pointerId !== pan.pointerId) return;
         const moved = Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) > 4;
         setPan(null);
@@ -921,44 +938,46 @@ export function TeamFlowCanvas({
       {topEnd === undefined ? null : (
         <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">{topEnd}</div>
       )}
-      <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-0.5 rounded-lg border bg-background p-0.5 shadow-xs">
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Zoom out`}
-          onClick={() => zoomBy(1 / 1.2)}
-        >
-          <MinusIcon aria-hidden />
-        </Button>
-        <span
-          className="min-w-10 text-center text-xs tabular-nums text-muted-foreground"
-          aria-live="polite"
-        >
-          {Math.round(view.zoom * 100)}%
-        </span>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Zoom in`}
-          onClick={() => zoomBy(1.2)}
-        >
-          <PlusIcon aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Fit the graph`}
-          onClick={() => {
-            const fitted = fitViewport();
-            if (fitted !== null) setViewport(fitted);
-          }}
-        >
-          <ScanIcon aria-hidden />
-        </Button>
-      </div>
+      {compact ? null : (
+        <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-0.5 rounded-lg border bg-background p-0.5 shadow-xs">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Zoom out`}
+            onClick={() => zoomBy(1 / 1.2)}
+          >
+            <MinusIcon aria-hidden />
+          </Button>
+          <span
+            className="min-w-10 text-center text-xs tabular-nums text-muted-foreground"
+            aria-live="polite"
+          >
+            {Math.round(view.zoom * 100)}%
+          </span>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Zoom in`}
+            onClick={() => zoomBy(1.2)}
+          >
+            <PlusIcon aria-hidden />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Fit the graph`}
+            onClick={() => {
+              const fitted = fitViewport();
+              if (fitted !== null) setViewport(fitted);
+            }}
+          >
+            <ScanIcon aria-hidden />
+          </Button>
+        </div>
+      )}
       {bottomEnd === undefined ? null : (
         <div className="absolute right-2.5 bottom-2.5 z-10 flex items-center gap-1.5">
           {bottomEnd}

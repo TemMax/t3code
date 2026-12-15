@@ -39,6 +39,7 @@ import type { TeamFlowProposeReply, TeamFlowProposeRequest } from "./agent-teams
 import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
+  editTeamFlowDraft,
   ensurePublishedDraft,
   getTeamFlowDraft,
   openTeamFlowStudio,
@@ -1478,6 +1479,36 @@ describe("Team studio", () => {
       ),
     );
 
+    // The overview leaves zoom to the expanded graph, which shares the panel's selected step.
+    expect(section.getByRole("button", { name: "Zoom in" }).elements()).toEqual([]);
+    const expand = section.getByRole("button", { name: "Expand graph" });
+    await expand.click();
+    const expanded = page.getByRole("dialog", { name: "Agent team: Review crew v1" });
+    await expect.element(expanded.getByRole("button", { name: "Zoom in" })).toBeVisible();
+    const journal = expanded.getByRole("region", { name: "Run journal" });
+    await expanded.getByRole("button", { name: /^Build,/ }).click();
+    await expect
+      .element(journal.getByRole("button", { name: /^Build/, expanded: true }))
+      .toBeVisible();
+    await expect.element(journal.getByRole("button", { name: "Open step" })).toBeVisible();
+    await expect.element(journal.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    updateFakeThread(
+      flowThreadAt("waiting-approval", [
+        flowStep("start", 1, "completed"),
+        flowStep("build", 1, "completed"),
+        flowStep("review", 1, "waiting-approval"),
+      ]),
+    );
+    await expect
+      .element(journal.getByText("Review waits for you. Approve or decline it in the chat."))
+      .toBeVisible();
+    await journal.getByRole("button", { name: "Answer in the chat" }).click();
+    await expect.element(expanded).not.toBeInTheDocument();
+    await expect.element(expand).toHaveFocus();
+    await expect
+      .element(steps.getByRole("button", { name: /^Build/, expanded: true }))
+      .toBeVisible();
+
     // A failed review waits; Retry names that attempt.
     updateFakeThread(
       flowThreadAt("running", [
@@ -1522,6 +1553,8 @@ describe("Team studio", () => {
       inputs.push(input);
       return Effect.succeed({ explanation: "The review needed a second try; nothing to change." });
     }) as never);
+    const ownDraft = ensurePublishedDraft(ENVIRONMENT_ID, published);
+    editTeamFlowDraft(ownDraft, (draft) => ({ ...draft, name: "Another draft" }));
     await section.getByRole("button", { name: "Review in the editor" }).click();
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/agent-teams"));
     await expect.element(studio()).toBeVisible();
@@ -1553,7 +1586,50 @@ describe("Team studio", () => {
     ]);
     // The evidence names steps, not the threads they ran in.
     expect(JSON.stringify(inputs[0]?.evidence)).not.toContain("thread-team-flow");
+    await expect.element(studio().getByRole("button", { name: "Publish v3" })).toBeDisabled();
     await studio().getByRole("button", { name: "Close the editor" }).click();
+    await page.getByRole("button", { name: "Open Review crew", exact: true }).click();
+    await studio().getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Discard this draft" }).click();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect.element(studio()).not.toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Open Review crew", exact: true }).elements()).toEqual(
+      [],
+    );
+    expect(getTeamFlowDraft(ownDraft)?.draft.name).toBe("Another draft");
+    discardTeamFlowDraft(ownDraft);
+  });
+
+  it("warns before redirecting a provider even with a team decision first", async () => {
+    await using _environment = await install([], true, { versions: [published] });
+    updateFakeThread({
+      ...flowApproval,
+      runtimeRequests: [
+        ...(flowApproval.runtimeRequests ?? []),
+        ...(approval.runtimeRequests ?? []),
+      ],
+      items: [
+        ...flowApproval.items,
+        { ...approval.items[1]!, ordinal: 3 } as FakeThread["items"][number],
+      ],
+    });
+    const { app } = await openApp(`/${ENVIRONMENT_ID}/${flowApproval.id}`);
+    await using _app = app;
+    await expect
+      .element(page.getByRole("group", { name: "Team approval: Your approval" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText("Send a message to decline and redirect the agent"))
+      .toBeVisible();
+    await send("Skip the release script");
+    await vi.waitFor(() =>
+      expect(commandsFor(flowApproval.id)).toContainEqual(
+        expect.objectContaining({ type: "message.dispatch", text: "Skip the release script" }),
+      ),
+    );
+    expect(
+      commandsFor(flowApproval.id).filter((command) => command.type === "runtime-request.respond"),
+    ).toEqual([expect.objectContaining({ requestId: "team-approval", decision: "decline" })]);
   });
 
   it("asks only Approve or Decline for a team's approval step, naming the step", async () => {

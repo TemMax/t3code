@@ -529,7 +529,6 @@ export interface ChatComposerProps {
     readonly connection: EnvironmentConnectionPresentation;
   } | null;
 
-  activePendingApproval: PendingApproval | null;
   pendingApprovals: PendingApproval[];
   onHeldRequestIdsChange: (requestIds: ReadonlySet<string>) => void;
   pendingUserInputs: PendingUserInput[];
@@ -744,7 +743,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
-    activePendingApproval: incomingPendingApproval,
     pendingApprovals: incomingApprovals,
     onHeldRequestIdsChange,
     pendingUserInputs: incomingPendingUserInputs,
@@ -836,11 +834,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [heldRequestIds, onHeldRequestIdsChange]);
   const pendingApprovals = approvalsForRedirect(incomingApprovals);
   const activePendingApproval =
-    incomingPendingApproval &&
-    !heldRequestIds.has(incomingPendingApproval.requestId) &&
-    pendingApprovals.some((approval) => approval.requestId === incomingPendingApproval.requestId)
-      ? incomingPendingApproval
-      : null;
+    pendingApprovals.find((approval) => !heldRequestIds.has(approval.requestId)) ?? null;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
     : false;
@@ -1531,11 +1525,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
+  const followUpBehavior = isComposerApprovalState ? "steer" : settings.followUpBehavior;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;

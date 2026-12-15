@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   ProjectId,
+  RunId,
   TeamFlow,
   TeamFlowRunEvidence,
   TeamFlowVersion,
@@ -36,6 +37,7 @@ export interface TeamFlowProposal {
 
 /** A finished run the editor reviews: the assistant sees what happened, never ids or prompts. */
 export interface TeamFlowRunReview {
+  readonly runId: RunId;
   readonly evidence: TeamFlowRunEvidence;
   /** The run's project, which decides the providers the assistant may use. */
   readonly projectId?: ProjectId;
@@ -138,24 +140,20 @@ export function ensurePublishedDraft(
   return key;
 }
 
-/**
- * A draft to review a finished run of `version`. The team's own draft is used when it is still
- * that version unchanged; otherwise the review gets a draft of its own, so it never replaces
- * edits in progress.
- */
+/** A run keeps its own draft even when the team has moved on to another version. */
 export function createReviewDraft(
   environmentId: EnvironmentId,
   version: TeamFlowVersion,
   review: TeamFlowRunReview,
 ): string {
-  const own = teamFlowDraftKey(environmentId, version.id);
-  const current = sessions.get(own);
-  const fits =
-    current === undefined ||
-    (current.base?.version === version.version &&
-      !isTeamFlowDraftDirty(current) &&
-      current.proposal === null);
-  const key = fits ? own : `${environmentId}:review-${++counter}`;
+  const current = [...sessions.values()].find(
+    (session) => session.environmentId === environmentId && session.review?.runId === review.runId,
+  );
+  if (current !== undefined) {
+    update(current.key, (session) => ({ ...session, review }));
+    return current.key;
+  }
+  const key = `${environmentId}:review:${++counter}`;
   sessions.set(key, {
     key,
     environmentId,
@@ -164,7 +162,7 @@ export function createReviewDraft(
     draft: version.graph,
     past: [],
     future: [],
-    chat: fits ? (current?.chat ?? []) : [],
+    chat: [],
     proposal: null,
     review,
   });

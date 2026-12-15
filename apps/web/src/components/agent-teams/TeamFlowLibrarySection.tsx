@@ -264,7 +264,11 @@ export function TeamFlowLibrarySection({
             }
             status={
               <Badge variant="info">
-                <T context="unpublished changes to a team">Draft</T>
+                {draft.review === undefined ? (
+                  <T context="unpublished changes to a team">Draft</T>
+                ) : (
+                  gt`Review of v${{ version: draft.review.evidence.version }}`
+                )}
               </Badge>
             }
             control={
