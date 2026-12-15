@@ -48,6 +48,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
@@ -659,7 +660,7 @@ describe("DesktopWindow", () => {
     }),
   );
 
-  it.effect("asks before an unload the app holds and lets a quit through unasked", () =>
+  it.effect("keeps the draft visible when a held quit is cancelled and asks only once", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();
       const responses = [0, 1, 0];
@@ -699,7 +700,26 @@ describe("DesktopWindow", () => {
         const registration = state.teamDraftWindows.get(id)!;
         assert.isFalse(registration.dirty);
         registration.dirty = true;
+        const beforeInput = fakeWindow.webContentsListeners.get("before-input-event")!;
+        const event = { preventDefault: () => undefined };
+        const key = { key: "q", meta: true, control: false, alt: false, shift: false };
+        const armed = Promise.withResolvers<void>();
+        fakeWindow.send.mockImplementationOnce(() => armed.resolve());
+        fakeWindow.isFullScreen.mockReturnValueOnce(true);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+          vi.setSystemTime(1000);
+          beforeInput(event, { ...key, type: "keyDown", isAutoRepeat: false });
+          yield* Effect.promise(() => armed.promise);
+          vi.setSystemTime(1000 + QUIT_HOLD_DURATION_MS);
+          beforeInput(event, { ...key, type: "keyDown", isAutoRepeat: true });
+          beforeInput(event, { ...key, type: "keyUp", isAutoRepeat: false });
+        } finally {
+          vi.useRealTimers();
+        }
         assert.isFalse(DesktopState.canDiscardTeamDrafts(state, "prompt"));
+        assert.deepEqual(fakeWindow.setOpacity.mock.calls, [[0], [1]]);
+        assert.deepEqual(fakeWindow.setFullScreen.mock.calls, [[false], [true]]);
         fakeWindow.webContentsListeners.get("did-navigate")!();
         assert.isTrue(DesktopState.canDiscardTeamDrafts(state, "unattended"));
         yield* Ref.set(state.quitting, true);

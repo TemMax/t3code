@@ -254,6 +254,7 @@ Rules:
 - Connection kinds: "next" hands the result on. Several "next" from one step run in parallel; a step with several incoming "next" waits for those that ran. "return" sends work back to an earlier step when its "when" condition holds. "consult" asks a side agent and comes back; "delegate" hands a side agent a subtask. "return", "consult" and "delegate" need a "limit" from 1 to 10; "next" has none. A consulted or delegated step is an agent step off the main path and consults no one itself. "next" connections never loop.
 - Every step is reachable from the entry, and every path ends at an output.
 - context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"). Only steps with an agent have context.
+- For "selected", list only results guaranteed to exist when this step starts. A join can read both parallel checks that always run. Exclude any result a router can skip on the way to this step.
 - runtimeMode is one of "approval-required", "auto-accept-edits", "auto", "full-access"; without it the agent gets the parent thread's mode. workspace is "thread" or "isolated" (its own worktree).
 - At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.`;
 

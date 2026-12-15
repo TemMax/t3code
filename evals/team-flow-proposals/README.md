@@ -14,7 +14,7 @@ pnpm team-flow-proposals --model gpt-6-luna --out runs/flows-luna --case detach-
 - Flags: `--model <id>`, `--out <dir>`, `--samples <n>` (default 3), `--case <id>` (repeatable).
 - A sample fails when T3 would refuse the reply (invalid graph, a looser mode, another worktree, an unoffered model), when it proposes a graph where the case wants none or the reverse, or when the graph misses what the case checks. A case fails when half or more of its samples fail.
 - Writes `results.json` and `summary.txt`.
-- Cost: 6 cases times the sample count of calls with a prompt of a few thousand tokens, on the cheapest model.
+- Cost: 7 cases times the sample count of calls with a prompt of a few thousand tokens, on the cheapest model.
 
 ## Add a case
 

@@ -66,6 +66,23 @@ describe("gradeSample", () => {
     expect(gradeSample(entry, input, reply()).pass).toBe(false);
   });
 
+  it("selects only the result guaranteed on both routes without changing the branches", () => {
+    const { entry, input } = caseFor("select-after-router");
+    const draft = input.graph!;
+    const select = (inputs: ReadonlyArray<string>): TeamFlow => ({
+      ...draft,
+      nodes: draft.nodes.map((node) =>
+        node.id === "check" ? { ...node, context: "selected", inputs } : node,
+      ),
+    });
+    expect(gradeSample(entry, input, reply(select(["build"]))).pass).toBe(true);
+    expect(gradeSample(entry, input, reply(select(["build", "review"]))).reason).toMatch(
+      /^invalid-reply/,
+    );
+    expect(gradeSample(entry, input, reply(draft)).pass).toBe(false);
+    expect(buildTeamFlowProposalPrompt(input)).toContain("a router can skip");
+  });
+
   it("fails a change proposed in answer to a question", () => {
     const { entry, input } = caseFor("question-control");
     expect(gradeSample(entry, input, reply(undefined, "Approve asks you.")).pass).toBe(true);

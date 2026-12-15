@@ -125,6 +125,33 @@ export const cases: ReadonlyArray<Case> = [
     }),
   },
   {
+    id: "select-after-router",
+    source: "PR #64 review, cycle 2. A router can skip Review before Check.",
+    graph: "required",
+    selectedInputs: { nodeId: "check", inputs: ["build"] },
+    input: (assistant) => {
+      const team = draft(assistant);
+      return {
+        request:
+          "Set Check to read only results from Build and Review that are guaranteed to be available on every run. Keep both routes and all connections intact.",
+        modelSelection: assistant,
+        graph: {
+          ...team,
+          nodes: [
+            ...team.nodes,
+            { id: "route", name: "Needs review?", kind: "router", agentId: "reviewer" },
+          ],
+          edges: [
+            ...team.edges.filter((edge) => edge.from !== "build"),
+            { from: "build", to: "route", kind: "next" },
+            { from: "route", to: "review", kind: "next", when: "yes" },
+            { from: "route", to: "check", kind: "next", when: "no" },
+          ],
+        },
+      };
+    },
+  },
+  {
     id: "question-control",
     source: `${PROTOTYPE}: control, a question changes nothing`,
     graph: "none",

@@ -335,13 +335,15 @@ function concealPendingQuitWindow(
     Electron.BrowserWindow,
     "isDestroyed" | "isFullScreen" | "setFullScreen" | "setOpacity"
   >,
-): void {
+) {
   if (window.isDestroyed()) return;
-  if (window.isFullScreen()) {
+  const fullScreen = window.isFullScreen();
+  if (fullScreen) {
     window.setFullScreen(false);
   }
   // Linux lacks Electron window opacity; release-gated quits remain visible there.
   window.setOpacity(0);
+  return { fullScreen };
 }
 
 function getWindowTitleBarOptions(
@@ -872,6 +874,7 @@ export const make = Effect.gen(function* () {
       }
     });
 
+    let concealedForQuit: { fullScreen: boolean } | undefined;
     const quitShortcutHandler = makeQuitShortcutHandler({
       platform: environment.platform,
       getMode: () =>
@@ -890,7 +893,9 @@ export const make = Effect.gen(function* () {
         }
       },
       // Hold focus until shortcut release so remaining repeats cannot reach the next app.
-      concealWindow: () => concealPendingQuitWindow(window),
+      concealWindow: () => {
+        concealedForQuit = concealPendingQuitWindow(window);
+      },
       quit: () => {
         void runPromise(electronApp.quit);
       },
@@ -1031,6 +1036,10 @@ export const make = Effect.gen(function* () {
       Effect.runSyncWith(context)(
         Effect.gen(function* () {
           if (window.isDestroyed() || (yield* Ref.get(desktopState.quitting))) return true;
+          // A held quit hides the window until key-up. Restore it before presenting its sheet.
+          const concealed = concealedForQuit;
+          concealedForQuit = undefined;
+          if (concealed) window.setOpacity(1);
           if (window.isMinimized()) window.restore();
           if (!window.isVisible()) window.show();
           const response = yield* electronDialog.showMessageBoxSync(
@@ -1049,6 +1058,13 @@ export const make = Effect.gen(function* () {
             // A box owned by the window took no mouse input on Windows.
             environment.platform === "win32" ? undefined : window,
           );
+          if (
+            response !== 1 &&
+            concealed?.fullScreen &&
+            !window.isDestroyed() &&
+            !window.isFullScreen()
+          )
+            window.setFullScreen(true);
           return response === 1;
         }).pipe(
           Effect.catchCause((cause) =>

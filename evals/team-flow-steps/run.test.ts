@@ -14,7 +14,7 @@ describe("cases", () => {
     },
   );
 
-  it("offers the wanted route in the schema, and none once it is used up", () => {
+  it("offers the requested routes in the schema and warns about a used-up consultation", () => {
     for (const entry of cases) {
       const { schema } = stepView(entry);
       const properties = schema.properties as Record<string, unknown>;

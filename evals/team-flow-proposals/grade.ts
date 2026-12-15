@@ -16,6 +16,7 @@ export interface Expectation {
   readonly parallelFrom?: string;
   /** An approval step the draft had is still there. */
   readonly keepsApproval?: boolean;
+  readonly selectedInputs?: { readonly nodeId: string; readonly inputs: ReadonlyArray<string> };
   /** One step gets its own copy of a shared agent with the offered model; another keeps it. */
   readonly detach?: {
     readonly nodeId: string;
@@ -53,6 +54,31 @@ const graphProblem = (
     !graph.nodes.some((node) => node.kind === "approval")
   )
     return "the approval step was removed";
+  if (expected.selectedInputs !== undefined) {
+    const { nodeId, inputs } = expected.selectedInputs;
+    const node = graph.nodes.find((step) => step.id === nodeId);
+    if (
+      node?.context !== "selected" ||
+      node.inputs?.length !== inputs.length ||
+      !inputs.every((id) => node.inputs?.includes(id))
+    )
+      return `${nodeId} must select only the guaranteed inputs`;
+    const previous = input.graph?.edges ?? [];
+    if (
+      previous.length !== graph.edges.length ||
+      previous.some(
+        (edge) =>
+          !graph.edges.some(
+            (next) =>
+              next.from === edge.from &&
+              next.to === edge.to &&
+              next.kind === edge.kind &&
+              next.when === edge.when,
+          ),
+      )
+    )
+      return "the route changed";
+  }
   if (expected.detach !== undefined) {
     const { nodeId, sharedAgentId, otherNodeId } = expected.detach;
     const node = graph.nodes.find((candidate) => candidate.id === nodeId);

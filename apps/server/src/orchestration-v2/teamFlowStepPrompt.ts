@@ -45,9 +45,12 @@ function teamFlowStepRoutes(
           (use.subflowPath ?? []).join("/") === path.join("/"),
       )?.used ?? 0;
     const remaining = Math.max(0, limit - used);
-    return remaining === 0
-      ? `None of its ${limit} left in this run, so it would be refused: finish without it.`
-      : `${remaining} of ${limit} left in this run.`;
+    if (remaining > 0) return `${remaining} of ${limit} left in this run.`;
+    const consequence =
+      edge.kind === "return"
+        ? "Sending work back again pauses the run for a person."
+        : "Another request will be refused.";
+    return `None of its ${limit} left in this run. ${consequence} Finish without it.`;
   };
   const describe = (edge: TeamFlowEdge) => {
     const target = scope.nodes.find((candidate) => candidate.id === edge.to);

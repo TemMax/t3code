@@ -430,6 +430,7 @@ describe("TeamFlowRuntime", () => {
         assert.include(rereview.input.prompt, "Built v2 with the new flag.");
         assert.include(rereview.input.prompt, "Tests pass.", "the untouched branch is read again");
         assert.include(rereview.input.prompt, "None of its 1 left in this run");
+        assert.include(rereview.input.prompt, "pauses the run for a person");
         yield* answer(rereview, { result: "Ship it.", returnTo: "build" });
         yield* quiet.awaitIdle;
 
