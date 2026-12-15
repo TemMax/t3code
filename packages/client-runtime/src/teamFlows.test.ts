@@ -236,6 +236,19 @@ describe("team flow usage", () => {
   });
 
   it("marks totals partial for a missing first turn, unreported counters and old token counts", () => {
+    const empty = attempt("build", 1, { usage: {} });
+    const reported = attempt("review", 1, { usage: claude });
+    for (const steps of [
+      [empty, reported],
+      [reported, empty],
+    ]) {
+      expect(teamFlowRunUsage(progress(steps), graph)).toEqual({ usage: claude, partial: true });
+    }
+    expect(teamFlowAttemptUsage({ ...empty, tokens: 10 }, "model")).toEqual({
+      usage: {},
+      legacyTokens: 10,
+      partial: false,
+    });
     expect(
       teamFlowRunUsage(
         progress([
@@ -307,12 +320,19 @@ describe("team flow usage", () => {
           attempt("build", 1, { status: "failed" }),
           attempt("review", 1),
           attempt("build", 2, { status: "running" }),
+          attempt("inner", 1, { key: "sub#1/inner#1", subflowPath: ["sub"] }),
+          attempt("inner", 1, { key: "sub#2/inner#1", subflowPath: ["sub"] }),
         ]),
       },
     ]);
     const build = run?.steps.find((step) => step.nodeId === "build");
     expect(build?.attempt).toBe(2);
     expect(build?.attempts.map((step) => step.key)).toEqual(["build#1", "build#2"]);
+    const inner = run?.steps.find((step) => step.nodeId === "inner");
+    expect(inner?.attempt).toBe(2);
+    expect(inner?.attempts.map((step) => step.attempt)).toEqual([1, 2]);
+    expect(inner?.key).toBe("sub#2/inner#1");
+    expect(run?.progress.steps.at(-1)?.attempt).toBe(1);
   });
 });
 

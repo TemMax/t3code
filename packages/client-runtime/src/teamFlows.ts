@@ -347,10 +347,12 @@ function teamFlowRunView(
   const attempts = new Map<string, Map<string, TeamFlowStepProgress>>();
   for (const step of progress.steps) {
     const id = [...(step.subflowPath ?? []), step.nodeId].join("/");
-    // Attempts restart at one when a subflow runs again. The last entry is the current one.
-    latest.set(id, step);
     const byKey = attempts.get(id) ?? new Map<string, TeamFlowStepProgress>();
-    byKey.set(step.key, step);
+    // Number the row across subflow retries. The original key still identifies the actual turn.
+    const ordinal = byKey.get(step.key)?.attempt ?? Math.max(step.attempt, byKey.size + 1);
+    const row = ordinal === step.attempt ? step : { ...step, attempt: ordinal };
+    latest.set(id, row);
+    byKey.set(step.key, row);
     attempts.set(id, byKey);
   }
   const steps = [...latest].map(([id, step]): TeamFlowStepRow => ({
@@ -454,7 +456,9 @@ export function teamFlowAttemptUsage(
   if (work === "script") return { usage: SCRIPT_USAGE, partial: false };
   // `usage` covers every turn of the attempt, so `tokens` beside it would count them twice.
   if (attempt.usage !== undefined) {
-    return { usage: withoutPartial(attempt.usage), partial: attempt.usage.partial === true };
+    const usage = withoutPartial(attempt.usage);
+    if (Object.keys(usage).length > 0) return { usage, partial: attempt.usage.partial === true };
+    if (attempt.tokens === undefined) return { usage, partial: true };
   }
   if (attempt.tokens !== undefined) {
     return { usage: {}, legacyTokens: attempt.tokens, partial: false };
