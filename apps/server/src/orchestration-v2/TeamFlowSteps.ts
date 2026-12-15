@@ -95,7 +95,10 @@ function teamFlowTurnUsage(
         ? {}
         : { cacheCreationTokens: usage.cacheCreationTokens }),
       ...(usage.requests === undefined ? {} : { requests: usage.requests }),
-      ...(usage.usageStatus !== "complete" || usage.hasSubagents || usage.otherUsage !== undefined
+      ...(usage.usageStatus !== "complete" ||
+      usage.hasSubagents ||
+      (usage.otherUsage?.inputTokens ?? 0) > 0 ||
+      (usage.otherUsage?.outputTokens ?? 0) > 0
         ? { partial: true }
         : {}),
     };
