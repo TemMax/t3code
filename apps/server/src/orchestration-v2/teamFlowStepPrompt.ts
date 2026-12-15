@@ -136,6 +136,11 @@ export function teamFlowStepPrompt(input: {
   const skills = textOnly ? "" : (agent.skills ?? []).map((skill) => `$${skill}`).join(" ");
   const lines: string[] = [];
   if (skills !== "") lines.push(skills, "");
+  if (textOnly) {
+    lines.push(TEXT_ONLY, "");
+    const instructions = agent.instructions?.trim();
+    if (instructions) lines.push("Your instructions:", instructions, "");
+  }
   if (step.callerKey !== undefined) {
     const caller = state.steps.find((candidate) => candidate.key === step.callerKey);
     const callerNode = caller === undefined ? undefined : teamFlowNodeOf(graph, caller);
@@ -151,12 +156,6 @@ export function teamFlowStepPrompt(input: {
   lines.push(
     `You are "${agent.name}", doing the step "${node.name}" of the team flow "${graph.name}".`,
   );
-  if (textOnly) {
-    lines.push("", TEXT_ONLY);
-    const instructions = agent.instructions?.trim();
-    if (instructions !== undefined && instructions !== "")
-      lines.push("", "Your instructions:", instructions);
-  }
   if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
   if (node.kind === "router") lines.push("", "Decide which branch the work takes next.");
   if (state.request !== undefined && node.context !== "selected") {

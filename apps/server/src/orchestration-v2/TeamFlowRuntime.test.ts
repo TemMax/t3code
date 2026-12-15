@@ -320,6 +320,12 @@ const flows: Record<string, TeamFlow> = {
   missing: missingModel,
   plain,
   compact,
+  consultText: {
+    ...consulting,
+    agents: agents.map((a) =>
+      a.id === "reviewer" ? { ...a, execution: "text", instructions: "Respond in Finnish." } : a,
+    ),
+  },
   stale,
   judged,
 };
@@ -695,6 +701,34 @@ describe("TeamFlowRuntime", () => {
           done.messages.findLast((message) => message.role === "assistant")?.text,
           "Release notes.\n\nApproved: Go.",
         );
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("includes the text-only expert's own instructions only in its consultation", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("ask-text", "consultText", "Plan.");
+        yield* runtime.reconcile(threadId, runId);
+        const build = script.started[0]!;
+        assert.notInclude(build.input.prompt, "Respond in Finnish.");
+        yield* answer(build, { result: "", consult: { to: "ask", question: "Which port?" } });
+        yield* quiet.awaitIdle;
+        const ask = script.asked[0]!;
+        assert.include(ask.request.prompt, "Which port?");
+        assert.include(ask.request.prompt, "Respond in Finnish.");
+        assert.notInclude(ask.request.prompt, SECRET);
+        yield* Deferred.succeed(ask.reply, { text: "Portti 8080." });
+        yield* quiet.awaitIdle;
+        const resume = script.started[1]!;
+        assert.include(resume.input.prompt, "Portti 8080.");
+        assert.notInclude(resume.input.prompt, "Respond in Finnish.");
+        yield* answer(resume, { result: "8080." });
+        yield* quiet.awaitIdle;
+        assert.equal((yield* readRun(threadId, runId)).status, "completed");
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
