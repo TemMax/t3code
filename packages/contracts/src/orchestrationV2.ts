@@ -1055,7 +1055,7 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   /** On a consult or delegate call: the step that made it, and how. */
   callerKey: Schema.optional(TeamFlowStepKey),
   callKind: Schema.optional(Schema.Literals(["consult", "delegate"])),
-  /** What a call or a subflow was handed. */
+  /** What a call or subflow was handed, or the summary for a fresh agent session. */
   input: Schema.optional(TeamFlowText),
   /** Why this attempt runs again: the step that sent the work back, and what it said. */
   feedback: Schema.optional(TeamFlowText),
@@ -1069,8 +1069,8 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   result: Schema.optional(TeamFlowText),
   threadId: Schema.optional(ThreadId),
   /**
-   * The turn the step waits for. A script or text-only step has no thread: this is the id of its
-   * launch, recorded before it starts, so a restart can tell it was under way.
+   * The turn the step waits for. Scripts, text-only steps and compact handoffs use a launch id
+   * recorded before work starts, so a restart can tell what was under way.
    */
   turnId: Schema.optional(RunId),
   startedAt: Schema.optional(IsoDateTime),
@@ -1144,16 +1144,15 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
   }),
   /**
-   * A step's work started. A full agent's step names its thread and turn. A script or text-only
-   * step has no thread and names a fresh launch id as `turnId`; the runtime applies this before it
-   * starts the work, so a restart never runs it again on its own.
+   * A full agent names its thread and turn. For a script, text answer or compact handoff,
+   * the runtime records the launch id before starting work to avoid repeats after a restart.
    */
   Schema.Struct({
     type: Schema.Literal("launched"),
     key: TeamFlowStepKey,
     threadId: Schema.optional(ThreadId),
     turnId: RunId,
-    /** Model work done for the step before its turn: a compact step's summary of its source. */
+    /** Any model usage supplied with the start, excluding work already recorded on this step. */
     usage: Schema.optional(TeamFlowUsage),
   }),
   Schema.Struct({

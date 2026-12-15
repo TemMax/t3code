@@ -409,8 +409,8 @@ export function teamFlowStepsRunning(
 }
 
 /**
- * Running script and text-only steps: work the runtime does itself, without a thread, known by
- * the launch id `turnId`. After a restart nothing does it any more.
+ * Scripts, text-only answers and handoff summaries run without a thread. Their launch id
+ * tells recovery which work was interrupted.
  */
 export function teamFlowStepsExecuting(
   state: OrchestrationV2TeamFlowRunState,
@@ -423,8 +423,7 @@ export function teamFlowStepsExecuting(
       step.status === "running" &&
       step.turnId !== undefined &&
       step.threadId === undefined &&
-      step.waitingOn === undefined &&
-      teamFlowStepExecution(graph, step) !== "thread",
+      step.waitingOn === undefined,
   );
 }
 
@@ -979,6 +978,18 @@ class Run {
     if (outcome.tokens !== undefined)
       step.tokens = Math.min(Number.MAX_SAFE_INTEGER, (step.tokens ?? 0) + outcome.tokens);
     const result = clip(outcome.result, TEXT_MAX);
+    // A compact handoff runs before the receiving thread exists. Keep the summary private
+    // and record its usage before a pause or restart can separate it from the agent's turn.
+    if (
+      node.context === "compact" &&
+      step.threadId === undefined &&
+      teamFlowStepExecution(this.graph, step) === "thread"
+    ) {
+      step.input = result;
+      step.status = "pending";
+      delete step.turnId;
+      return;
+    }
     if (node.kind === "script") {
       // A script's output is data for the next steps: it never picks a route, a call or a return.
       Object.assign(step, { status: "completed", result, completedAt: this.now });
@@ -1248,9 +1259,16 @@ export function applyTeamFlowInput(
       if (step === undefined || !step.current || step.status !== "pending")
         return rejected(`Step ${input.key} is not waiting to start.`);
       const execution = teamFlowStepExecution(graph, step);
+      const node = teamFlowNodeOf(graph, step);
       switch (execution) {
         case "thread":
-          if (input.threadId === undefined)
+          if (
+            input.threadId === undefined &&
+            (node?.context !== "compact" ||
+              step.input !== undefined ||
+              step.callerKey !== undefined ||
+              step.threadId !== undefined)
+          )
             return rejected(`Step ${input.key} runs a full agent, which needs its thread.`);
           break;
         case "text":
@@ -1271,7 +1289,6 @@ export function applyTeamFlowInput(
       });
       if (input.usage !== undefined) step.usage = addTeamFlowUsage(step.usage, input.usage);
       delete step.resume;
-      const node = teamFlowNodeOf(graph, step);
       if (input.threadId !== undefined && node?.agentId !== undefined) {
         state.agentThreads = [
           ...state.agentThreads.filter((entry) => entry.agentId !== node.agentId),

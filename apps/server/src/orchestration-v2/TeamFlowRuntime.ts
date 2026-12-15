@@ -178,12 +178,6 @@ const make = Effect.gen(function* () {
   const watchers = yield* FiberSet.make<void, never>();
   // A script or text answer under way in this process, by its step attempt.
   const executing = yield* FiberMap.make<string, void, never>();
-  // A compact step's summary, written before its turn starts.
-  const handoffs = new Map<
-    string,
-    { readonly from: string; readonly summary: string; readonly usage: TeamFlowUsage }
-  >();
-  const preparing = new Set<string>();
   const quiescence = yield* Quiescence;
   const watched = new Set<string>();
   const retryingStops = new Set<RunId>();
@@ -347,6 +341,7 @@ const make = Effect.gen(function* () {
     // A consulted agent answers where it already worked, with what it knows.
     if (step.callerKey !== undefined) return agentThread;
     if (node.context === "continue") return agentThread;
+    if (node.context === "compact" || node.context === "from-step") return undefined;
     if (step.feedback !== undefined && node.context !== "fresh") {
       return state.steps.findLast(
         (candidate) =>
@@ -528,60 +523,6 @@ const make = Effect.gen(function* () {
       );
   });
 
-  /** Writes a compact step's summary of its source, outside the run's lock, then launches it. */
-  const summarize = Effect.fn("TeamFlowRuntime.summarize")(function* (
-    run: OrchestrationV2Run,
-    state: OrchestrationV2TeamFlowRunState,
-    graph: TeamFlow,
-    thread: OrchestrationV2AppThread,
-    step: OrchestrationV2TeamFlowStep,
-    node: TeamFlowNode,
-    agent: TeamFlowAgent,
-    source: OrchestrationV2TeamFlowStep,
-  ) {
-    const key = workKey(run, step);
-    if (preparing.has(key)) return;
-    preparing.add(key);
-    const from = teamFlowNodeOf(graph, source)?.name ?? source.nodeId;
-    yield* FiberMap.run(
-      executing,
-      `${key}|summary`,
-      quiescence
-        .waiting(
-          execution.answer({
-            projectId: thread.projectId,
-            modelSelection: agent.modelSelection,
-            prompt: teamFlowCompactPrompt({ graph, state, source, next: node }),
-          }),
-        )
-        .pipe(
-          Effect.flatMap((summary) =>
-            Effect.sync(() => {
-              handoffs.set(key, {
-                from,
-                summary: summary.text,
-                usage: summary.usage ?? { partial: true },
-              });
-            }),
-          ),
-          Effect.catch((error) =>
-            fail(
-              run,
-              state,
-              `Step "${node.name}" could not summarize "${from}": ${error.reason}`,
-            ).pipe(Effect.asVoid),
-          ),
-          Effect.ensuring(Effect.sync(() => preparing.delete(key))),
-          Effect.andThen(
-            FiberSet.run(watchers, reconcile(run.threadId, run.id).pipe(quiescence.busy)),
-          ),
-          Effect.asVoid,
-          quiescence.busy,
-        ),
-      { onlyIfMissing: true },
-    );
-  });
-
   /** Records a threadless launch before its work starts, so a restart never runs it again. */
   const recordLaunch = (run: OrchestrationV2Run, step: OrchestrationV2TeamFlowStep) => {
     const turnId = RunId.make(`team-flow-work:${run.id}:${step.key}`);
@@ -682,7 +623,7 @@ const make = Effect.gen(function* () {
         return {
           ok: false as const,
           error: reply.failure.reason,
-          ...(spent === undefined ? {} : { usage: spent }),
+          ...(spent === undefined ? {} : { usage: { ...spent, partial: true } }),
         };
       const usage =
         spent === undefined ? reply.success.usage : addTeamFlowUsage(spent, reply.success.usage);
@@ -717,7 +658,6 @@ const make = Effect.gen(function* () {
       return yield* launchText(run, state, graph, thread, step, node, agent);
 
     let continueIn = threadFor(state, step, node, agent);
-    let launchUsage: TeamFlowUsage | undefined;
     let handoff: { readonly from: string; readonly summary: string } | undefined;
     const fromSource = continueIn === undefined && step.callerKey === undefined;
     if (fromSource && node.context === "from-step") {
@@ -731,11 +671,34 @@ const make = Effect.gen(function* () {
       const source = found.source;
       if (source === undefined)
         return yield* fail(run, state, `Step "${node.name}" names no step to go on from.`);
-      const prepared = handoffs.get(workKey(run, step));
-      if (prepared === undefined)
-        return yield* summarize(run, state, graph, thread, step, node, agent, source);
-      handoff = { from: prepared.from, summary: prepared.summary };
-      launchUsage = prepared.usage;
+      const from = teamFlowNodeOf(graph, source)?.name ?? source.nodeId;
+      if (step.input === undefined) {
+        const turnId = yield* recordLaunch(run, step);
+        if (turnId === undefined) return;
+        return yield* execute(
+          run,
+          step,
+          turnId,
+          execution
+            .answer({
+              projectId: thread.projectId,
+              modelSelection: agent.modelSelection,
+              prompt: teamFlowCompactPrompt({ graph, state, source, next: node }),
+            })
+            .pipe(
+              Effect.map(({ text, usage }) =>
+                answered({ ok: true, result: text, ...(usage === undefined ? {} : { usage }) }),
+              ),
+              Effect.catch((error) =>
+                Effect.succeed<Outcome>({
+                  ok: false,
+                  error: `Could not summarize "${from}": ${error.reason}`,
+                }),
+              ),
+            ),
+        );
+      }
+      handoff = { from, summary: step.input };
     }
     const transcript =
       node.context === "thread" && continueIn === undefined && step.callerKey === undefined
@@ -789,9 +752,7 @@ const make = Effect.gen(function* () {
       key: step.key,
       threadId: turn.threadId,
       turnId: turn.turnId,
-      ...(launchUsage === undefined ? {} : { usage: launchUsage }),
     });
-    handoffs.delete(workKey(run, step));
     // The run moved on while the turn started, so nothing will read what it returns.
     if (!recorded) {
       const latest = yield* projections.getRun(run.threadId, run.id).pipe(Effect.orDie);
@@ -844,8 +805,6 @@ const make = Effect.gen(function* () {
       }
       const ended =
         state.status === "completed" || state.status === "failed" || state.status === "cancelled";
-      if (ended)
-        for (const key of handoffs.keys()) if (key.startsWith(`${run.id}|`)) handoffs.delete(key);
       if (!isActive(run)) {
         if (!ended) {
           yield* apply(run, `team-flow:${run.id}:settle`, { type: "settle" });

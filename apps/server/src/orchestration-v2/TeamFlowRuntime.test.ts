@@ -1235,6 +1235,90 @@ describe("TeamFlowRuntime", () => {
     ).pipe(Effect.provide(layerHarness)),
   );
 
+  it.effect("stops a pending summary before the receiving thread starts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("stop-summary", "compact", "Research it.");
+        yield* runtime.reconcile(threadId, runId);
+        yield* answer(script.started[0]!, { result: "Found a bug." });
+        yield* quiet.awaitIdle;
+        const summary = script.asked[0]!;
+        const intake = yield* intakeFor;
+        yield* intake({ type: "team-flow.control", action: "stop" }, threadId, runId, true);
+        yield* runtime.reconcile(threadId, runId);
+        yield* quiet.awaitIdle;
+        assert.deepEqual(script.abandoned, [summary.request]);
+        assert.lengthOf(script.started, 1);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("retries a failed handoff and keeps the summary across a paused restart", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const intake = yield* intakeFor;
+        const { threadId, runId } = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* buildRuntime(script, quiet);
+            const sent = yield* send("retry-summary", "compact", "Research it.");
+            const { threadId, runId } = sent;
+            yield* runtime.reconcile(threadId, runId);
+            yield* answer(script.started[0]!, { result: "Found a bug." });
+            yield* quiet.awaitIdle;
+            yield* Deferred.fail(
+              script.asked[0]!.reply,
+              new TeamFlowExecutionError({ reason: "Temporarily unavailable." }),
+            );
+            yield* quiet.awaitIdle;
+            const failed = yield* readRun(threadId, runId);
+            assert.equal(failed.teamFlow?.status, "paused");
+            assert.equal(stepStatus(failed)["write#1"], "failed");
+            yield* intake(
+              { type: "team-flow.control", action: "retry", stepKey: "write#1" },
+              threadId,
+              runId,
+              true,
+            );
+            yield* runtime.reconcile(threadId, runId);
+            yield* quiet.awaitIdle;
+            yield* intake({ type: "team-flow.control", action: "pause" }, threadId, runId, true);
+            yield* Deferred.succeed(script.asked[1]!.reply, {
+              text: "Summary for the next turn.",
+              usage: { requests: 1 },
+            });
+            yield* quiet.awaitIdle;
+            const paused = yield* readRun(threadId, runId);
+            assert.lengthOf(script.started, 1);
+            assert.notInclude(JSON.stringify(paused.teamFlow), "Summary for the next turn.");
+            return sent;
+          }),
+        );
+        const runtime = yield* buildRuntime(script, quiet);
+        yield* runtime.resume;
+        yield* intake({ type: "team-flow.control", action: "resume" }, threadId, runId, true);
+        yield* runtime.reconcile(threadId, runId);
+        yield* quiet.awaitIdle;
+        assert.lengthOf(script.asked, 2, "a completed summary is never generated again");
+        const write = script.started[1]!;
+        assert.include(write.input.prompt, "Summary for the next turn.");
+        yield* Deferred.succeed(write.answer, {
+          ending: "completed",
+          reply: "Fixed.",
+          usage: { requests: 1 },
+        });
+        yield* quiet.awaitIdle;
+        const done = yield* readRun(threadId, runId);
+        assert.equal(done.status, "completed");
+        assert.equal(done.teamFlow?.steps.find((s) => s.key === "write#2")?.usage?.requests, 2);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
   it.effect("refuses a from-step session that went on with other work", () =>
     Effect.scoped(
       Effect.gen(function* () {
