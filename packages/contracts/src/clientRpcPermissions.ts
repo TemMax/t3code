@@ -36,6 +36,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.promptStashPut]: AuthOrchestrationOperateScope,
   [WS_METHODS.promptStashTake]: AuthOrchestrationOperateScope,
   [WS_METHODS.promptStashRemove]: AuthOrchestrationOperateScope,
+  // Publishing changes what a thread that picks the team runs, as saving a named team does. The
+  // server also requires a person's session, since an agent's token can hold this scope.
+  [WS_METHODS.teamFlowsPublish]: AuthSettingsWriteScope,
+  [WS_METHODS.teamFlowsArchive]: AuthSettingsWriteScope,
+  [WS_METHODS.teamFlowsRestore]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // Listing models spends the stored API key, so only those who can choose a model may.

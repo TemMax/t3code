@@ -42,6 +42,8 @@ export interface ServerDerivedPaths {
   readonly settingsPath: string;
   readonly clientProfilePath: string;
   readonly promptStashDir: string;
+  /** Published team graphs: one folder per team, one file per version, never rewritten. */
+  readonly teamFlowsDir: string;
   readonly environmentThemesDir: string;
   readonly providerStatusCacheDir: string;
   readonly worktreesDir: string;
@@ -168,6 +170,7 @@ export const deriveServerPaths = Effect.fn(function* (
     settingsPath: join(stateDir, "settings.json"),
     clientProfilePath: join(stateDir, "client-profile.json"),
     promptStashDir: join(stateDir, "prompt-stash"),
+    teamFlowsDir: join(stateDir, "team-flows"),
     environmentThemesDir: join(stateDir, "themes"),
     providerStatusCacheDir,
     worktreesDir: join(baseDir, "worktrees"),

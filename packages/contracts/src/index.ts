@@ -9,6 +9,7 @@ export * from "./auth.ts";
 export * from "./environment.ts";
 export * from "./clientProfile.ts";
 export * from "./promptStash.ts";
+export * from "./teamFlow.ts";
 export * from "./environmentHttp.ts";
 export * from "./relayClient.ts";
 export * from "./desktopBootstrap.ts";

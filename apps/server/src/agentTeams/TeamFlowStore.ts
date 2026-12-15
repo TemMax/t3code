@@ -1,0 +1,457 @@
+import {
+  MAX_TEAM_FLOW_JSON_BYTES,
+  MAX_TEAM_FLOW_VERSIONS,
+  MAX_TEAM_FLOWS,
+  TeamFlowError,
+  TeamFlowVersion,
+  isManagedSettingPath,
+  teamFlowPick,
+  validateTeamFlow,
+  type TeamFlowCatalogEvent,
+  type TeamFlowHistoryResult,
+  type TeamFlowPublishInput,
+  type TeamFlowPublishResult,
+  type TeamFlowSummary,
+  type TeamFlowVersionInfo,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+
+/** Who asks for a write. Only a session a person signed in or paired may publish or archive. */
+export interface TeamFlowWriter {
+  readonly person?: true;
+}
+
+const VERSION_FILE = /^v([0-9]{6,9})\.json$/;
+const ARCHIVE_FILE = "archive.json";
+const FLOW_DIR = /^[A-Za-z0-9_-]{1,40}$/;
+
+const VersionFileJson = Schema.fromJsonString(
+  Schema.Struct({ format: Schema.Literal(1), version: TeamFlowVersion }),
+);
+const ArchiveFileJson = Schema.fromJsonString(
+  Schema.Struct({ format: Schema.Literal(1), archivedAt: Schema.NullOr(Schema.String) }),
+);
+const decodeVersionFile = Schema.decodeUnknownEffect(VersionFileJson);
+const encodeVersionFile = Schema.encodeEffect(VersionFileJson);
+const decodeArchiveFile = Schema.decodeUnknownEffect(ArchiveFileJson);
+const encodeArchiveFile = Schema.encodeEffect(ArchiveFileJson);
+
+interface FlowIndex {
+  readonly id: string;
+  /** Every version number on disk, readable or not, so a damaged file is never written over. */
+  readonly versions: ReadonlyMap<number, TeamFlowVersionInfo | undefined>;
+  readonly latest: TeamFlowVersionInfo;
+  readonly archivedAt: string | null;
+}
+
+const randomToken = (bytes: number) =>
+  Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url");
+
+const versionFileName = (version: number) => `v${String(version).padStart(6, "0")}.json`;
+
+const toSummary = (flow: FlowIndex): TeamFlowSummary => ({
+  id: flow.id,
+  name: flow.latest.name,
+  version: flow.latest.version,
+  publishedAt: flow.latest.publishedAt,
+  archivedAt: flow.archivedAt,
+});
+
+const storageError = (error: { readonly message: string }) =>
+  new TeamFlowError({ reason: "storage", detail: error.message });
+
+const notFound = (id: string, version?: number) =>
+  new TeamFlowError({
+    reason: "not-found",
+    detail: version === undefined ? `No team ${id}.` : `No version ${version} of team ${id}.`,
+  });
+
+const isAlreadyExists = (error: PlatformError.PlatformError) =>
+  error.reason._tag === "AlreadyExists" ||
+  (error.reason.cause as NodeJS.ErrnoException | undefined)?.code === "EEXIST";
+
+export class TeamFlowStore extends Context.Service<
+  TeamFlowStore,
+  {
+    /** Every team, archived ones included, newest publication first. */
+    readonly list: Effect.Effect<ReadonlyArray<TeamFlowSummary>, TeamFlowError>;
+    /** A published version; it never changes and stays readable after archiving. */
+    readonly get: (id: string, version: number) => Effect.Effect<TeamFlowVersion, TeamFlowError>;
+    readonly history: (id: string) => Effect.Effect<TeamFlowHistoryResult, TeamFlowError>;
+    /** Creates version 1, or the next version while `expectedVersion` is still the latest. */
+    readonly publish: (
+      input: TeamFlowPublishInput,
+      writer: TeamFlowWriter,
+    ) => Effect.Effect<TeamFlowPublishResult, TeamFlowError>;
+    /** Stops new threads from picking the team; its versions stay readable. */
+    readonly archive: (
+      id: string,
+      writer: TeamFlowWriter,
+    ) => Effect.Effect<TeamFlowSummary, TeamFlowError>;
+    readonly restore: (
+      id: string,
+      writer: TeamFlowWriter,
+    ) => Effect.Effect<TeamFlowSummary, TeamFlowError>;
+    /** A snapshot, then each change. Subscribes before reading, so no change is lost. */
+    readonly subscribe: Stream.Stream<TeamFlowCatalogEvent, TeamFlowError>;
+  }
+>()("t3/agentTeams/TeamFlowStore") {}
+
+const make = Effect.gen(function* () {
+  const { teamFlowsDir } = yield* ServerConfig.ServerConfig;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const semaphore = yield* Semaphore.make(1);
+  const index = yield* Ref.make<ReadonlyMap<string, FlowIndex> | undefined>(undefined);
+  const changes = yield* PubSub.unbounded<TeamFlowSummary>();
+
+  const flowDir = (id: string) => path.join(teamFlowsDir, id);
+
+  const readArchive = Effect.fn("TeamFlowStore.readArchive")(function* (id: string) {
+    const raw = yield* fs.readFileString(path.join(flowDir(id), ARCHIVE_FILE)).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (raw === undefined) return null;
+    return yield* decodeArchiveFile(raw).pipe(
+      Effect.map((file) => file.archivedAt),
+      // Unreadable reads as archived: a damaged marker must not put the team back in use.
+      Effect.catch(() =>
+        Effect.logWarning("unreadable team flow archive marker", { id }).pipe(
+          Effect.as(DateTime.formatIso(DateTime.makeUnsafe(0))),
+        ),
+      ),
+    );
+  });
+
+  const readVersion = Effect.fn("TeamFlowStore.readVersion")(function* (
+    id: string,
+    version: number,
+  ) {
+    const raw = yield* fs.readFileString(path.join(flowDir(id), versionFileName(version))).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (raw === undefined) return undefined;
+    const file = yield* decodeVersionFile(raw).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("unreadable team flow version", {
+          id,
+          version,
+          detail: error.message,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
+    if (file === undefined) return undefined;
+    return file.version.id === id && file.version.version === version ? file.version : undefined;
+  });
+
+  const loadFlow = Effect.fn("TeamFlowStore.loadFlow")(function* (id: string) {
+    const names = yield* fs.readDirectory(flowDir(id));
+    const versions = new Map<number, TeamFlowVersionInfo | undefined>();
+    for (const name of names) {
+      const match = VERSION_FILE.exec(name);
+      if (match === null) continue;
+      const number = Number(match[1]);
+      const stored = yield* readVersion(id, number);
+      versions.set(
+        number,
+        stored === undefined
+          ? undefined
+          : { version: number, name: stored.graph.name, publishedAt: stored.publishedAt },
+      );
+    }
+    const readable = [...versions.values()].filter((info) => info !== undefined);
+    const latest = readable.toSorted((a, b) => b.version - a.version)[0];
+    if (latest === undefined) return undefined;
+    return {
+      id,
+      versions,
+      latest,
+      archivedAt: yield* readArchive(id),
+    } satisfies FlowIndex;
+  });
+
+  const loadIndex = Effect.fn("TeamFlowStore.loadIndex")(function* () {
+    const cached = yield* Ref.get(index);
+    if (cached !== undefined) return cached;
+    const names = yield* fs.readDirectory(teamFlowsDir).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed([] as string[]),
+      ),
+    );
+    const flows = new Map<string, FlowIndex>();
+    for (const name of names.toSorted()) {
+      if (!FLOW_DIR.test(name)) continue;
+      const flow = yield* loadFlow(name).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("unreadable team flow", { id: name, detail: error.message }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+      if (flow !== undefined) flows.set(name, flow);
+    }
+    yield* Ref.set(index, flows);
+    return flows as ReadonlyMap<string, FlowIndex>;
+  });
+
+  const commit = Effect.fn("TeamFlowStore.commit")(function* (flow: FlowIndex) {
+    const flows = new Map(yield* loadIndex());
+    flows.set(flow.id, flow);
+    yield* Ref.set(index, flows);
+    const summary = toSummary(flow);
+    yield* PubSub.publish(changes, summary);
+    return summary;
+  });
+
+  const requireEditor = Effect.fnUntraced(function* (writer: TeamFlowWriter) {
+    if (writer.person !== true)
+      return yield* new TeamFlowError({
+        reason: "forbidden",
+        detail: "Only a person signed in to this environment can change its teams.",
+      });
+    if (isManagedSettingPath(settings.managedPolicy, "agentTeams"))
+      return yield* new TeamFlowError({
+        reason: "forbidden",
+        detail: "Your organization manages agent teams.",
+      });
+    const current = yield* settings.getSettings.pipe(Effect.mapError(storageError));
+    if (!current.enableAgentTeams)
+      return yield* new TeamFlowError({
+        reason: "forbidden",
+        detail: "Agent teams are turned off in this environment.",
+      });
+    return current;
+  });
+
+  const writeFile = Effect.fn("TeamFlowStore.writeFile")(function* (
+    directory: string,
+    name: string,
+    contents: string,
+    mode: "new-version" | "replace-marker",
+  ) {
+    yield* fs.makeDirectory(directory, { recursive: true });
+    const tempPath = path.join(directory, `.${name}.${randomToken(6)}.tmp`);
+    const target = path.join(directory, name);
+    const write = Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fs.open(tempPath, { flag: "wx", mode: 0o600 });
+        yield* file.writeAll(new TextEncoder().encode(contents));
+        yield* file.sync;
+      }),
+    );
+    // A competing publication can win between reading the index and installing the file.
+    const install =
+      mode === "new-version"
+        ? fs.link(tempPath, target).pipe(
+            Effect.as(true),
+            Effect.catchIf(isAlreadyExists, () => Effect.succeed(false)),
+          )
+        : fs.rename(tempPath, target).pipe(Effect.as(true));
+    return yield* write.pipe(
+      Effect.andThen(install),
+      Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+    );
+  });
+
+  const publish = Effect.fn("TeamFlowStore.publish")(function* (
+    input: TeamFlowPublishInput,
+    writer: TeamFlowWriter,
+  ) {
+    const current = yield* requireEditor(writer);
+    const issues = validateTeamFlow(input.graph);
+    if (issues.length > 0) {
+      return yield* new TeamFlowError({
+        reason: "invalid",
+        detail: issues[0]!.message,
+        issues,
+      });
+    }
+    const flows = yield* loadIndex();
+    const legacyIds = new Set(current.agentTeams.map((team) => team.id));
+    let id = input.id;
+    let version = 1;
+    if (id === undefined) {
+      if (flows.size >= MAX_TEAM_FLOWS)
+        return yield* new TeamFlowError({ reason: "full", detail: "The team library is full." });
+      // A named team saved by hand under a pick's id keeps it, so the new id avoids it.
+      do id = randomToken(12);
+      while (flows.has(id) || legacyIds.has(teamFlowPick(id, 1)));
+    } else {
+      const flow = flows.get(id);
+      if (flow === undefined) return yield* notFound(id);
+      if (flow.archivedAt !== null)
+        return yield* new TeamFlowError({
+          reason: "archived",
+          detail: "Restore the team before publishing a new version.",
+        });
+      const highest = Math.max(...flow.versions.keys());
+      if (highest !== flow.latest.version)
+        return yield* new TeamFlowError({
+          reason: "storage",
+          detail:
+            "The latest version cannot be read. Duplicate an earlier version to keep editing.",
+        });
+      if (input.expectedVersion !== highest)
+        return yield* new TeamFlowError({
+          reason: "conflict",
+          detail: `Version ${highest} was published since version ${input.expectedVersion ?? "none"}.`,
+          currentVersion: flow.latest.version,
+        });
+      if (flow.versions.size >= MAX_TEAM_FLOW_VERSIONS)
+        return yield* new TeamFlowError({
+          reason: "full",
+          detail: "This team has too many versions; duplicate it to keep editing.",
+        });
+      version = highest + 1;
+      if (legacyIds.has(teamFlowPick(id, version)))
+        return yield* new TeamFlowError({
+          reason: "conflict",
+          detail: "A named team uses this version's id; duplicate the team to publish.",
+          currentVersion: flow.latest.version,
+        });
+    }
+    const publishedAt = DateTime.formatIso(yield* DateTime.now);
+    const stored: TeamFlowVersion = { id, version, publishedAt, graph: input.graph };
+    const contents = yield* encodeVersionFile({ format: 1, version: stored }).pipe(
+      Effect.mapError(storageError),
+    );
+    if (Buffer.byteLength(contents) > MAX_TEAM_FLOW_JSON_BYTES * 2)
+      return yield* new TeamFlowError({ reason: "invalid", detail: "The graph is too large." });
+    const created = yield* writeFile(
+      flowDir(id),
+      versionFileName(version),
+      contents,
+      "new-version",
+    );
+    if (!created) {
+      // Another process published first: read what is there now.
+      const fresh = yield* loadFlow(id);
+      if (fresh !== undefined) yield* commit(fresh);
+      return yield* new TeamFlowError({
+        reason: "conflict",
+        detail: `Version ${version} was published meanwhile.`,
+        ...(fresh === undefined ? {} : { currentVersion: fresh.latest.version }),
+      });
+    }
+    const info = { version, name: input.graph.name, publishedAt };
+    const previous = flows.get(id);
+    const summary = yield* commit({
+      id,
+      versions: new Map([...(previous?.versions ?? []), [version, info]]),
+      latest: info,
+      archivedAt: null,
+    });
+    return { summary, version: stored } satisfies TeamFlowPublishResult;
+  });
+
+  const setArchived = Effect.fn("TeamFlowStore.setArchived")(function* (
+    id: string,
+    writer: TeamFlowWriter,
+    archived: boolean,
+  ) {
+    yield* requireEditor(writer);
+    const flow = (yield* loadIndex()).get(id);
+    if (flow === undefined) return yield* notFound(id);
+    if ((flow.archivedAt !== null) === archived) return toSummary(flow);
+    const archivedAt = archived ? DateTime.formatIso(yield* DateTime.now) : null;
+    const contents = yield* encodeArchiveFile({ format: 1, archivedAt }).pipe(
+      Effect.mapError(storageError),
+    );
+    yield* writeFile(flowDir(id), ARCHIVE_FILE, contents, "replace-marker");
+    return yield* commit({ ...flow, archivedAt });
+  });
+
+  const serialized = <A>(effect: Effect.Effect<A, TeamFlowError | PlatformError.PlatformError>) =>
+    semaphore.withPermits(1)(
+      // A client disconnect interrupts its handler; a half-run write would leave a stray file.
+      Effect.uninterruptible(
+        effect.pipe(
+          Effect.catchTags({ PlatformError: (error) => Effect.fail(storageError(error)) }),
+        ),
+      ),
+    );
+
+  const list = serialized(loadIndex()).pipe(
+    Effect.map((flows) =>
+      [...flows.values()]
+        .map(toSummary)
+        .toSorted((a, b) =>
+          a.publishedAt === b.publishedAt ? 0 : a.publishedAt < b.publishedAt ? 1 : -1,
+        ),
+    ),
+  );
+
+  return {
+    list,
+    get: (id, version) =>
+      serialized(
+        Effect.gen(function* () {
+          const flow = (yield* loadIndex()).get(id);
+          if (flow === undefined || !flow.versions.has(version))
+            return yield* notFound(id, version);
+          const stored = yield* readVersion(id, version);
+          if (stored === undefined)
+            return yield* new TeamFlowError({
+              reason: "storage",
+              detail: `Version ${version} of team ${id} cannot be read.`,
+            });
+          return stored;
+        }),
+      ),
+    history: (id) =>
+      serialized(
+        Effect.gen(function* () {
+          const flow = (yield* loadIndex()).get(id);
+          if (flow === undefined) return yield* notFound(id);
+          return {
+            summary: toSummary(flow),
+            versions: [...flow.versions.values()]
+              .filter((info) => info !== undefined)
+              .toSorted((a, b) => b.version - a.version),
+          } satisfies TeamFlowHistoryResult;
+        }),
+      ),
+    publish: (input, writer) => serialized(publish(input, writer)),
+    archive: (id, writer) => serialized(setArchived(id, writer, true)),
+    restore: (id, writer) => serialized(setArchived(id, writer, false)),
+    subscribe: Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        const flows = yield* list;
+        return Stream.concat(
+          Stream.make({
+            type: "snapshot",
+            flows,
+          } satisfies TeamFlowCatalogEvent as TeamFlowCatalogEvent),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.map((flow): TeamFlowCatalogEvent => ({ type: "upserted", flow })),
+          ),
+        );
+      }),
+    ),
+  } satisfies TeamFlowStore["Service"];
+});
+
+export const layer = Layer.effect(TeamFlowStore, make);

@@ -143,6 +143,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("refuses a new team id that a pinned team version could take, keeping saved ones", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "sol" };
+      const team = (id: string) => ({
+        id,
+        name: "Team",
+        members: [{ name: "R", role: "review" as const, modelSelection, required: false }],
+      });
+      const error = yield* Effect.flip(
+        service.updateSettings({ agentTeams: [team("flow:abc@1")] }, { secretReferences: true }),
+      );
+      assert.equal(error.operation, "use-reserved-team-id");
+      assert.deepEqual((yield* service.getSettings).agentTeams, []);
+
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({ agentTeams: [team("flow:old@2")] }),
+      );
+      const renamed = { ...team("flow:old@2"), name: "Renamed" };
+      const saved = yield* service.updateSettings(
+        { agentTeams: [renamed, team("team-1")] },
+        { secretReferences: true },
+      );
+      assert.deepEqual(
+        saved.agentTeams.map((saved) => saved.id),
+        ["flow:old@2", "team-1"],
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {

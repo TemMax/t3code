@@ -70,6 +70,19 @@ import {
   PromptStashRemoveInput,
   PromptStashTakeInput,
 } from "./promptStash.ts";
+import {
+  TeamFlowArchiveInput,
+  TeamFlowCatalogEvent,
+  TeamFlowError,
+  TeamFlowGetInput,
+  TeamFlowHistoryInput,
+  TeamFlowHistoryResult,
+  TeamFlowPublishInput,
+  TeamFlowPublishResult,
+  TeamFlowSubscribeInput,
+  TeamFlowSummary,
+  TeamFlowVersion,
+} from "./teamFlow.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -667,6 +680,12 @@ export const WS_METHODS = {
   promptStashPut: "promptStash.put",
   promptStashTake: "promptStash.take",
   promptStashRemove: "promptStash.remove",
+  teamFlowsSubscribe: "teamFlows.subscribe",
+  teamFlowsHistory: "teamFlows.history",
+  teamFlowsGet: "teamFlows.get",
+  teamFlowsPublish: "teamFlows.publish",
+  teamFlowsArchive: "teamFlows.archive",
+  teamFlowsRestore: "teamFlows.restore",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -1204,6 +1223,43 @@ const WsPromptStashRemoveRpc = Rpc.make(WS_METHODS.promptStashRemove, {
   payload: PromptStashRemoveInput,
   success: Schema.Void,
   error: Schema.Union([PromptStashError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsSubscribeRpc = Rpc.make(WS_METHODS.teamFlowsSubscribe, {
+  payload: TeamFlowSubscribeInput,
+  success: TeamFlowCatalogEvent,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsTeamFlowsHistoryRpc = Rpc.make(WS_METHODS.teamFlowsHistory, {
+  payload: TeamFlowHistoryInput,
+  success: TeamFlowHistoryResult,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsGetRpc = Rpc.make(WS_METHODS.teamFlowsGet, {
+  payload: TeamFlowGetInput,
+  success: TeamFlowVersion,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsPublishRpc = Rpc.make(WS_METHODS.teamFlowsPublish, {
+  payload: TeamFlowPublishInput,
+  success: TeamFlowPublishResult,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsArchiveRpc = Rpc.make(WS_METHODS.teamFlowsArchive, {
+  payload: TeamFlowArchiveInput,
+  success: TeamFlowSummary,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsRestoreRpc = Rpc.make(WS_METHODS.teamFlowsRestore, {
+  payload: TeamFlowArchiveInput,
+  success: TeamFlowSummary,
+  error: Schema.Union([TeamFlowError, EnvironmentAuthorizationError]),
 });
 
 const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourceControl, {
@@ -2796,6 +2852,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpdateSettingsRpc,
   WsServerUpdateClientProfileRpc,
   WsPromptStashPutRpc,
+  WsTeamFlowsSubscribeRpc,
+  WsTeamFlowsHistoryRpc,
+  WsTeamFlowsGetRpc,
+  WsTeamFlowsPublishRpc,
+  WsTeamFlowsArchiveRpc,
+  WsTeamFlowsRestoreRpc,
   WsPromptStashTakeRpc,
   WsPromptStashRemoveRpc,
   WsPeerLinksListRpc,

@@ -73,6 +73,10 @@
       "types": "./src/workflows.ts",
       "default": "./src/workflows.ts"
     },
+    "./team-flows": {
+      "types": "./src/teamFlows.ts",
+      "default": "./src/teamFlows.ts"
+    },
     "./locales": {
       "types": "./src/locales.ts",
       "default": "./src/locales.ts"

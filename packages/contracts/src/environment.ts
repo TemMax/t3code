@@ -263,6 +263,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   agentTeamStrategies: Schema.optionalKey(Schema.Boolean),
   /** Older servers reject team updates containing the advisor role. */
   agentTeamAdvisor: Schema.optionalKey(Schema.Boolean),
+  /** Serves the `teamFlows.*` library of versioned team graphs; hide it where absent. */
+  teamFlows: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
