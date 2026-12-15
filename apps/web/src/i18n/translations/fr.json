@@ -11904,16 +11904,38 @@
     " » attend votre réponse. Approuvez-la ou refusez-la dans le chat."
   ],
   "da40fc5fcf24e4b9": "Répondre dans le chat",
+  "53ba79b4021d70af": "Utilisation totale",
   "8a255d6a768c9dd5": "Étapes de cette exécution",
+  "241bcfe91751cb0b": ["Script : ", ["path"]],
+  "b1986a20237c9a9b": "Texte seul",
   "90f4763406d63851": ["Impossible de charger la v", ["version"], " de cette équipe : ", ["error"]],
   "aec7232909cbdd7d": "Agrandir le graphe",
   "11eca5b00dfb8c19": "Journal de l’exécution",
   "b41eecdce2838ddd": ["Tentatives de ", ["step"]],
+  "3c86e68906a2322b": "Toutes les tentatives",
   "0d5b2724c68e86f0": ["Réessayer ", ["step"]],
   "b29e8a539f3e812e": [["seconds"], " s"],
-  "c777dcec7fc957e8": [["tokens"], " jetons"],
   "1c9b7e94746b8384": "Ouvrir l’étape",
+  "d78239ddc7d634d3": "Aucun usage de modèle",
   "c5f68c97473d77fa": ["Erreur : ", ["error"]],
+  "dffaaadaa28c06de": [["tokens"], " lus depuis le cache"],
+  "f328554a496d42cf": [["tokens"], " écrits en cache"],
+  "2c1b4655c41e4758": [["tokens"], " en entrée"],
+  "0a3cd5ab57ad3d3a": [["tokens"], " en entrée, dont ", ["cache"]],
+  "05be7cc3855d58c2": [["tokens"], " en sortie"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " requête au modèle"],
+        "other": [["requests"], " requêtes au modèle"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "b86b172aba273553": "Usage non communiqué",
+  "a5f214047d3d0a4d": [["usage"], " (incomplet)"],
   "ddda12504bf71dce": "Aucune étape n’a encore commencé.",
   "4792d6db408dfe84": "Mettre en pause",
   "11d644cf64f3c186": "Reprendre",
@@ -12140,10 +12162,29 @@
   "77dfbefcf82a7a2e": "Demande d’autorisation",
   "d59f43c16eeb635a": "Approbation d’accès d’app",
   "bc19acf16bc1916c": "Demande d’accès d’app",
+  "d3246ff6762e84fb": "Approbation d’un script d’équipe",
+  "23f0146ca8235f08": ["Approbation d’un script d’équipe : ", ["step"]],
+  "bd4b262d3b51223b": "Script à exécuter",
   "c7884c1aa4bd47b0": "Approbation de l’équipe",
   "a36a7e426553d3b1": ["Approbation de l’équipe : ", ["step"]],
   "3452bb545a058efb": "Question",
+  "65efc6d52bbea830": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus. Une nouvelle tentative redemande.",
+  "08ec300a9553a6a1": "Exécuter le script une fois",
+  "f22bc7b2110bce2c": "Exécutable",
+  "22c701a90426e9f2": "Aucun argument",
+  "8048696c55eb372e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["arguments"], " argument, transmis tel quel"],
+        "other": [["arguments"], " arguments, transmis tels quels"]
+      }
+    ]
+  ],
+  "f01602eaa3509e7f": "Arguments",
   "b7419ed1c775db7e": "Le processus du fournisseur n’existe plus. Interrompez ou redémarrez l’exécution pour répondre.",
+  "3d58dd70b77ea04f": "Exécuter ce script du projet ? Il exécute du code de ce projet sur la machine où tourne T3 Code.",
   "d7dd8bda8962c48f": "Texte collé",
   "799ec087e40f686e": "Fichier",
   "070389481f9e36c9": "Envoi de la pièce jointe",
@@ -19681,10 +19722,8 @@
   "03061f8b23d9e122": "Compte Google",
   "acb057fb20f6832a": "Clé d’API Gemini",
   "100e50358fc96dc1": "Commande locale",
-  "f22bc7b2110bce2c": "Exécutable",
   "b3cc9547be2143e3": "Nom ou chemin de l’exécutable dans cet environnement.",
   "179f379d4573d10f": "ex. dsh",
-  "f01602eaa3509e7f": "Arguments",
   "ae7447aa55b1f564": "Un argument littéral par ligne, dans l’ordre de lancement.",
   "a5da2235db62fa30": ["Argument ", ["number"]],
   "69e76525c4ea77a0": ["Supprimer l’argument ", ["number"]],

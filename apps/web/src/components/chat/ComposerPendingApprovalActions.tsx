@@ -19,6 +19,8 @@ interface ComposerPendingApprovalActionsProps {
   canRespond: boolean;
   disabled?: boolean;
   options?: ReadonlyArray<ProviderApprovalOption> | undefined;
+  /** What Approve says on a team's approval, such as one run of a script. */
+  acceptLabel?: string;
   onRespondToApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -47,6 +49,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   canRespond,
   disabled = false,
   options: providerOptions,
+  acceptLabel,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
@@ -56,7 +59,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const options: ReadonlyArray<ProviderApprovalOption> = isTeamFlowApprovalRequestId(requestId)
     ? DEFAULT_APPROVAL_OPTIONS.filter(
         (option) => option.decision === "decline" || option.decision === "accept",
-      ).map((option) => ({ ...option, label: m(option.label) }))
+      ).map((option) => ({
+        ...option,
+        label: option.decision === "accept" && acceptLabel ? acceptLabel : m(option.label),
+      }))
     : (providerOptions ??
       DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) })));
   const primaryOptions = options.filter(

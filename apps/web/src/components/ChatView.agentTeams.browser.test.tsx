@@ -10,6 +10,7 @@ import {
   type TeamFlowProgress,
   type TeamFlowStepProgress,
   type TeamFlowVersion,
+  teamFlowScriptApprovalQuestion,
   teamFlowPick,
   validateTeamFlow,
   MAX_AGENT_TEAMS,
@@ -212,6 +213,7 @@ const flowStep = (
 const flowThreadAt = (
   status: TeamFlowProgress["status"],
   steps: ReadonlyArray<TeamFlowStepProgress>,
+  version = 1,
 ): FakeThread => ({
   ...flowHistory,
   runs: [
@@ -221,7 +223,7 @@ const flowThreadAt = (
       ...(status === "completed" ? {} : { status: "running" as const, completedAt: null }),
       teamFlow: {
         flowId: "flow-1",
-        version: 1,
+        version,
         status,
         steps: [...steps],
         edges: [],
@@ -1935,7 +1937,10 @@ describe("Team studio", () => {
       ]),
     );
     await expect.element(section.getByRole("status")).toHaveTextContent("Finished");
-    await expect.element(section.getByText("Attempt 2 · Done · 42 s · 1,200 tokens")).toBeVisible();
+    await expect.element(section.getByText("Attempt 2 · Done · 42 s")).toBeVisible();
+    // An older server's single count stands as it is; the first attempt reported nothing.
+    await expect.element(section.getByText("1,200 tokens", { exact: true })).toBeVisible();
+    await expect.element(section.getByText("All attempts 1,200 tokens (incomplete)")).toBeVisible();
     expect(section.getByRole("button", { name: "Pause", exact: true }).elements()).toEqual([]);
     // A newer version doesn't redraw the run: its graph stays v1's.
     expect(page.getByText("Review crew, later").elements()).toEqual([]);
@@ -1990,6 +1995,234 @@ describe("Team studio", () => {
     );
     expect(getTeamFlowDraft(ownDraft)?.draft.name).toBe("Another draft");
     discardTeamFlowDraft(ownDraft);
+  });
+
+  it("shows each attempt's usage, the run's total and what each step runs", async () => {
+    const executionTeam: TeamFlow = {
+      ...studioTeam,
+      agents: [
+        studioTeam.agents[0]!,
+        {
+          id: "writer",
+          name: "Writer",
+          modelSelection: { instanceId: codex, model: "gpt-5.5" },
+          execution: "text",
+        },
+      ],
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        { id: "build", name: "Build", kind: "agent", agentId: "dev", context: "thread" },
+        {
+          id: "check",
+          name: "Check",
+          kind: "script",
+          script: { path: "scripts/check.sh", args: ["--strict"] },
+        },
+        { id: "sub", name: "Polish loop", kind: "subflow", subflowId: "loop" },
+        { id: "summary", name: "Summary", kind: "agent", agentId: "writer", context: "fresh" },
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "check", kind: "next" },
+        { from: "check", to: "sub", kind: "next" },
+        { from: "sub", to: "summary", kind: "next" },
+      ],
+      subflows: [
+        {
+          id: "loop",
+          name: "Loop",
+          entry: "inner",
+          nodes: [{ id: "inner", name: "Polish", kind: "agent", agentId: "dev", context: "fresh" }],
+          edges: [],
+        },
+      ],
+    };
+    await using _environment = await install([], true, {
+      // Its own version: the app's query cache outlives a test and keeps v1's graph.
+      versions: [published, { ...published, version: 4, graph: executionTeam }],
+    });
+    updateFakeThread(
+      flowThreadAt(
+        "running",
+        [
+          flowStep("start", 1, "completed"),
+          flowStep("build", 1, "failed", {
+            usage: {
+              inputTokens: 300,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+              requests: 1,
+            },
+          }),
+          flowStep("build", 2, "completed", {
+            usage: {
+              inputTokens: 1200,
+              cachedInputTokens: 900,
+              cacheCreationTokens: 100,
+              outputTokens: 54,
+              requests: 2,
+            },
+          }),
+          flowStep("check", 1, "completed"),
+          // A subflow that runs again starts its steps' attempts at one.
+          flowStep("inner", 1, "completed", {
+            key: "sub#1/inner#1",
+            subflowPath: ["sub"],
+            usage: { inputTokens: 10, outputTokens: 5 },
+          }),
+          flowStep("inner", 1, "running", {
+            key: "sub#2/inner#1",
+            subflowPath: ["sub"],
+            threadId: ThreadId.make("thread-team-flow-inner"),
+          }),
+          flowStep("summary", 1, "completed", {
+            usage: { inputTokens: 40, outputTokens: 0 },
+          }),
+        ],
+        4,
+      ),
+    );
+    const { app } = await openApp(`/${ENVIRONMENT_ID}/${flowRunning.id}`);
+    await using _app = app;
+    useRightPanelStore
+      .getState()
+      .setThreadPanelOpen(scopeThreadRef(ENVIRONMENT_ID, flowRunning.id), "popover", true);
+    const section = page.getByRole("region", { name: "Agent team: Review crew v4" });
+    // Cache counts are part of the input; the running attempt has reported nothing yet.
+    await expect
+      .element(
+        section.getByText(
+          "Total usage 1,550 in, incl. 900 cache read, 100 cache write · 59 out · 3 model requests (incomplete)",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    const steps = section.getByRole("list", { name: "Steps of this run" });
+    await expect
+      .element(steps.getByRole("button", { name: /^Check\s*Script: scripts\/check\.sh\s*Done/ }))
+      .toBeVisible();
+    await expect
+      .element(
+        steps.getByRole("button", { name: /^Summary\s*Writer · GPT-5\.5 · Text only\s*Done/ }),
+      )
+      .toBeVisible();
+    await expect
+      .element(
+        steps.getByRole("button", { name: /^Polish\s*Developer · GPT-5\.5 · Attempt 2\s*Running/ }),
+      )
+      .toBeVisible();
+
+    await steps.getByRole("button", { name: /^Build/ }).click();
+    const build = section.getByRole("list", { name: "Attempts of Build" });
+    await expect
+      .element(
+        build.getByText(
+          "All attempts 1,500 in, incl. 900 cache read, 100 cache write · 54 out · 3 model requests",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    // A reported zero is a count, shown as zero.
+    await expect
+      .element(
+        build.getByText("300 in, incl. 0 cache read, 0 cache write · 0 out · 1 model request"),
+      )
+      .toBeVisible();
+
+    await steps.getByRole("button", { name: /^Polish/ }).click();
+    const polish = section.getByRole("list", { name: "Attempts of Polish" });
+    await expect.element(polish.getByText("Attempt 1 · Done · 42 s")).toBeVisible();
+    await expect.element(polish.getByText("10 in · 5 out", { exact: true })).toBeVisible();
+    await expect.element(polish.getByText("Attempt 2 · Running")).toBeVisible();
+    await expect.element(polish.getByText("Usage not reported")).toBeVisible();
+    await expect
+      .element(polish.getByText("All attempts 10 in · 5 out (incomplete)", { exact: true }))
+      .toBeVisible();
+
+    await steps.getByRole("button", { name: /^Check/ }).click();
+    const check = section.getByRole("list", { name: "Attempts of Check" });
+    await expect.element(check.getByText("No model use")).toBeVisible();
+    await steps.getByRole("button", { name: /^Summary/ }).click();
+    // Requests the provider didn't report are left out, never shown as zero.
+    await expect
+      .element(
+        section
+          .getByRole("list", { name: "Attempts of Summary" })
+          .getByText("40 in · 0 out", { exact: true }),
+      )
+      .toBeVisible();
+
+    // The expanded journal shows the same usage beside the full graph.
+    await section.getByRole("button", { name: "Expand graph" }).click();
+    const journal = page
+      .getByRole("dialog", { name: "Agent team: Review crew v4" })
+      .getByRole("region", { name: "Run journal" });
+    await expect
+      .element(
+        journal.getByText(
+          "Total usage 1,550 in, incl. 900 cache read, 100 cache write · 59 out · 3 model requests (incomplete)",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(
+        journal
+          .getByRole("list", { name: "Attempts of Summary" })
+          .getByText("40 in · 0 out", { exact: true }),
+      )
+      .toBeVisible();
+    updateFakeThread(flowRunning);
+  });
+
+  it("shows a team script's executable and every argument, and approves one run only", async () => {
+    await using _environment = await install([], true, { versions: [published] });
+    updateFakeThread({
+      ...flowApproval,
+      items: flowApproval.items.map((item) =>
+        item.type === "approval_request"
+          ? ({
+              ...item,
+              title: "Release",
+              prompt: teamFlowScriptApprovalQuestion({
+                path: "scripts/release.sh",
+                args: ["--tag", "v 1", ""],
+              }),
+            } as FakeThread["items"][number])
+          : item,
+      ),
+    });
+    const { app } = await openApp(`/${ENVIRONMENT_ID}/${flowApproval.id}`);
+    await using _app = app;
+    const card = page.getByRole("group", { name: "Team script approval: Release" });
+    await expect.element(card).toBeVisible();
+    const script = card.getByRole("group", { name: "Script to run" });
+    await expect.element(script.getByText('"scripts/release.sh"')).toBeVisible();
+    await expect.element(script.getByText("3 arguments, passed as written")).toBeVisible();
+    const args = script.getByRole("list", { name: "Arguments" }).getByRole("listitem");
+    expect(args.elements().map((element) => element.textContent)).toEqual([
+      '"--tag"',
+      '"v 1"',
+      '""',
+    ]);
+    // The question is shown as its parts, not as the server's raw lines.
+    expect(card.getByText("Executable:", { exact: false }).elements()).toEqual([]);
+    await expect
+      .element(card.getByText("Approving runs this executable once", { exact: false }))
+      .toBeVisible();
+    expect(card.getByRole("button", { name: "More approval options" }).elements()).toEqual([]);
+    expect(card.getByRole("button", { name: "Approve", exact: true }).elements()).toEqual([]);
+    expect(page.getByText("Always allow this session").elements()).toEqual([]);
+    await card.getByRole("button", { name: "Run script once" }).click();
+    await vi.waitFor(() =>
+      expect(
+        commandsFor(flowApproval.id).filter(
+          (command) => command.type === "runtime-request.respond",
+        ),
+      ).toEqual([expect.objectContaining({ requestId: flowApprovalId, decision: "accept" })]),
+    );
+    updateFakeThread(flowApproval);
   });
 
   it("warns before redirecting a provider even with a team decision first", async () => {

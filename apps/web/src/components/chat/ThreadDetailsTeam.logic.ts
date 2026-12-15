@@ -3,12 +3,12 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type RunId,
-  type TeamFlow,
-  type TeamFlowNode,
-  type TeamFlowProgress,
   type TeamFlowStepProgress,
-  type TeamFlowStepStatus,
 } from "@t3tools/contracts";
+import {
+  currentTeamFlowRun as sharedCurrentTeamFlowRun,
+  type TeamFlowRunView as SharedTeamFlowRunView,
+} from "@t3tools/client-runtime/team-flows";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { copySorted } from "@t3tools/shared/Array";
 import * as DateTime from "effect/DateTime";
@@ -167,7 +167,8 @@ export function deriveTeamActivity(
   });
 }
 
-export type TeamFlowControlAction = "pause" | "resume" | "retry" | "stop";
+export type { TeamFlowControlAction } from "@t3tools/client-runtime/team-flows";
+export { teamFlowStepNode } from "@t3tools/client-runtime/team-flows";
 
 /** One step of a team flow run, with every attempt it made. */
 export interface TeamFlowStepRow {
@@ -175,97 +176,36 @@ export interface TeamFlowStepRow {
   readonly id: string;
   readonly nodeId: string;
   readonly subflowPath: ReadonlyArray<string>;
-  /** Oldest first; the last is where the step stands now. */
+  /**
+   * In the order they ran; the last is where the step stands now. Attempts are numbered across
+   * the subflow runs they belong to, while each key still names its own turn.
+   */
   readonly attempts: ReadonlyArray<TeamFlowStepProgress>;
   readonly latest: TeamFlowStepProgress;
   /** The runtime retries a failed or exhausted step; `resume` runs every held one again. */
   readonly retryable: boolean;
 }
 
-export interface TeamFlowRunView {
-  readonly runId: RunId;
-  readonly progress: TeamFlowProgress;
+export interface TeamFlowRunView extends Omit<SharedTeamFlowRunView, "steps"> {
   /** In the order the steps first ran. */
   readonly steps: ReadonlyArray<TeamFlowStepRow>;
-  readonly finished: number;
-  readonly ended: boolean;
-  readonly actions: ReadonlyArray<Exclude<TeamFlowControlAction, "retry">>;
 }
-
-const ENDED_RUNS = new Set<OrchestrationV2Run["status"]>([
-  "completed",
-  "interrupted",
-  "failed",
-  "cancelled",
-  "rolled_back",
-]);
-const ENDED_FLOWS = new Set<TeamFlowProgress["status"]>(["completed", "failed", "cancelled"]);
-const HELD_STEPS = new Set<TeamFlowStepStatus>(["failed", "exhausted"]);
-const FINISHED_STEPS = new Set<TeamFlowStepStatus>(["completed", "skipped"]);
-const NOT_STARTED_RUNS = new Set<OrchestrationV2Run["status"]>(["preparing", "queued"]);
-
-type FlowRunFields = Pick<OrchestrationV2Run, "id" | "ordinal" | "status" | "teamFlow">;
 
 /** The thread's newest team flow run while no later turn has started; a queued one doesn't hide it. */
-export function currentTeamFlowRun(runs: ReadonlyArray<FlowRunFields>): TeamFlowRunView | null {
-  let flowRun: FlowRunFields | undefined;
-  for (const run of runs) {
-    if (run.teamFlow !== undefined && (flowRun === undefined || run.ordinal > flowRun.ordinal)) {
-      flowRun = run;
-    }
-  }
-  if (flowRun?.teamFlow === undefined) return null;
-  const { ordinal } = flowRun;
-  if (runs.some((run) => run.ordinal > ordinal && !NOT_STARTED_RUNS.has(run.status))) return null;
-  return teamFlowRunView(flowRun.id, flowRun.teamFlow, flowRun.status);
-}
-
-function teamFlowRunView(
-  runId: RunId,
-  progress: TeamFlowProgress,
-  runStatus: OrchestrationV2Run["status"],
-): TeamFlowRunView {
-  const ended = ENDED_FLOWS.has(progress.status) || ENDED_RUNS.has(runStatus);
-  const byStep = new Map<string, TeamFlowStepProgress[]>();
-  for (const step of progress.steps) {
-    const id = [...(step.subflowPath ?? []), step.nodeId].join("/");
-    byStep.set(id, [...(byStep.get(id) ?? []), step]);
-  }
-  const steps = [...byStep].map(([id, found]): TeamFlowStepRow => {
-    const attempts = copySorted(found, (a, b) => a.attempt - b.attempt);
-    const latest = attempts.at(-1)!;
-    return {
-      id,
-      nodeId: latest.nodeId,
-      subflowPath: latest.subflowPath ?? [],
-      attempts,
-      latest,
-      retryable: !ended && HELD_STEPS.has(latest.status),
-    };
-  });
+export function currentTeamFlowRun(
+  runs: Parameters<typeof sharedCurrentTeamFlowRun>[0],
+): TeamFlowRunView | null {
+  const run = sharedCurrentTeamFlowRun(runs);
+  if (run === null) return null;
   return {
-    runId,
-    progress,
-    steps,
-    finished: steps.filter((step) => FINISHED_STEPS.has(step.latest.status)).length,
-    ended,
-    actions: ended ? [] : progress.status === "paused" ? ["resume", "stop"] : ["pause", "stop"],
+    ...run,
+    steps: run.steps.map((row) => ({
+      id: [...row.subflowPath, row.nodeId].join("/"),
+      nodeId: row.nodeId,
+      subflowPath: row.subflowPath,
+      attempts: row.attempts,
+      latest: row.attempts.find((attempt) => attempt.key === row.key) ?? row.attempts.at(-1)!,
+      retryable: row.retryable,
+    })),
   };
-}
-
-/** The graph step a row stands for, inside the subflows its path names. */
-export function teamFlowStepNode(
-  graph: TeamFlow,
-  step: Pick<TeamFlowStepRow, "nodeId" | "subflowPath">,
-): TeamFlowNode | undefined {
-  let nodes: ReadonlyArray<TeamFlowNode> = graph.nodes;
-  for (const nodeId of step.subflowPath) {
-    const subflowId = nodes.find(
-      (node) => node.id === nodeId && node.kind === "subflow",
-    )?.subflowId;
-    const subflow = graph.subflows?.find((candidate) => candidate.id === subflowId);
-    if (subflow === undefined) return undefined;
-    nodes = subflow.nodes;
-  }
-  return nodes.find((node) => node.id === step.nodeId);
 }

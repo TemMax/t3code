@@ -1,11 +1,13 @@
 import {
+  approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { teamFlowScriptApproval } from "@t3tools/client-runtime/team-flows";
+import { isTeamFlowApprovalRequestId, type TeamFlowScript } from "@t3tools/contracts";
+import { msg, part as gtPart, plural, T, useGT, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
 import { type PendingApproval } from "../../session-logic";
@@ -40,13 +42,26 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   const gt = useGT();
   const m = useMessages();
   const teamStep = isTeamFlowApprovalRequestId(approval.requestId) ? (title?.trim() ?? "") : null;
+  // A script step's question names the exact executable and arguments; approving runs it once.
+  const script =
+    teamStep === null || approval.detail === undefined
+      ? undefined
+      : teamFlowScriptApproval(approval.detail);
   const presentation =
     teamStep === null
       ? APPROVAL_PRESENTATION[approval.requestKind]
-      : {
-          label: teamStep === "" ? gt`Team approval` : gt`Team approval: ${{ step: teamStep }}`,
-          detailLabel: gt({ context: "noun, what a team asks a person to approve" })`Question`,
-        };
+      : script !== undefined
+        ? {
+            label:
+              teamStep === ""
+                ? gt`Team script approval`
+                : gt`Team script approval: ${{ step: teamStep }}`,
+            detailLabel: gt`Script to run`,
+          }
+        : {
+            label: teamStep === "" ? gt`Team approval` : gt`Team approval: ${{ step: teamStep }}`,
+            detailLabel: gt({ context: "noun, what a team asks a person to approve" })`Question`,
+          };
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
@@ -98,6 +113,8 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
             </span>
             <PushHooksApprovalDetails pushHooks={pushHooks} />
           </>
+        ) : script !== undefined ? (
+          <TeamScriptApprovalDetails script={script} label={m(presentation.detailLabel)} />
         ) : (
           <ApprovalText
             text={approval.detail || m(presentation.label)}
@@ -108,6 +125,11 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
           />
         )}
       </div>
+      {script === undefined ? null : (
+        <p className="text-warning-foreground wrap-anywhere">
+          {gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`}
+        </p>
+      )}
       {approval.reason ? (
         <p className="text-muted-foreground select-text wrap-anywhere">{approval.reason}</p>
       ) : null}
@@ -120,6 +142,13 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
               isResponding={respondingRequestIds.includes(approval.requestId)}
               canRespond={canRespond}
               options={approval.options}
+              {...(script === undefined
+                ? {}
+                : {
+                    acceptLabel: gt({
+                      context: "button: approve one run of a team script",
+                    })`Run script once`,
+                  })}
               onRespondToApproval={onRespondToApproval}
             />
           </div>
@@ -132,3 +161,73 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
     </div>
   );
 });
+
+/** A value of a script as it will run: quoted, with characters a screen would not draw named. */
+function ScriptValue({ value }: { value: string }) {
+  return (
+    <code className="min-w-0 font-mono text-xs leading-5 text-foreground select-text! wrap-anywhere whitespace-pre-wrap">
+      {approvalTextParts(JSON.stringify(value)).parts.map((part, index) =>
+        part.named ? (
+          // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
+          <span key={index} className="rounded-xs bg-warning-surface text-warning-foreground">
+            {part.text}
+          </span>
+        ) : (
+          part.text
+        ),
+      )}
+    </code>
+  );
+}
+
+/** The executable and every argument in full, one per line, so none can hide behind another. */
+function TeamScriptApprovalDetails({ script, label }: { script: TeamFlowScript; label: string }) {
+  const gt = useGT();
+  const args = script.args ?? [];
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="flex max-h-72 min-w-0 flex-col gap-2 overflow-y-auto [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      data-approval-detail="script"
+      tabIndex={0}
+    >
+      <span className="text-foreground wrap-anywhere">
+        <T>
+          Run this project script? It executes code from this project on the machine that runs T3
+          Code.
+        </T>
+      </span>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-muted-foreground">{gt`Executable`}</span>
+        <ScriptValue value={script.path} />
+      </div>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-muted-foreground">
+          {args.length === 0
+            ? gt`No arguments`
+            : gt`${plural(
+                { count: args.length },
+                {
+                  one: gtPart`${{ arguments: args.length.toLocaleString() }} argument, passed as written`,
+                  other: gtPart`${{ arguments: args.length.toLocaleString() }} arguments, passed as written`,
+                },
+              )}`}
+        </span>
+        {args.length === 0 ? null : (
+          <ol
+            aria-label={gt`Arguments`}
+            className="flex min-w-0 list-decimal flex-col gap-0.5 ps-5"
+          >
+            {args.map((arg, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- arguments never reorder and two may be equal
+              <li key={index} className="min-w-0 text-muted-foreground">
+                <ScriptValue value={arg} />
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+}
