@@ -24,6 +24,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  teamFlowHasWorkToRecover,
   teamFlowNeedsBegin,
   teamFlowNodeOf,
   teamFlowStepInputs,
@@ -63,6 +64,7 @@ export class TeamFlowRuntime extends Context.Service<
   }
 >()("t3/orchestration-v2/TeamFlowRuntime") {}
 
+const LAUNCH_CONCURRENCY = 4;
 const TRANSCRIPT_MESSAGES = 20;
 const TRANSCRIPT_MAX_CHARS = 12_000;
 
@@ -541,12 +543,13 @@ const make = Effect.gen(function* () {
         continue;
       }
       for (const step of teamFlowStepsRunning(state)) yield* watch(run, step);
-      const pending = teamFlowStepsToLaunch(state);
+      // Check for pause and stop between batches, before issuing more starts.
+      const pending = teamFlowStepsToLaunch(state).slice(0, LAUNCH_CONCURRENCY);
       const graph = state.graph;
       if (pending.length === 0 || graph === undefined || ended) return;
       const thread = yield* projections.getThread(threadId).pipe(Effect.orDie);
       yield* Effect.forEach(pending, (step) => launch(run, state, graph, thread, step), {
-        concurrency: 4,
+        concurrency: LAUNCH_CONCURRENCY,
         discard: true,
       });
     }
@@ -561,7 +564,7 @@ const make = Effect.gen(function* () {
         ),
       );
 
-  /** Runs a restart left mid-flow: each counts the restart once, then goes on. */
+  /** Only work in flight counts toward the restart limit. All runs still reconcile. */
   const resume = Effect.gen(function* () {
     const threadIds = yield* projections.getRecoveryThreadIds("team-flows").pipe(Effect.orDie);
     for (const threadId of threadIds) {
@@ -573,7 +576,7 @@ const make = Effect.gen(function* () {
           (state.status !== "running" && state.status !== "paused" && !state.pendingStops)
         )
           continue;
-        if (isActive(run) && !teamFlowNeedsBegin(state)) {
+        if (isActive(run) && teamFlowHasWorkToRecover(state)) {
           yield* apply(run, `team-flow:${run.id}:recovered:${state.restarts}`, {
             type: "recovered",
           });

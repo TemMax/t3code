@@ -19,7 +19,7 @@ import {
 
 /** Agent turns one run may start, counted before each one. */
 const TEAM_FLOW_MAX_LAUNCHES = 128;
-/** Server restarts one run goes on through before it fails. */
+/** Restarts during active work. A pause or a wait for input alone costs no retries. */
 export const TEAM_FLOW_MAX_RESTARTS = 5;
 const MAX_STEPS = 512;
 const TEXT_MAX = 8_000;
@@ -276,6 +276,13 @@ export function teamFlowStepsRunning(
       step.turnId !== undefined &&
       step.threadId !== undefined &&
       step.waitingOn === undefined,
+  );
+}
+
+export function teamFlowHasWorkToRecover(state: OrchestrationV2TeamFlowRunState) {
+  return (
+    state.status === "running" &&
+    (teamFlowStepsToLaunch(state).length > 0 || teamFlowStepsRunning(state).length > 0)
   );
 }
 
@@ -1014,7 +1021,7 @@ export function applyTeamFlowInput(
       const step = run.step(input.key);
       if (step === undefined || !step.current || step.status !== "pending")
         return rejected(`Step ${input.key} is not waiting to start.`);
-      if (state.status !== "running") return rejected("The run is paused.");
+      // A pause blocks new launches. A turn already starting still owns its pending step.
       Object.assign(step, {
         status: "running",
         threadId: input.threadId,
@@ -1084,10 +1091,11 @@ export function applyTeamFlowInput(
       run.fail(input.reason);
       return finish(run);
     case "recovered":
+      if (!teamFlowHasWorkToRecover(previous)) return finish(run);
       state.restarts += 1;
       if (state.restarts > TEAM_FLOW_MAX_RESTARTS)
         run.fail(
-          `The server restarted ${state.restarts - 1} times during this run, the most it goes on through.`,
+          `The server restarted ${state.restarts - 1} times while this team was working. Start a new run to continue.`,
         );
       else run.schedule();
       return finish(run);

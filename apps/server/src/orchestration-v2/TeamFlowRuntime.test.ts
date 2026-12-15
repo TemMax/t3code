@@ -620,6 +620,53 @@ describe("TeamFlowRuntime", () => {
     ).pipe(Effect.provide(layerHarness)),
   );
 
+  it.effect("keeps the original turn when paused during launch and while awaiting approval", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const { threadId, runId } = yield* send("pause", "gated", "Release.");
+        const intake = yield* intakeFor;
+        const pause = intake({ type: "team-flow.control", action: "pause" }, threadId, runId, true);
+        const context = yield* Effect.context<Effect.Services<typeof pause>>();
+        const service = TeamFlowSteps.of({
+          ...script.service,
+          start: (input) =>
+            script.service
+              .start(input)
+              .pipe(Effect.tap(() => pause.pipe(Effect.provide(context), Effect.orDie))),
+        });
+        const runtime = yield* buildRuntime({ ...script, service }, quiet);
+        yield* runtime.reconcile(threadId, runId);
+        assert.isEmpty(script.interrupted);
+        assert.equal((yield* readRun(threadId, runId)).teamFlow?.status, "paused");
+        yield* answer(script.started[0]!, { result: "Release notes." });
+        yield* quiet.awaitIdle;
+        for (let i = 0; i <= TEAM_FLOW_MAX_RESTARTS; i++) yield* runtime.resume;
+        const paused = yield* readRun(threadId, runId);
+        assert.equal(paused.teamFlowRun?.restarts, 0);
+        assert.deepEqual(stepStatus(paused), { "start#1": "completed", "build#1": "completed" });
+        yield* intake({ type: "team-flow.control", action: "resume" }, threadId, runId, true);
+        for (let i = 0; i <= TEAM_FLOW_MAX_RESTARTS; i++) yield* runtime.resume;
+        const waiting = yield* readRun(threadId, runId);
+        assert.equal(waiting.teamFlow?.status, "waiting-approval");
+        assert.equal(waiting.teamFlowRun?.restarts, 0);
+        yield* intake(
+          {
+            type: "runtime-request.respond",
+            requestId: teamFlowApprovalRequestId(runId, "gate#1"),
+            decision: "accept",
+          },
+          threadId,
+          runId,
+          true,
+        );
+        assert.equal((yield* readRun(threadId, runId)).status, "completed");
+        assert.lengthOf(script.started, 1);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
   it.effect("goes on after a restart without starting a step twice", () =>
     Effect.gen(function* () {
       const script = makeScript();

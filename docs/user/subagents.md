@@ -176,6 +176,6 @@ On web or desktop, choose **Review in the editor** on a finished run to ask the 
 ### Limits and compatibility
 
 - Your named teams keep working as before, even one with the same name as a graph.
-- One run starts at most 128 agent turns, and goes on through at most five server restarts.
+- One run starts at most 128 agent turns and can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
 - People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
 - On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.
