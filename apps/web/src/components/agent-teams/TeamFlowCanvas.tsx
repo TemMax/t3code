@@ -24,6 +24,7 @@ import {
   MessageSquareTextIcon,
   MessagesSquareIcon,
   MinusIcon,
+  PencilIcon,
   PlusIcon,
   Repeat2Icon,
   ScanEyeIcon,
@@ -218,7 +219,7 @@ const EDGE_TONE: Readonly<Record<TeamFlowEdge["kind"], string>> = {
 
 const MARK_EDGE_TONE: Readonly<Record<NodeMark, string>> = {
   added: "stroke-success",
-  changed: "stroke-success",
+  changed: "stroke-info",
   removed: "stroke-destructive",
 };
 
@@ -464,6 +465,13 @@ export function TeamFlowCanvas({
     }
   };
 
+  const markText = (mark: NodeMark) =>
+    mark === "added"
+      ? gt({ context: "a step in a proposed change to a team" })`added`
+      : mark === "removed"
+        ? gt({ context: "a step in a proposed change to a team" })`removed`
+        : gt({ context: "a step in a proposed change to a team" })`changed`;
+
   const nodeSubtitle = (node: TeamFlowNode) => {
     const agent = node.agentId === undefined ? undefined : agents.get(node.agentId);
     if (agent !== undefined) return `${agent.name} · ${describe(agent)}`;
@@ -689,6 +697,7 @@ export function TeamFlowCanvas({
           const accessibleName = [
             node.name,
             subtitle,
+            mark === undefined || node.kind === "start" ? "" : markText(mark),
             status,
             step !== undefined && step.attempt > 1 ? gt`attempt ${{ attempt: step.attempt }}` : "",
           ]
@@ -729,8 +738,8 @@ export function TeamFlowCanvas({
                   (step?.status === "pending" || step?.status === "skipped") && "opacity-55",
                   mark === "removed" &&
                     "opacity-70 outline-2 -outline-offset-2 outline-destructive outline-dashed",
-                  (mark === "added" || mark === "changed") &&
-                    "outline-2 -outline-offset-2 outline-success outline-dashed",
+                  mark === "added" && "outline-2 -outline-offset-2 outline-success outline-dashed",
+                  mark === "changed" && "outline-2 -outline-offset-2 outline-info outline-dashed",
                   spotNodeId === node.id && "ring-4 ring-info/40",
                 )}
                 onPointerDown={(event) => {
@@ -835,7 +844,11 @@ export function TeamFlowCanvas({
                 <span
                   className={cn(
                     "pointer-events-none absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full border bg-background shadow-xs",
-                    mark === "removed" ? "text-destructive" : "text-success",
+                    mark === "removed"
+                      ? "text-destructive"
+                      : mark === "added"
+                        ? "text-success"
+                        : "text-info",
                   )}
                 >
                   {mark === "removed" ? (
@@ -843,7 +856,7 @@ export function TeamFlowCanvas({
                   ) : mark === "added" ? (
                     <PlusIcon aria-hidden className="size-3" />
                   ) : (
-                    <CircleCheckIcon aria-hidden className="size-3" />
+                    <PencilIcon aria-hidden className="size-3" />
                   )}
                 </span>
               )}

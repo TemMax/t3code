@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type AgentTeam,
+  exportTeamFlowFile,
   type TeamFlow,
   type TeamFlowVersion,
   validateTeamFlow,
@@ -30,8 +31,10 @@ import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { TeamFlowStudio } from "./agent-teams/TeamFlowStudio";
 import type { TeamFlowProposeReply, TeamFlowProposeRequest } from "./agent-teams/TeamFlowChat";
 import {
+  createUnpublishedDraft,
   discardTeamFlowDraft,
   ensurePublishedDraft,
+  getTeamFlowDraft,
   openTeamFlowStudio,
   teamFlowDraftKey,
 } from "./agent-teams/teamFlowDrafts";
@@ -912,6 +915,15 @@ describe("Team studio", () => {
     await expect.element(step("Answer")).toHaveAccessibleName(/GPT-5\.4/);
     await expect.element(step("Review")).toHaveAccessibleName(/GPT-5\.5/);
 
+    // Revert asks first, and Undo brings the edits back.
+    await studio().getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Revert to v1" }).click();
+    await page.getByRole("button", { name: "Revert the draft" }).click();
+    await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.5/);
+    await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+    await studio().getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.4/);
+
     await studio().getByRole("button", { name: "Publish v2" }).click();
     await expect.element(page.getByText("Published Review crew v2")).toBeVisible();
     await expect.element(studio().getByRole("button", { name: "Publish v3" })).toBeDisabled();
@@ -1021,6 +1033,195 @@ describe("Team studio", () => {
     await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
     await studio().getByRole("button", { name: "Redo", exact: true }).click();
     await expect.element(step("Security")).toBeVisible();
+  });
+
+  it("keeps the assistant's request and typed text across tabs and a hidden panel, and aborts it on close", async () => {
+    const signals: AbortSignal[] = [];
+    let answer = (_reply: TeamFlowProposeReply) => {};
+    const propose = (request: TeamFlowProposeRequest) => {
+      signals.push(request.signal);
+      return new Promise<TeamFlowProposeReply>((resolve) => (answer = resolve));
+    };
+    await using app = await installStudio({ versions: [published] });
+    await expect.element(page.getByRole("button", { name: "Open Review crew" })).toBeVisible();
+    await app.router.navigate({ to: "/" });
+    await expect
+      .element(page.getByRole("heading", { name: "Saved teams" }))
+      .not.toBeInTheDocument();
+    const mounted = await render(
+      <AppAtomRegistryProvider>
+        <TeamFlowStudio
+          environmentId={ENVIRONMENT_ID}
+          draftKey={ensurePublishedDraft(ENVIRONMENT_ID, published)}
+          onClose={() => {}}
+          onPropose={propose}
+        />
+      </AppAtomRegistryProvider>,
+    );
+    const composer = studio().getByLabelText("Request for the team editor");
+    await composer.fill("Recolor the review");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(studio().getByText("The editor is working on it…")).toBeVisible();
+
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    await studio().getByRole("button", { name: "Hide the side panel" }).click();
+    await studio().getByRole("button", { name: "Show the side panel" }).click();
+    await studio().getByRole("button", { name: "Chat", exact: true }).click();
+    expect(signals[0]?.aborted).toBe(false);
+    await expect.element(studio().getByText("The editor is working on it…")).toBeVisible();
+
+    // Only the look changes, which the diff doesn't count, so there is nothing to apply.
+    answer({
+      explanation: "Made the review purple.",
+      graph: {
+        ...studioTeam,
+        nodes: studioTeam.nodes.map((node) =>
+          node.id === "review" ? { ...node, tone: "purple" } : node,
+        ),
+      },
+    });
+    await expect.element(studio().getByText("Made the review purple.")).toBeVisible();
+    await expect.element(studio().getByRole("button", { name: "Apply to draft" })).toBeDisabled();
+    await expect
+      .element(studio().getByText("Nothing here changes what the team does", { exact: false }))
+      .toBeVisible();
+    await studio().getByRole("button", { name: "Reject", exact: true }).click();
+
+    await composer.fill("Half a thought");
+    await studio().getByRole("button", { name: "Versions", exact: true }).click();
+    await studio().getByRole("button", { name: "Chat", exact: true }).click();
+    await expect.element(composer).toHaveValue("Half a thought");
+
+    await composer.click();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(studio().getByText("The editor is working on it…")).toBeVisible();
+    await mounted[Symbol.asyncDispose]();
+    expect(signals[1]?.aborted).toBe(true);
+  });
+
+  it("refuses edits that would break a router's branches, explains problems and discards a new draft", async () => {
+    const routed: TeamFlow = {
+      name: "Routed crew",
+      agents: [
+        { id: "lead", name: "Lead", modelSelection: { instanceId: codex, model: "gpt-5.5" } },
+        { id: "dev", name: "Developer", modelSelection: { instanceId: codex, model: "gpt-5.5" } },
+      ],
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        { id: "route", name: "Sort", kind: "router", agentId: "lead", context: "thread" },
+        { id: "answer", name: "Answer", kind: "output", agentId: "lead", context: "thread" },
+        { id: "build", name: "Build", kind: "agent", agentId: "dev", context: "thread" },
+        { id: "test", name: "Tests", kind: "agent", agentId: "dev", context: "fresh" },
+        { id: "review", name: "Review", kind: "agent", agentId: "dev", context: "fresh" },
+        { id: "out", name: "Result", kind: "output" },
+        { id: "orphan", name: "Orphan", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "route", kind: "next" },
+        { from: "route", to: "answer", kind: "next", when: "Question" },
+        { from: "route", to: "build", kind: "next", when: "Task" },
+        { from: "build", to: "test", kind: "next" },
+        { from: "build", to: "review", kind: "next" },
+        { from: "test", to: "out", kind: "next" },
+        { from: "review", to: "out", kind: "next" },
+      ],
+    };
+    expect(validateTeamFlow(routed).map((issue) => issue.path)).toEqual(["nodes.orphan"]);
+    await using _app = await installStudio({ versions: [published] });
+    await expect.element(page.getByRole("heading", { name: "Saved teams" })).toBeVisible();
+    const key = createUnpublishedDraft(ENVIRONMENT_ID, routed);
+    const problems = () =>
+      validateTeamFlow(getTeamFlowDraft(key)!.draft).map((issue) => issue.path);
+    openTeamFlowStudio(key);
+    await expect.element(studio()).toBeVisible();
+    // A new draft lives only in memory, so leaving the page asks first.
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(true);
+
+    await studio().getByRole("button", { name: "1 to fix" }).click();
+    const fixes = studio().getByRole("region", { name: "Problems to fix before publishing" });
+    await expect.element(fixes.getByText("Orphan")).toBeVisible();
+    await expect
+      .element(fixes.getByText("Nothing leads to this step, so it never runs."))
+      .toBeVisible();
+
+    // Build is the router's Task branch and leads to two steps.
+    await step("Build").click();
+    await studio().getByRole("button", { name: "Add step" }).click();
+    await expect
+      .element(page.getByRole("menuitem", { name: /^Parallel to Build/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByText("A router runs one of its branches.", { exact: false }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("menuitem", { name: /^Output: the team's answer/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await step("Build").click();
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    await expect.element(studio().getByRole("button", { name: "Delete step" })).toBeDisabled();
+    await expect
+      .element(studio().getByText("This router branch leads to several steps.", { exact: false }))
+      .toBeVisible();
+    await step("Build").click();
+    await userEvent.keyboard("{Delete}");
+    await expect.element(step("Build")).toBeVisible();
+
+    // Allowed edits keep the graph valid: another branch on the router, a parallel to Review.
+    await step("Sort").click();
+    await studio().getByRole("button", { name: "Add step" }).click();
+    await page.getByRole("menuitem", { name: /^Output: the team's answer/ }).click();
+    await step("Review").click();
+    await studio().getByRole("button", { name: "Add step" }).click();
+    await page.getByRole("menuitem", { name: /^Parallel to Review/ }).click();
+    expect(problems()).toEqual(["nodes.orphan"]);
+
+    await studio().getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Discard this draft" }).click();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect.element(studio()).not.toBeInTheDocument();
+    expect(getTeamFlowDraft(key)).toBeUndefined();
+    expect(page.getByRole("button", { name: "Open Routed crew" }).elements()).toEqual([]);
+  });
+
+  it("imports a file only after each agent without a ready model gets one", async () => {
+    const file = exportTeamFlowFile(studioTeam);
+    const hinted = {
+      ...file,
+      flow: {
+        ...file.flow,
+        agents: file.flow.agents.map((agent) =>
+          agent.id === "reviewer" ? { ...agent, model: { model: "model-not-here" } } : agent,
+        ),
+      },
+    };
+    await using _app = await installStudio({ versions: [published] });
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    await userEvent.upload(
+      page.getByLabelText("Team file"),
+      new File([JSON.stringify(hinted)], "crew.t3team.json", { type: "application/json" }),
+    );
+    await expect
+      .element(page.getByRole("button", { name: "Model of Developer: gpt-5.5" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Model of Reviewer: Choose a model" }))
+      .toBeVisible();
+    await expect.element(page.getByText("1 agent still needs a model")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Import as a draft" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "Model of Reviewer: Choose a model" }).click();
+    await page.getByRole("option", { name: "GPT-5.4", exact: false }).click();
+    await page.getByRole("button", { name: "Import as a draft" }).click();
+    await expect.element(studio()).toBeVisible();
+    await expect.element(step("Review")).toHaveAccessibleName(/GPT-5\.4/);
+    await studio().getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Discard this draft" }).click();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect.element(studio()).not.toBeInTheDocument();
   });
 
   it("opens an archived team read-only and fits a narrow window", async () => {

@@ -13,6 +13,7 @@ import {
   GitCompareArrowsIcon,
   MessageSquareTextIcon,
   MinusIcon,
+  PencilIcon,
   PlusIcon,
   ScanIcon,
   SquareIcon,
@@ -27,6 +28,7 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { teamFlowNodeIcon } from "./TeamFlowCanvas";
+import { issueStepName } from "./TeamFlowInspector";
 import {
   addTeamFlowChat,
   editTeamFlowDraft,
@@ -44,6 +46,7 @@ import {
   sameTeamFlowContent,
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
+import { useIssueExplanation } from "./useIssueExplanation";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 
 /** What the editor assistant gets: the draft as it stands, with a proposal being refined applied. */
@@ -244,14 +247,18 @@ export function TeamFlowChat({
     readonly controller: AbortController;
   } | null>(null);
   const latestRequest = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
+  const explainIssue = useIssueExplanation();
   const proposal = session.proposal;
   const changes = proposal === null ? [] : diffTeamFlows(session.draft, proposal.graph);
   const issues = proposal === null ? [] : validateTeamFlow(proposal.graph);
   const stale = proposal !== null && !sameTeamFlow(session.draft, proposal.against);
   const available = onPropose !== undefined && readOnlyReason === undefined;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a request still running when the chat goes away is abandoned, so its reply can't land in a closed studio
-  useEffect(() => () => pending?.controller.abort(), [pending]);
+  // The studio keeps the chat mounted while its panel shows another tab or is hidden, so this
+  // runs only when the studio itself closes: its request is abandoned instead of landing later.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the in-flight request on disposal
+  useEffect(() => () => inFlight.current?.abort(), []);
 
   const send = async () => {
     const request = text.trim();
@@ -262,13 +269,17 @@ export function TeamFlowChat({
     const against = session.draft;
     const graph = proposal?.graph ?? session.draft;
     setText("");
+    inFlight.current = controller;
     setPending({ id, controller });
     addTeamFlowChat(session.key, {
       role: "person",
       text: request,
       ...(selectedNode === null ? {} : { stepName: selectedNode.name }),
     });
-    const finish = () => setPending((current) => (current?.id === id ? null : current));
+    const finish = () => {
+      if (inFlight.current === controller) inFlight.current = null;
+      setPending((current) => (current?.id === id ? null : current));
+    };
     try {
       const reply = await onPropose({
         request,
@@ -325,6 +336,7 @@ export function TeamFlowChat({
     if (!sameTeamFlow(current.draft, shown.against) || validateTeamFlow(shown.graph).length > 0)
       return;
     const count = diffTeamFlows(current.draft, shown.graph).length;
+    if (count === 0) return;
     editTeamFlowDraft(session.key, () => shown.graph);
     setTeamFlowProposal(session.key, null);
     addTeamFlowChat(session.key, { role: "note", note: "applied", detail: String(count) });
@@ -509,10 +521,7 @@ export function TeamFlowChat({
                       ) : description.tone === "added" ? (
                         <PlusIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-success" />
                       ) : (
-                        <GitCompareArrowsIcon
-                          aria-hidden
-                          className="mt-0.5 size-3.5 shrink-0 text-success"
-                        />
+                        <PencilIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-info" />
                       )}
                       <span className="grid min-w-0 flex-1">
                         <span className="truncate text-sm">{description.title}</span>
@@ -539,9 +548,16 @@ export function TeamFlowChat({
                   <T>This proposal can't be applied yet:</T>
                 </span>
                 <ul className="list-disc ps-4">
-                  {issues.slice(0, 5).map((issue) => (
-                    <li key={`${issue.code}:${issue.path}:${issue.message}`}>{issue.message}</li>
-                  ))}
+                  {issues.slice(0, 5).map((issue) => {
+                    const where = issueStepName(proposal.graph, issue);
+                    return (
+                      <li key={`${issue.code}:${issue.path}:${issue.message}`}>
+                        {where === undefined
+                          ? explainIssue(issue.code)
+                          : gt`${{ step: where }}: ${{ problem: explainIssue(issue.code) }}`}
+                      </li>
+                    );
+                  })}
                 </ul>
                 <span>
                   <T>Ask the editor to fix it, or reject it.</T>
@@ -552,13 +568,19 @@ export function TeamFlowChat({
               <p className="text-xs text-warning-foreground" role="alert">
                 <T>The draft changed since this proposal. Reject it and ask again.</T>
               </p>
+            ) : changes.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Nothing here changes what the team does, so there is nothing to apply.</T>
+              </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 size="sm"
                 className="flex-1"
-                disabled={issues.length > 0 || stale || readOnlyReason !== undefined}
+                disabled={
+                  issues.length > 0 || stale || changes.length === 0 || readOnlyReason !== undefined
+                }
                 onClick={apply}
               >
                 <CheckIcon aria-hidden />

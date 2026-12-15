@@ -15,10 +15,11 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
-import { T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ArchiveRestoreIcon, ChevronDownIcon, PlusIcon, UploadIcon } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useContext, useId, useRef, useState } from "react";
 
+import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -59,6 +60,7 @@ import {
   useOpenTeamFlowStudio,
   useTeamFlowDrafts,
 } from "./teamFlowDrafts";
+import { useIssueExplanation } from "./useIssueExplanation";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 import type { TeamFlowProposeHandler } from "./TeamFlowChat";
 
@@ -608,18 +610,17 @@ function TeamFlowImportDialog({
       return;
     }
     setFile(decoded.value);
+    // Only a hint this environment can run is preselected; the rest wait for the person's choice.
     setChoices(
       Object.fromEntries(
         decoded.value.flow.agents.map((agent) => {
           const hinted = models.matchHint(agent.model.model);
-          return [
-            agent.id,
-            hinted === null || models.describe(hinted).unavailable ? models.defaultModel() : hinted,
-          ];
+          return [agent.id, hinted === null || models.describe(hinted).unavailable ? null : hinted];
         }),
       ),
     );
   };
+  const describeIssue = useIssueExplanation();
 
   const missing =
     file === null ? [] : file.flow.agents.filter((agent) => (choices[agent.id] ?? null) === null);
@@ -642,7 +643,7 @@ function TeamFlowImportDialog({
       toastManager.add({
         type: "warning",
         title: gt`Imported with problems to fix`,
-        description: result.issues[0]!.message,
+        description: describeIssue(result.issues[0]!.code),
       });
   };
 
@@ -693,8 +694,17 @@ function TeamFlowImportDialog({
                   {file.flow.agents.map((agent) => (
                     <li key={agent.id} className="grid gap-1 text-sm">
                       <span className="font-medium">{agent.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {gt`The file suggests ${{ model: agent.model.model }}.`}
+                      <span
+                        className={cn(
+                          "text-xs",
+                          (choices[agent.id] ?? null) === null
+                            ? "text-warning-foreground"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {(choices[agent.id] ?? null) === null
+                          ? gt`The file suggests ${{ model: agent.model.model }}, which can't run here. Choose a model.`
+                          : gt`The file suggests ${{ model: agent.model.model }}.`}
                       </span>
                       <TeamModelField
                         environmentId={environmentId}
@@ -716,6 +726,17 @@ function TeamFlowImportDialog({
           <Button type="button" variant="outline" onClick={onClose}>
             <T>Cancel</T>
           </Button>
+          {missing.length === 0 ? null : (
+            <span className="self-center text-xs text-muted-foreground" role="status">
+              {gt`${plural(
+                { count: missing.length },
+                {
+                  one: part`${{ count: missing.length }} agent still needs a model`,
+                  other: part`${{ count: missing.length }} agents still need a model`,
+                },
+              )}`}
+            </span>
+          )}
           <Button type="button" disabled={file === null || missing.length > 0} onClick={confirm}>
             <T>Import as a draft</T>
           </Button>

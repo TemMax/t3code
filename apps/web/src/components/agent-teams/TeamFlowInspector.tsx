@@ -52,6 +52,8 @@ import {
   importAgent,
   linkedAgentDiffers,
   removeAgent,
+  issueTarget,
+  removalProblem,
   removeEdge,
   removeStep,
   type Patch,
@@ -61,7 +63,19 @@ import {
   updateEdge,
   updateNode,
 } from "./teamFlowEditor.logic";
+import { useEditProblemText, useIssueExplanation } from "./useIssueExplanation";
 import { useTeamFlowModels } from "./useTeamFlowModels";
+
+/** The step or subflow a problem is about, by name, for the list of problems. */
+export function issueStepName(graph: TeamFlow, issue: TeamFlowIssue): string | undefined {
+  const target = issueTarget(issue);
+  if (target !== undefined)
+    return scopeOf(graph, target.subflowId)?.nodes.find((node) => node.id === target.nodeId)?.name;
+  const [kind, id] = issue.path.split(".");
+  if (kind === "agents") return graph.agents.find((agent) => agent.id === id)?.name;
+  if (kind === "subflows") return graph.subflows?.find((subflow) => subflow.id === id)?.name;
+  return undefined;
+}
 
 export type TeamFlowSelection =
   | { readonly type: "node"; readonly id: string }
@@ -285,6 +299,7 @@ function TeamPanel({
 }: TeamFlowInspectorProps) {
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
+  const explainIssue = useIssueExplanation();
   const readOnly = onEdit === undefined;
   const subflow = subflowId === null ? undefined : graph.subflows?.find((s) => s.id === subflowId);
   return (
@@ -345,17 +360,21 @@ function TeamPanel({
               <T>Fix before publishing</T>
             </h4>
             <ul className="grid gap-1">
-              {issues.slice(0, 12).map((issue) => (
-                <li key={`${issue.code}:${issue.path}:${issue.message}`}>
-                  <button
-                    type="button"
-                    className="w-full rounded-md px-2 py-1 text-start text-xs hover:bg-accent"
-                    onClick={() => onFocusIssue(issue)}
-                  >
-                    {issue.message}
-                  </button>
-                </li>
-              ))}
+              {issues.slice(0, 12).map((issue) => {
+                const where = issueStepName(graph, issue);
+                return (
+                  <li key={`${issue.code}:${issue.path}:${issue.message}`}>
+                    <button
+                      type="button"
+                      className="grid w-full rounded-md px-2 py-1 text-start text-xs hover:bg-accent"
+                      onClick={() => onFocusIssue(issue)}
+                    >
+                      {where === undefined ? null : <span className="font-medium">{where}</span>}
+                      <span>{explainIssue(issue.code)}</span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
@@ -671,6 +690,7 @@ function NodePanel({
 }: TeamFlowInspectorProps & { readonly nodeId: string }) {
   const gt = useGT();
   const labels = useKindLabels();
+  const problemText = useEditProblemText();
   const models = useTeamFlowModels(environmentId);
   const connectId = useId();
   const scope = scopeOf(graph, subflowId);
@@ -684,6 +704,7 @@ function NodePanel({
       </div>
     );
   const readOnly = onEdit === undefined;
+  const removal = removalProblem(scope, node.id);
   const edit = (patch: Patch<Omit<TeamFlowNode, "id">>) =>
     onEdit?.((current) => updateNode(current, subflowId, node.id, patch));
   const agent = graph.agents.find((candidate) => candidate.id === node.agentId);
@@ -1031,19 +1052,24 @@ function NodePanel({
         </section>
 
         {readOnly || node.kind === "start" ? null : (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-destructive"
-            className="justify-self-start"
-            onClick={() => {
-              onEdit?.((current) => removeStep(current, subflowId, node.id));
-              onSelect(null);
-            }}
-          >
-            <Trash2Icon aria-hidden />
-            <T>Delete step</T>
-          </Button>
+          <div className="grid justify-items-start gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-destructive"
+              disabled={removal !== null}
+              onClick={() => {
+                onEdit?.((current) => removeStep(current, subflowId, node.id));
+                onSelect(null);
+              }}
+            >
+              <Trash2Icon aria-hidden />
+              <T>Delete step</T>
+            </Button>
+            {removal === null ? null : (
+              <p className="text-xs text-muted-foreground">{problemText(removal)}</p>
+            )}
+          </div>
         )}
       </div>
     </div>

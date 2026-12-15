@@ -1,6 +1,7 @@
 import type { EnvironmentId, TeamFlow, TeamFlowVersion } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
+import { isElectron } from "../../env";
 import { sameTeamFlow } from "./teamFlowEditor.logic";
 
 /** What the editor chat says, kept with the draft so a closed studio opens where it was. */
@@ -52,8 +53,25 @@ const listeners = new Set<() => void>();
 let snapshot: ReadonlyMap<string, TeamFlowDraftSession> = new Map();
 let counter = 0;
 
+const holdUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+let holdingUnload = false;
+
+/**
+ * Drafts stay in memory only, so prompts never reach the disk; leaving the page with one unsaved
+ * asks first. Not in Electron: its window has no `will-prevent-unload` handler, so a held unload
+ * would silently block quitting and reloading.
+ */
+function guardUnload() {
+  const hold = !isElectron && [...sessions.values()].some(isTeamFlowDraftDirty);
+  if (hold === holdingUnload) return;
+  holdingUnload = hold;
+  if (hold) window.addEventListener("beforeunload", holdUnload);
+  else window.removeEventListener("beforeunload", holdUnload);
+}
+
 const notify = () => {
   snapshot = new Map(sessions);
+  guardUnload();
   for (const listener of listeners) listener();
 };
 
@@ -214,8 +232,9 @@ export function setTeamFlowProposal(key: string, proposal: TeamFlowProposal | nu
 
 export const nextTeamFlowRequestId = () => ++counter;
 
-export const isTeamFlowDraftDirty = (session: TeamFlowDraftSession) =>
-  session.base === null || !sameTeamFlow(session.base.graph, session.draft);
+export function isTeamFlowDraftDirty(session: TeamFlowDraftSession): boolean {
+  return session.base === null || !sameTeamFlow(session.base.graph, session.draft);
+}
 
 let openStudioKey: string | null = null;
 const studioListeners = new Set<() => void>();

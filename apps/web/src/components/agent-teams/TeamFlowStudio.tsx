@@ -34,8 +34,10 @@ import {
   PanelRightOpenIcon,
   PlusIcon,
   Redo2Icon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
   SplitIcon,
+  Trash2Icon,
   Undo2Icon,
   UploadIcon,
   WorkflowIcon,
@@ -68,6 +70,7 @@ import { TeamFlowCanvas } from "./TeamFlowCanvas";
 import { TeamFlowChat, type TeamFlowProposeHandler } from "./TeamFlowChat";
 import {
   createUnpublishedDraft,
+  discardTeamFlowDraft,
   editTeamFlowDraft,
   isTeamFlowDraftDirty,
   markTeamFlowPublished,
@@ -87,8 +90,11 @@ import {
   diffTeamFlows,
   layoutScope,
   edgeMarks,
+  issueTarget,
   moveNode,
   nodeMarks,
+  placementProblem,
+  removalProblem,
   removeStep,
   scopeOf,
   type StepPlacement,
@@ -96,6 +102,7 @@ import {
 } from "./teamFlowEditor.logic";
 import { TeamFlowInspector, type TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowSimulationPanel, useTeamFlowSimulation } from "./TeamFlowSimulationPanel";
+import { useEditProblemText } from "./useIssueExplanation";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 
 type PaneMode = "chat" | "settings" | "history" | "simulation";
@@ -155,6 +162,7 @@ export function TeamFlowStudio({
   const m = useMessages();
   const session = useTeamFlowDraft(draftKey);
   const models = useTeamFlowModels(environmentId);
+  const problemText = useEditProblemText();
   const publishCommand = useAtomCommand(serverEnvironment.publishTeamFlow, {
     reportFailure: false,
   });
@@ -185,6 +193,7 @@ export function TeamFlowStudio({
   const [publishIssues, setPublishIssues] = useState<ReadonlyArray<TeamFlowIssue> | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [confirmReplace, setConfirmReplace] = useState<TeamFlow | null>(null);
+  const [dropping, setDropping] = useState<"discard" | "revert" | null>(null);
   const [simulated, setSimulated] = useState<TeamFlow | null>(null);
   const simulation = useTeamFlowSimulation(simulated);
   const resize = useRef<{
@@ -197,14 +206,15 @@ export function TeamFlowStudio({
       ? null
       : serverEnvironment.teamFlowHistory({ environmentId, input: { id: session.flowId } }),
   );
-  const previewVersion = useEnvironmentQuery(
+  const previewQuery = useEnvironmentQuery(
     preview === null || session?.flowId == null
       ? null
       : serverEnvironment.teamFlowVersion({
           environmentId,
           input: { id: session.flowId, version: preview },
         }),
-  ).data;
+  );
+  const previewVersion = previewQuery.data;
 
   if (session === undefined)
     return (
@@ -294,9 +304,45 @@ export function TeamFlowStudio({
     );
   };
 
-  const add = (kind: TeamFlowNodeKind | "side" | "parallel") => {
+  type AddKind = TeamFlowNodeKind | "side" | "parallel";
+  const anchorFor = (anchorId?: string) => {
+    const node =
+      anchorId === undefined
+        ? selectedNode
+        : (scope.nodes.find((candidate) => candidate.id === anchorId) ?? null);
+    return node !== null && node.kind !== "output" ? node : null;
+  };
+  const placementFor = (kind: AddKind, anchorId: string): StepPlacement =>
+    kind === "side"
+      ? { type: "side", nodeId: anchorId, edge: "consult" }
+      : kind === "parallel"
+        ? { type: "parallel", nodeId: anchorId }
+        : { type: "after", nodeId: anchorId };
+  const menuAnchor = anchorFor();
+  /** Why adding this kind after the selected step would break the graph, if it would. */
+  const addProblem = (kind: AddKind) =>
+    menuAnchor === null
+      ? null
+      : placementProblem(
+          scope,
+          kind === "side" || kind === "parallel" ? "agent" : kind,
+          placementFor(kind, menuAnchor.id),
+        );
+
+  const add = (kind: AddKind, anchorId?: string) => {
     if (edit === undefined) return;
-    const anchor = selectedNode !== null && selectedNode.kind !== "output" ? selectedNode : null;
+    const anchor = anchorFor(anchorId);
+    if (anchor !== null) {
+      const problem = placementProblem(
+        scope,
+        kind === "side" || kind === "parallel" ? "agent" : kind,
+        placementFor(kind, anchor.id),
+      );
+      if (problem !== null) {
+        toastManager.add({ type: "info", title: problemText(problem) });
+        return;
+      }
+    }
     let created: string | null = null;
     edit((graph) => {
       let next = graph;
@@ -331,11 +377,7 @@ export function TeamFlowStudio({
       const placement: StepPlacement =
         anchor === null
           ? { type: "free", position: freePosition(scopeOf(next, subflowId)) }
-          : kind === "side"
-            ? { type: "side", nodeId: anchor.id, edge: "consult" }
-            : kind === "parallel"
-              ? { type: "parallel", nodeId: anchor.id }
-              : { type: "after", nodeId: anchor.id };
+          : placementFor(kind, anchor.id);
       const stepKind: TeamFlowNodeKind = kind === "side" || kind === "parallel" ? "agent" : kind;
       const name =
         kind === "router"
@@ -370,7 +412,8 @@ export function TeamFlowStudio({
         placement,
       );
       created = result.nodeId;
-      return result.graph;
+      // A refused step leaves the graph as it was, without the agent or subflow made for it.
+      return result.nodeId === null ? graph : result.graph;
     });
     if (created !== null) openSettingsFor({ type: "node", id: created });
   };
@@ -463,6 +506,31 @@ export function TeamFlowStudio({
     openTeamFlowStudio(key);
   };
 
+  // Drafts outlive the studio in memory, so closing says where an unpublished one waits.
+  const close = () => {
+    if (dirty && readOnlyReason === undefined)
+      toastManager.add({
+        type: "info",
+        title: gt`Draft of ${{ team: session.draft.name }} kept`,
+        description: gt`Reopen it from Saved teams to publish or discard it. It lasts until this window closes.`,
+      });
+    onClose();
+  };
+
+  const forget = () => {
+    if (dropping === "revert" && session.base !== null) {
+      replaceTeamFlowDraft(draftKey, session.base.graph);
+      setPreview(null);
+      setDropping(null);
+      return;
+    }
+    if (dropping === "discard") {
+      setDropping(null);
+      onClose();
+      discardTeamFlowDraft(draftKey);
+    }
+  };
+
   const takeAsDraft = (graph: TeamFlow) => {
     if (dirty) setConfirmReplace(graph);
     else {
@@ -497,6 +565,11 @@ export function TeamFlowStudio({
       selectedNode.kind !== "start"
     ) {
       event.preventDefault();
+      const problem = removalProblem(scope, selectedNode.id);
+      if (problem !== null) {
+        toastManager.add({ type: "info", title: problemText(problem) });
+        return;
+      }
       edit((graph) => removeStep(graph, subflowId, selectedNode.id));
       setSelection(null);
       return;
@@ -553,7 +626,7 @@ export function TeamFlowStudio({
           size="icon-sm"
           variant="ghost"
           aria-label={gt`Close the editor`}
-          onClick={onClose}
+          onClick={close}
         >
           <XIcon aria-hidden />
         </Button>
@@ -620,45 +693,58 @@ export function TeamFlowStudio({
             <T context="verb, adds a step to a team graph">Add step</T>
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={() => add("agent")}>
-              <BotIcon aria-hidden />
-              {selectedNode === null ? (
-                <T>Agent step</T>
-              ) : (
-                gt`Agent step after ${{ step: selectedNode.name }}`
-              )}
-            </MenuItem>
-            {selectedNode === null ? null : (
-              <>
-                <MenuItem onClick={() => add("parallel")}>
-                  <NetworkIcon aria-hidden />
-                  {gt`Parallel to ${{ step: selectedNode.name }}`}
-                </MenuItem>
-                {selectedNode.agentId === undefined ? null : (
-                  <MenuItem onClick={() => add("side")}>
-                    <MessagesSquareIcon aria-hidden />
-                    {gt`Side agent ${{ step: selectedNode.name }} can consult`}
-                  </MenuItem>
-                )}
-              </>
-            )}
-            <MenuSeparator />
-            <MenuItem onClick={() => add("router")}>
-              <SplitIcon aria-hidden />
-              <T>Router: choose one branch</T>
-            </MenuItem>
-            <MenuItem onClick={() => add("approval")}>
-              <HandIcon aria-hidden />
-              <T>Approval: wait for you</T>
-            </MenuItem>
-            <MenuItem onClick={() => add("subflow")}>
-              <WorkflowIcon aria-hidden />
-              <T>Subflow: a nested part</T>
-            </MenuItem>
-            <MenuItem onClick={() => add("output")}>
-              <CheckCheckIcon aria-hidden />
-              <T>Output: the team's answer</T>
-            </MenuItem>
+            {(
+              [
+                {
+                  kind: "agent",
+                  icon: BotIcon,
+                  label:
+                    menuAnchor === null
+                      ? gt`Agent step`
+                      : gt`Agent step after ${{ step: menuAnchor.name }}`,
+                },
+                ...(menuAnchor === null
+                  ? []
+                  : [
+                      {
+                        kind: "parallel" as const,
+                        icon: NetworkIcon,
+                        label: gt`Parallel to ${{ step: menuAnchor.name }}`,
+                      },
+                      ...(menuAnchor.agentId === undefined
+                        ? []
+                        : [
+                            {
+                              kind: "side" as const,
+                              icon: MessagesSquareIcon,
+                              label: gt`Side agent ${{ step: menuAnchor.name }} can consult`,
+                            },
+                          ]),
+                    ]),
+                { kind: "router", icon: SplitIcon, label: gt`Router: choose one branch` },
+                { kind: "approval", icon: HandIcon, label: gt`Approval: wait for you` },
+                { kind: "subflow", icon: WorkflowIcon, label: gt`Subflow: a nested part` },
+                { kind: "output", icon: CheckCheckIcon, label: gt`Output: the team's answer` },
+              ] satisfies ReadonlyArray<{
+                kind: AddKind;
+                icon: typeof BotIcon;
+                label: string;
+              }>
+            ).flatMap(({ kind, icon: Icon, label }) => {
+              const problem = addProblem(kind);
+              return [
+                kind === "router" ? <MenuSeparator key="kinds" /> : null,
+                <MenuItem key={kind} disabled={problem !== null} onClick={() => add(kind)}>
+                  <Icon aria-hidden />
+                  <span className="grid min-w-0 max-w-64">
+                    <span>{label}</span>
+                    {problem === null ? null : (
+                      <span className="text-xs text-muted-foreground">{problemText(problem)}</span>
+                    )}
+                  </span>
+                </MenuItem>,
+              ];
+            })}
           </MenuPopup>
         </Menu>
         <Menu>
@@ -698,6 +784,18 @@ export function TeamFlowStudio({
                 <T>Import a file as a new team</T>
               </MenuItem>
             )}
+            {session.base !== null && dirty && editable ? (
+              <MenuItem onClick={() => setDropping("revert")}>
+                <RotateCcwIcon aria-hidden />
+                {gt`Revert to v${{ version: session.base.version }}`}
+              </MenuItem>
+            ) : null}
+            {session.flowId === null ? (
+              <MenuItem variant="destructive" onClick={() => setDropping("discard")}>
+                <Trash2Icon aria-hidden />
+                <T>Discard this draft</T>
+              </MenuItem>
+            ) : null}
             {session.flowId === null || managedReason !== undefined || !canPublish ? null : (
               <>
                 <MenuSeparator />
@@ -819,12 +917,7 @@ export function TeamFlowStudio({
                   edit((graph) => moveNode(graph, subflowId, nodeId, position)),
                 onConnect: (from: string, to: string) =>
                   edit((graph) => connect(graph, subflowId, from, to, "next")),
-                onAddAfter: (nodeId: string) => {
-                  selectNode(nodeId);
-                  setSelection({ type: "node", id: nodeId });
-                  setPane("settings");
-                  setPaneOpen(true);
-                },
+                onAddAfter: (nodeId: string) => add("agent", nodeId),
               })}
           progress={simulating ? simulation.progress : (progress ?? null)}
           marks={marks}
@@ -871,200 +964,214 @@ export function TeamFlowStudio({
         />
 
         {paneOpen ? (
-          <>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={gt`Side panel width`}
-              aria-valuemin={PANE_MIN}
-              aria-valuemax={PANE_MAX}
-              aria-valuenow={paneWidth}
-              tabIndex={0}
-              className="hidden w-1.5 shrink-0 cursor-col-resize border-s bg-border/30 outline-none hover:bg-info/30 focus-visible:bg-info/40 @3xl:block"
-              onPointerDown={(event) => {
-                event.currentTarget.setPointerCapture(event.pointerId);
-                resize.current = { x: event.clientX, width: paneWidth, pointerId: event.pointerId };
-              }}
-              onPointerMove={(event) => {
-                const start = resize.current;
-                if (start === null || start.pointerId !== event.pointerId) return;
-                const width = Math.round(
-                  Math.min(PANE_MAX, Math.max(PANE_MIN, start.width + start.x - event.clientX)),
-                );
-                rememberedPaneWidth = width;
-                setPaneWidth(width);
-              }}
-              onPointerUp={() => {
-                resize.current = null;
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                event.preventDefault();
-                const width = Math.min(
-                  PANE_MAX,
-                  Math.max(PANE_MIN, paneWidth + (event.key === "ArrowLeft" ? 24 : -24)),
-                );
-                rememberedPaneWidth = width;
-                setPaneWidth(width);
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={gt`Side panel width`}
+            aria-valuemin={PANE_MIN}
+            aria-valuemax={PANE_MAX}
+            aria-valuenow={paneWidth}
+            tabIndex={0}
+            className="hidden w-1.5 shrink-0 cursor-col-resize border-s bg-border/30 outline-none hover:bg-info/30 focus-visible:bg-info/40 @3xl:block"
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              resize.current = { x: event.clientX, width: paneWidth, pointerId: event.pointerId };
+            }}
+            onPointerMove={(event) => {
+              const start = resize.current;
+              if (start === null || start.pointerId !== event.pointerId) return;
+              const width = Math.round(
+                Math.min(PANE_MAX, Math.max(PANE_MIN, start.width + start.x - event.clientX)),
+              );
+              rememberedPaneWidth = width;
+              setPaneWidth(width);
+            }}
+            onPointerUp={() => {
+              resize.current = null;
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const width = Math.min(
+                PANE_MAX,
+                Math.max(PANE_MIN, paneWidth + (event.key === "ArrowLeft" ? 24 : -24)),
+              );
+              rememberedPaneWidth = width;
+              setPaneWidth(width);
+            }}
+          />
+        ) : null}
+        {/* Collapsed, the panel stays mounted so the chat keeps its text and request. */}
+        <aside
+          className={cn(
+            "flex min-h-[28rem] min-w-0 flex-1 flex-col border-t @3xl:min-h-0 @3xl:w-(--pane) @3xl:flex-none @3xl:border-t-0",
+            !paneOpen && "hidden",
+          )}
+          style={{ "--pane": `${paneWidth}px` } as CSSProperties}
+          aria-label={gt`Side panel`}
+        >
+          {pane === "simulation" && simulated !== null ? (
+            <TeamFlowSimulationPanel
+              graph={simulated}
+              label={gt`${{ team: simulated.name }} · ${{ version: simulationLabel }}`}
+              simulation={simulation}
+              onExit={() => {
+                setSimulated(null);
+                simulation.reset();
+                setPane("chat");
               }}
             />
-            <aside
-              className="flex min-h-[28rem] min-w-0 flex-1 flex-col border-t @3xl:min-h-0 @3xl:w-(--pane) @3xl:flex-none @3xl:border-t-0"
-              style={{ "--pane": `${paneWidth}px` } as CSSProperties}
-              aria-label={gt`Side panel`}
+          ) : (
+            <div className="flex items-center gap-1.5 border-b px-2 py-1.5">{paneTabs}</div>
+          )}
+          {/* Another tab only hides the chat; unmounting it would abort its request. */}
+          <div className={cn("flex min-h-0 flex-1 flex-col", pane !== "chat" && "hidden")}>
+            <TeamFlowChat
+              environmentId={environmentId}
+              session={session}
+              subflowId={subflowId}
+              selectedNode={selectedNode}
+              onSelectNode={selectNode}
+              {...(onPropose === undefined ? {} : { onPropose })}
+              {...(readOnlyReason === undefined ? {} : { readOnlyReason })}
+              compareSide={compareSide}
+              onCompareSideChange={setCompareSide}
+              onLocateChange={(change: TeamFlowChange) =>
+                locate(
+                  changeTarget(change, compareSide === "after" ? proposal!.graph : session.draft),
+                )
+              }
+              {...(seedRequest === undefined ? {} : { seedRequest })}
+            />
+          </div>
+          {pane === "settings" ? (
+            <TeamFlowInspector
+              environmentId={environmentId}
+              flowId={session.flowId}
+              graph={shownGraph}
+              subflowId={subflowId}
+              selection={selection}
+              issues={publishIssues ?? issues}
+              {...(edit === undefined ? {} : { onEdit: edit })}
+              onSelect={setSelection}
+              onOpenSubflow={(next) => {
+                setSubflowId(next);
+                setSelection(null);
+              }}
+              onFocusIssue={(issue) => locate(issueTarget(issue))}
+            />
+          ) : pane === "history" ? (
+            <section
+              className="grid min-h-0 flex-1 content-start gap-2 overflow-y-auto p-3"
+              aria-label={gt`Versions`}
             >
-              {pane === "simulation" && simulated !== null ? (
-                <TeamFlowSimulationPanel
-                  graph={simulated}
-                  label={gt`${{ team: simulated.name }} · ${{ version: simulationLabel }}`}
-                  simulation={simulation}
-                  onExit={() => {
-                    setSimulated(null);
-                    simulation.reset();
-                    setPane("chat");
-                  }}
-                />
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Each publish keeps the versions before it. A thread keeps the version it was
+                  started on until you update it.
+                </T>
+              </p>
+              {history.data === null && history.error !== null ? (
+                <div className="grid justify-items-start gap-1.5" role="alert">
+                  <p className="text-xs text-destructive">
+                    {gt`Couldn't load the versions: ${{ error: history.error }}`}
+                  </p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => history.refresh()}
+                  >
+                    <T context="verb, loads again">Try again</T>
+                  </Button>
+                </div>
+              ) : history.data === null ? (
+                <Spinner size="sm" tone="muted" />
               ) : (
-                <>
-                  <div className="flex items-center gap-1.5 border-b px-2 py-1.5">{paneTabs}</div>
-                  {pane === "chat" ? (
-                    <TeamFlowChat
-                      environmentId={environmentId}
-                      session={session}
-                      subflowId={subflowId}
-                      selectedNode={selectedNode}
-                      onSelectNode={selectNode}
-                      {...(onPropose === undefined ? {} : { onPropose })}
-                      {...(readOnlyReason === undefined ? {} : { readOnlyReason })}
-                      compareSide={compareSide}
-                      onCompareSideChange={setCompareSide}
-                      onLocateChange={(change: TeamFlowChange) =>
-                        locate(
-                          changeTarget(
-                            change,
-                            compareSide === "after" ? proposal!.graph : session.draft,
-                          ),
-                        )
-                      }
-                      {...(seedRequest === undefined ? {} : { seedRequest })}
-                    />
-                  ) : pane === "settings" ? (
-                    <TeamFlowInspector
-                      environmentId={environmentId}
-                      flowId={session.flowId}
-                      graph={shownGraph}
-                      subflowId={subflowId}
-                      selection={selection}
-                      issues={publishIssues ?? issues}
-                      {...(edit === undefined ? {} : { onEdit: edit })}
-                      onSelect={setSelection}
-                      onOpenSubflow={(next) => {
-                        setSubflowId(next);
-                        setSelection(null);
-                      }}
-                      onFocusIssue={(issue) => locate(issueTarget(issue))}
-                    />
-                  ) : (
-                    <section
-                      className="grid min-h-0 flex-1 content-start gap-2 overflow-y-auto p-3"
-                      aria-label={gt`Versions`}
-                    >
-                      <p className="text-xs text-muted-foreground">
-                        <T>
-                          Each publish keeps the versions before it. A thread keeps the version it
-                          was started on until you update it.
-                        </T>
-                      </p>
-                      {history.data === null ? (
-                        <Spinner size="sm" tone="muted" />
-                      ) : (
-                        <ol className="grid gap-1.5">
-                          {history.data.versions.map((version) => (
-                            <li
-                              key={version.version}
-                              className={cn(
-                                "grid gap-1.5 rounded-lg border p-2.5",
-                                preview === version.version && "border-info",
-                              )}
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <Badge variant="outline">v{version.version}</Badge>
-                                <span className="min-w-0 flex-1 truncate text-sm">
-                                  {version.name}
-                                </span>
-                                {version.version === history.data!.summary.version ? (
-                                  <span className="text-xs text-muted-foreground">
-                                    <T context="the newest version of a team">Latest</T>
-                                  </span>
-                                ) : null}
-                              </div>
-                              <span className="text-xs text-muted-foreground">
-                                {new Date(version.publishedAt).toLocaleString()}
-                              </span>
-                              <div className="flex flex-wrap gap-1.5">
-                                {preview === version.version ? (
-                                  <>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      disabled={
-                                        previewVersion == null || readOnlyReason !== undefined
-                                      }
-                                      onClick={() =>
-                                        previewVersion != null && takeAsDraft(previewVersion.graph)
-                                      }
-                                    >
-                                      <T>Use as the draft</T>
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="ghost"
-                                      disabled={previewVersion == null}
-                                      onClick={() =>
-                                        previewVersion != null && duplicate(previewVersion.graph)
-                                      }
-                                    >
-                                      <CopyIcon aria-hidden />
-                                      <T>New team from it</T>
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="ghost"
-                                      onClick={() => setPreview(null)}
-                                    >
-                                      <T>Back to the draft</T>
-                                    </Button>
-                                  </>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    disabled={comparing || simulating}
-                                    onClick={() => {
-                                      setSubflowId(null);
-                                      setSelection(null);
-                                      setPreview(version.version);
-                                    }}
-                                  >
-                                    <T context="verb, shows an old version">View</T>
-                                  </Button>
-                                )}
-                              </div>
-                            </li>
-                          ))}
-                        </ol>
+                <ol className="grid gap-1.5">
+                  {history.data.versions.map((version) => (
+                    <li
+                      key={version.version}
+                      className={cn(
+                        "grid gap-1.5 rounded-lg border p-2.5",
+                        preview === version.version && "border-info",
                       )}
-                    </section>
-                  )}
-                </>
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline">v{version.version}</Badge>
+                        <span className="min-w-0 flex-1 truncate text-sm">{version.name}</span>
+                        {version.version === history.data!.summary.version ? (
+                          <span className="text-xs text-muted-foreground">
+                            <T context="the newest version of a team">Latest</T>
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        {new Date(version.publishedAt).toLocaleString()}
+                      </span>
+                      {preview === version.version && previewQuery.error !== null ? (
+                        <p className="text-xs text-destructive" role="alert">
+                          {gt`Couldn't load v${{ version: version.version }}: ${{ error: previewQuery.error }}`}
+                        </p>
+                      ) : null}
+                      <div className="flex flex-wrap gap-1.5">
+                        {preview === version.version ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={previewVersion == null || readOnlyReason !== undefined}
+                              onClick={() =>
+                                previewVersion != null && takeAsDraft(previewVersion.graph)
+                              }
+                            >
+                              <T>Use as the draft</T>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={previewVersion == null}
+                              onClick={() =>
+                                previewVersion != null && duplicate(previewVersion.graph)
+                              }
+                            >
+                              <CopyIcon aria-hidden />
+                              <T>New team from it</T>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => setPreview(null)}
+                            >
+                              <T>Back to the draft</T>
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={comparing || simulating}
+                            onClick={() => {
+                              setSubflowId(null);
+                              setSelection(null);
+                              setPreview(version.version);
+                            }}
+                          >
+                            <T context="verb, shows an old version">View</T>
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
               )}
-            </aside>
-          </>
-        ) : null}
+            </section>
+          ) : null}
+        </aside>
       </div>
 
       <AlertDialog
@@ -1133,6 +1240,45 @@ export function TeamFlowStudio({
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
+
+      <AlertDialog
+        open={dropping !== null}
+        onOpenChange={(open) => (open ? undefined : setDropping(null))}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {dropping === "revert" && session.base !== null ? (
+                gt`Revert to v${{ version: session.base.version }}?`
+              ) : (
+                <T>Discard this draft?</T>
+              )}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {dropping === "revert" ? (
+                <T>
+                  Your unpublished changes are replaced by the last published version. Undo brings
+                  them back while the editor is open.
+                </T>
+              ) : (
+                <T>This team was never published, so the draft and its chat are gone for good.</T>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
+            <Button variant={dropping === "discard" ? "destructive" : "default"} onClick={forget}>
+              {dropping === "revert" ? (
+                <T>Revert the draft</T>
+              ) : (
+                <T context="verb, deletes an unpublished draft">Discard</T>
+              )}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </div>
   );
 }
@@ -1152,17 +1298,6 @@ function diffFor(before: TeamFlow, after: TeamFlow) {
     inner.set(after, found);
   }
   return found;
-}
-
-/** Where a validation problem sits, from its path: `nodes.build` or `subflows.checks.nodes.test`. */
-function issueTarget(
-  issue: TeamFlowIssue,
-): { readonly subflowId: string | null; readonly nodeId: string } | undefined {
-  const parts = issue.path.split(".");
-  if (parts[0] === "subflows" && parts[2] === "nodes" && parts[3] !== undefined)
-    return { subflowId: parts[1]!, nodeId: parts[3] };
-  if (parts[0] === "nodes" && parts[1] !== undefined) return { subflowId: null, nodeId: parts[1] };
-  return undefined;
 }
 
 /** Below everything, where a step added with nothing selected doesn't cover another. */

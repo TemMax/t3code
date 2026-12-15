@@ -3,6 +3,7 @@ import {
   type TeamFlowAgent,
   type TeamFlowEdge,
   type TeamFlowEdgeKind,
+  type TeamFlowIssue,
   type TeamFlowNode,
   type TeamFlowNodeKind,
   type TeamFlowPosition,
@@ -233,16 +234,90 @@ export type StepPlacement =
 
 const DEFAULT_SIDE_LIMIT = 2;
 
-/** Adds a step where the person asked for it and connects it. Returns the new graph and key. */
+/** Why a step can't be added there without breaking the graph. */
+export type PlacementProblem = "router-branch" | "no-incoming" | "mid-path" | "side-step";
+
+const isSideTarget = (scope: TeamFlowScope, nodeId: string) =>
+  scope.edges.some((edge) => edge.to === nodeId && sideKinds.has(edge.kind));
+
+export function placementProblem(
+  scope: TeamFlowScope,
+  kind: TeamFlowNodeKind,
+  placement: StepPlacement,
+): PlacementProblem | null {
+  if (placement.type === "free") return null;
+  const anchor = scope.nodes.find((node) => node.id === placement.nodeId);
+  if (anchor === undefined) return null;
+  if (isSideTarget(scope, anchor.id)) return "side-step";
+  if (placement.type === "parallel") {
+    const incoming = scope.edges.filter((edge) => edge.kind === "next" && edge.to === anchor.id);
+    if (incoming.length === 0) return "no-incoming";
+    // A router runs one branch, so a copy of its branch would be another choice, not a parallel.
+    const routers = new Set(
+      scope.nodes.filter((node) => node.kind === "router").map((node) => node.id),
+    );
+    if (incoming.some((edge) => routers.has(edge.from))) return "router-branch";
+  }
+  if (
+    placement.type === "after" &&
+    kind === "output" &&
+    anchor.kind !== "router" &&
+    scope.edges.some((edge) => edge.kind === "next" && edge.from === anchor.id)
+  )
+    return "mid-path";
+  return null;
+}
+
+/** Why a step can't be removed: bridging it would give one router branch several targets. */
+export function removalProblem(scope: TeamFlowScope, nodeId: string): "router-fork" | null {
+  const incoming = scope.edges.filter((edge) => edge.to === nodeId && edge.kind === "next");
+  const outgoing = scope.edges.filter((edge) => edge.from === nodeId && edge.kind === "next");
+  if (incoming.length !== 1 || outgoing.length < 2) return null;
+  const source = scope.nodes.find((node) => node.id === incoming[0]!.from);
+  return source?.kind === "router" ? "router-fork" : null;
+}
+
+/** `base`, or `base 2`, `base 3`… so each of a router's branches keeps its own label. */
+function freeLabel(scope: TeamFlowScope, routerId: string, base: string): string {
+  const taken = new Set(
+    scope.edges.flatMap((edge) =>
+      edge.kind === "next" && edge.from === routerId && edge.when !== undefined
+        ? [edge.when.toLowerCase()]
+        : [],
+    ),
+  );
+  const stem = base.slice(0, 36);
+  if (!taken.has(stem.toLowerCase())) return stem;
+  for (let index = 2; ; index++) {
+    const candidate = `${stem} ${index}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
+/**
+ * Adds a step where the person asked for it and connects it. Returns the new graph and key, or
+ * the graph unchanged and no key where `placementProblem` refuses the placement.
+ */
 export function addStep(
   graph: TeamFlow,
   subflowId: string | null,
   step: NewStep,
   placement: StepPlacement,
-): { readonly graph: TeamFlow; readonly nodeId: string } {
+): { readonly graph: TeamFlow; readonly nodeId: string | null } {
   const id = freshKey(graph, step.name);
   const scope = scopeOf(graph, subflowId);
-  if (scope === undefined) return { graph, nodeId: id };
+  if (scope === undefined || placementProblem(scope, step.kind, placement) !== null)
+    return { graph, nodeId: null };
+  // Only a router labels what leaves it; a new router names each branch after where it leads.
+  const branchFrom = (from: string, to: string): TeamFlowEdge =>
+    step.kind === "router"
+      ? {
+          from,
+          to,
+          kind: "next",
+          when: (scope.nodes.find((candidate) => candidate.id === to)?.name ?? to).slice(0, 40),
+        }
+      : { from, to, kind: "next" };
   const positions = layoutScope(scope);
   const anchorId = placement.type === "free" ? undefined : placement.nodeId;
   const anchor = anchorId === undefined ? undefined : positions.get(anchorId);
@@ -275,18 +350,22 @@ export function addStep(
       const source = current.nodes.find((candidate) => candidate.id === placement.nodeId);
       // A router's branches stay its own; the new step becomes one more labeled branch.
       if (source?.kind === "router") {
-        edges.push({ from: placement.nodeId, to: id, kind: "next", when: step.name.slice(0, 40) });
+        edges.push({
+          from: placement.nodeId,
+          to: id,
+          kind: "next",
+          when: freeLabel(current, placement.nodeId, step.name),
+        });
       } else {
         edges = edges.filter((edge) => !outgoing.includes(edge));
         edges.push({ from: placement.nodeId, to: id, kind: "next" });
-        if (node.kind !== "output")
-          for (const edge of outgoing) edges.push({ from: id, to: edge.to, kind: "next" });
+        for (const edge of outgoing) edges.push(branchFrom(id, edge.to));
       }
     } else if (placement.type === "parallel") {
       for (const edge of current.edges) {
         if (edge.kind !== "next") continue;
         if (edge.to === placement.nodeId) edges.push({ ...edge, to: id });
-        if (edge.from === placement.nodeId) edges.push({ ...edge, from: id });
+        if (edge.from === placement.nodeId) edges.push(branchFrom(id, edge.to));
       }
     } else if (placement.type === "side") {
       edges.push({
@@ -306,6 +385,8 @@ export function addStep(
  * keeps reaching what came after it.
  */
 export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: string): TeamFlow {
+  const found = scopeOf(graph, subflowId);
+  if (found === undefined || removalProblem(found, nodeId) !== null) return graph;
   return withScope(graph, subflowId, (scope) => {
     const incoming = scope.edges.filter((edge) => edge.to === nodeId && edge.kind === "next");
     const outgoing = scope.edges.filter((edge) => edge.from === nodeId && edge.kind === "next");
@@ -804,6 +885,17 @@ export function edgeMarks(
 }
 
 export { edgeKey };
+
+/** Where a validation problem sits, from its path: `nodes.build` or `subflows.checks.nodes.test`. */
+export function issueTarget(
+  issue: Pick<TeamFlowIssue, "path">,
+): { readonly subflowId: string | null; readonly nodeId: string } | undefined {
+  const parts = issue.path.split(".");
+  if (parts[0] === "subflows" && parts[2] === "nodes" && parts[3] !== undefined)
+    return { subflowId: parts[1]!, nodeId: parts[3] };
+  if (parts[0] === "nodes" && parts[1] !== undefined) return { subflowId: null, nodeId: parts[1] };
+  return undefined;
+}
 
 /** Where a change sits on the canvas, for jumping to it from the proposal's list. */
 export function changeTarget(
