@@ -5,6 +5,7 @@ import {
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
+  RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
   TrimmedString,
@@ -744,7 +745,7 @@ export const TeamFlowStepProgress = Schema.Struct({
   /** The branch a router chose. */
   branch: Schema.optionalKey(Label),
   threadId: Schema.optionalKey(ThreadId),
-  runtimeRequestId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  runtimeRequestId: Schema.optionalKey(RuntimeRequestId),
   startedAt: Schema.optionalKey(IsoDateTime),
   completedAt: Schema.optionalKey(IsoDateTime),
   tokens: Schema.optionalKey(NonNegativeInt),

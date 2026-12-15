@@ -7,6 +7,7 @@ import type {
   TeamFlowProgress,
   TeamFlowStepProgress,
 } from "@t3tools/contracts";
+import { teamFlowScope } from "@t3tools/shared/teamFlowRuntime";
 import { useGT } from "gt-react";
 import {
   BotIcon,
@@ -140,6 +141,7 @@ const center = (node: TeamFlowNode, positions: ReadonlyMap<string, TeamFlowPosit
   positions.get(node.id) ?? { x: 0, y: 0 };
 
 function latestSteps(
+  graph: TeamFlow,
   progress: TeamFlowProgress | null | undefined,
   subflowId: string | null,
 ): ReadonlyMap<string, TeamFlowStepProgress> {
@@ -147,7 +149,8 @@ function latestSteps(
   for (const step of progress?.steps ?? []) {
     const path = step.subflowPath ?? [];
     // A subflow's own steps show only when that subflow is open; its parent step shows the rest.
-    if (subflowId === null ? path.length > 0 : path.at(-1) !== subflowId) continue;
+    if (subflowId === null ? path.length > 0 : teamFlowScope(graph, path)?.id !== subflowId)
+      continue;
     const known = steps.get(step.nodeId);
     if (known === undefined || known.attempt <= step.attempt) steps.set(step.nodeId, step);
   }
@@ -405,7 +408,7 @@ export function TeamFlowCanvas({
     return null;
   };
 
-  const steps = latestSteps(progress, subflowId);
+  const steps = latestSteps(graph, progress, subflowId);
   const agents = new Map(graph.agents.map((agent) => [agent.id, agent]));
   const describe = describeAgent ?? ((agent: TeamFlowAgent) => agent.modelSelection.model);
   const nodeById = new Map(nodes.map((node) => [node.id, node]));

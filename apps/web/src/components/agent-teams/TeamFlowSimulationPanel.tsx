@@ -19,7 +19,7 @@ import { edgeKey } from "./teamFlowEditor.logic";
 import {
   EMPTY_SCENARIO,
   simulateTeamFlow,
-  simulationProgress,
+  simulationChoices,
   type SimulationDecision,
   type SimulationEvent,
   type SimulationScenario,
@@ -35,15 +35,13 @@ export function useTeamFlowSimulation(graph: TeamFlow | null) {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [startedAt] = useState(() => new Date().toISOString());
-  const events = started && graph !== null ? simulateTeamFlow(graph, scenario, decisions) : [];
+  const events =
+    started && graph !== null ? simulateTeamFlow(graph, scenario, decisions, startedAt) : [];
   const event = events[Math.min(index, events.length - 1)];
   const lastIndex = events.length - 1;
   const atEnd = index >= lastIndex;
   const running = playing && !atEnd;
-  const progress: TeamFlowProgress | null =
-    event === undefined || graph === null
-      ? null
-      : simulationProgress(event, graph, { flowId: "simulation", version: 1, startedAt });
+  const progress: TeamFlowProgress | null = event?.progress ?? null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- playback advances on a timer, an external clock
   useEffect(() => {
@@ -112,7 +110,8 @@ export function TeamFlowSimulationPanel({
   } = simulation;
   const waiting = event?.kind === "approval" && atEnd;
 
-  const nodeName = (id: string) => graph.nodes.find((node) => node.id === id)?.name ?? id;
+  const choices = simulationChoices(graph);
+  const nodeName = (id: string) => choices.nodes.find((node) => node.id === id)?.name ?? id;
   const names = (ids: ReadonlyArray<string>) => ids.map(nodeName).join(", ");
   const describe = (entry: SimulationEvent) => {
     switch (entry.kind) {
@@ -149,17 +148,21 @@ export function TeamFlowSimulationPanel({
     }
   };
 
-  const routers = graph.nodes.filter((node) => node.kind === "router");
-  const returns = graph.edges.filter((edge) => edge.kind === "return");
-  const calls = graph.edges.filter((edge) => edge.kind === "consult" || edge.kind === "delegate");
+  const routers = choices.nodes.filter((node) => node.kind === "router");
+  const returns = choices.edges.filter(
+    (edge) =>
+      edge.kind === "return" &&
+      !choices.nodes.some((node) => node.id === edge.from && node.kind === "approval"),
+  );
+  const calls = choices.edges.filter((edge) => edge.kind === "consult" || edge.kind === "delegate");
 
   const restart = simulation.reset;
   const decide = (decision: SimulationDecision) => {
-    if (event === undefined) return;
-    const id = event.nodeIds[0]!;
+    const id = event?.decisionKey;
+    if (id === undefined) return;
     setDecisions((current) => ({ ...current, [id]: decision }));
     setIndex((current) => current + 1);
-    if (decision === "approve") setPlaying(true);
+    setPlaying(true);
   };
 
   return (
@@ -191,7 +194,7 @@ export function TeamFlowSimulationPanel({
       {!started ? (
         <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-3">
           {routers.map((router) => {
-            const branches = graph.edges.filter(
+            const branches = choices.edges.filter(
               (edge) => edge.kind === "next" && edge.from === router.id && edge.when !== undefined,
             );
             const items = branches.map((edge) => ({ value: edge.when!, label: edge.when! }));

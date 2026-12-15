@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ThreadId } from "./baseSchemas.ts";
+import { RuntimeRequestId, ThreadId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import type { TeamFlowProgress } from "./teamFlow.ts";
 import {
@@ -27,7 +27,7 @@ describe("teamFlowRunEvidence", () => {
           attempt: 2,
           status: "exhausted",
           threadId: ThreadId.make("child-thread"),
-          runtimeRequestId: "request-1",
+          runtimeRequestId: RuntimeRequestId.make("request-1"),
           startedAt: "2026-12-15T10:00:00.000Z",
           completedAt: "2026-12-15T10:00:30.000Z",
           summary: "Still no test.",

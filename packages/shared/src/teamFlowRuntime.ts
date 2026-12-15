@@ -65,6 +65,7 @@ export type TeamFlowApplyResult =
   | { readonly ok: false; readonly reason: string };
 
 interface Scope {
+  readonly id?: string;
   readonly entry: string;
   readonly nodes: ReadonlyArray<TeamFlowNode>;
   readonly edges: ReadonlyArray<TeamFlowEdge>;
@@ -92,7 +93,7 @@ const teamFlowStepKey = (scope: ReadonlyArray<string>, nodeId: string, attempt: 
 const subflowPathOf = (scope: ReadonlyArray<string>) => scope.map((part) => part.split("#")[0]!);
 
 /** The nodes and edges a step's scope runs: the top graph, or the subflow it is inside. */
-function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Scope | undefined {
+export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Scope | undefined {
   let current: Scope = graph;
   for (const part of scope) {
     const nodeId = part.split("#")[0];
