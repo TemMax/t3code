@@ -1058,13 +1058,15 @@ export const make = Effect.gen(function* () {
             // A box owned by the window took no mouse input on Windows.
             environment.platform === "win32" ? undefined : window,
           );
-          if (
-            response !== 1 &&
-            concealed?.fullScreen &&
-            !window.isDestroyed() &&
-            !window.isFullScreen()
-          )
-            window.setFullScreen(true);
+          if (response !== 1 && concealed?.fullScreen && !window.isDestroyed()) {
+            // macOS can still report full screen while the exit animation is in progress.
+            if (!window.isFullScreen()) window.setFullScreen(true);
+            else if (environment.platform === "darwin") {
+              window.once("leave-full-screen", () => {
+                if (!window.isDestroyed()) window.setFullScreen(true);
+              });
+            }
+          }
           return response === 1;
         }).pipe(
           Effect.catchCause((cause) =>

@@ -705,7 +705,7 @@ describe("DesktopWindow", () => {
         const key = { key: "q", meta: true, control: false, alt: false, shift: false };
         const armed = Promise.withResolvers<void>();
         fakeWindow.send.mockImplementationOnce(() => armed.resolve());
-        fakeWindow.isFullScreen.mockReturnValueOnce(true);
+        fakeWindow.isFullScreen.mockReturnValue(true);
         vi.useFakeTimers({ toFake: ["Date"] });
         try {
           vi.setSystemTime(1000);
@@ -719,6 +719,9 @@ describe("DesktopWindow", () => {
         }
         assert.isFalse(DesktopState.canDiscardTeamDrafts(state, "prompt"));
         assert.deepEqual(fakeWindow.setOpacity.mock.calls, [[0], [1]]);
+        assert.deepEqual(fakeWindow.setFullScreen.mock.calls, [[false]]);
+        fakeWindow.isFullScreen.mockReturnValue(false);
+        fakeWindow.windowListeners.get("leave-full-screen")!();
         assert.deepEqual(fakeWindow.setFullScreen.mock.calls, [[false], [true]]);
         fakeWindow.webContentsListeners.get("did-navigate")!();
         assert.isTrue(DesktopState.canDiscardTeamDrafts(state, "unattended"));
