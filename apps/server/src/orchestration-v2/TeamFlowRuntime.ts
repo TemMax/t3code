@@ -483,6 +483,7 @@ const make = Effect.gen(function* () {
   const reconcileLocked = Effect.fn("TeamFlowRuntime.reconcileLocked")(function* (
     threadId: ThreadId,
     runId: RunId,
+    stopRetryMs: number,
   ) {
     for (let pass = 0; pass < 8; pass += 1) {
       const run = yield* projections.getRun(threadId, runId).pipe(Effect.orDie);
@@ -505,10 +506,10 @@ const make = Effect.gen(function* () {
             retryingStops.add(runId);
             yield* FiberSet.run(
               watchers,
-              quiescence.waiting(Effect.sleep("5 seconds")).pipe(
+              quiescence.waiting(Effect.sleep(stopRetryMs)).pipe(
                 Effect.andThen(() => {
                   retryingStops.delete(runId);
-                  return reconcile(threadId, runId);
+                  return reconcile(threadId, runId, Math.min(60_000, stopRetryMs * 2));
                 }),
                 quiescence.busy,
               ),
@@ -551,9 +552,9 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const reconcile: TeamFlowRuntime["Service"]["reconcile"] = (threadId, runId) =>
+  const reconcile = (threadId: ThreadId, runId: RunId, stopRetryMs = 5_000): Effect.Effect<void> =>
     locks
-      .withLock(runId, reconcileLocked(threadId, runId))
+      .withLock(runId, reconcileLocked(threadId, runId, stopRetryMs))
       .pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("A team flow run could not move on", { threadId, runId, cause }),

@@ -8,6 +8,7 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { addStep, removeStep, updateNode } from "./teamFlowEditor.logic";
 import { EMPTY_SCENARIO, simulateTeamFlow, simulationChoices } from "./teamFlowSimulation.logic";
 
 const isProgress = Schema.is(TeamFlowProgress);
@@ -70,6 +71,32 @@ const scenario = {
 };
 
 describe("team simulation", () => {
+  it("can turn parallel checks with the same name into distinct choices after removing their join", () => {
+    const joined = removeStep(graph, "checks", gate);
+    expect(validateTeamFlow(joined)).toEqual([]);
+    const renamed = updateNode(joined, "checks", "review", { name: "Test" });
+    const fork = addStep(
+      renamed,
+      "checks",
+      { kind: "router", name: "Pick check", agentId: "builder" },
+      { type: "after", nodeId: "build" },
+    );
+    expect(validateTeamFlow(fork.graph)).toEqual([]);
+    const run = simulateTeamFlow(
+      fork.graph,
+      { ...scenario, branches: { ...scenario.branches, [`checks/${fork.nodeId}`]: "Test 2" } },
+      {},
+      now,
+    );
+    expect(
+      run.some((event) => event.kind === "run" && event.nodeIds.includes("checks/review")),
+    ).toBe(true);
+    expect(run.some((event) => event.kind === "run" && event.nodeIds.includes("checks/test"))).toBe(
+      false,
+    );
+    expect(run.at(-1)?.kind).toBe("completed");
+  });
+
   it("uses the chosen inner route and respects the call limit before joining parallel work", () => {
     expect(validateTeamFlow(graph)).toEqual([]);
     expect(simulationChoices(graph).nodes.find((node) => node.id === "checks/router")?.name).toBe(

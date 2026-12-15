@@ -31,7 +31,7 @@ Pick an option next to the model. Your choice applies to this thread starting wi
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
 - **A team graph** runs the steps you drew in the order you chose. See [Team graphs](#team-graphs).
 
-Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. Work already in progress keeps its team. Your teams and thread selections are saved for when you turn the feature back on.
+Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. A named team finishes its current task. A team graph stops when it next tries to start an agent step. Your teams and thread selections are saved for when you turn the feature back on.
 
 ### Create your first team
 
@@ -145,7 +145,7 @@ When the editor proposes changes, compare the two versions on the canvas or read
 
 Each publish adds a version and keeps the ones before it. **Versions** shows them. Open an older version to view it, use it as the draft, or start a new team from it.
 
-A thread uses the version you picked. Work that started or is waiting in the queue keeps that version, even after you publish a newer one. Pick the newer version for your next message to use it.
+A thread uses the version you picked. When a new version is available, choose **Update** next to the message box to use it for future messages. Work already running or waiting in the queue keeps its original version.
 
 If someone else publishes while you edit, T3 Code keeps your draft and tells you about the new version. Review it before publishing again.
 
@@ -157,23 +157,25 @@ If someone else publishes while you edit, T3 Code keeps your draft and tells you
 
 Pick the graph in the team menu next to the model, then send your message. Steps run in threads of their own, in the thread's workspace, or in their own worktree for an agent set to **Its own worktree**. No step gets more access than the thread, whatever the agent is set to.
 
-If a model or version is unavailable, the team is disabled while your message waits, or a model option exceeds your permissions, the run stops and the thread explains why. Each step inherits the thread’s permission limits.
+If the selected version, a model or its options are unavailable, or teams are turned off while your message waits, the run stops and the thread explains why.
 
-Follow each step, its attempts and its result in the thread.
+Open the thread details to follow the run on the graph, inspect individual attempts and open a step's own thread. The graph shows the version that started the run.
 
 - **Pause** finishes the steps already running and starts no new ones. **Resume** goes on.
 - A failed step pauses the run. Retry it, or stop the run.
 - When a send-back limit is used up, the run pauses. Resuming goes on without sending the work back again.
 - **Stop** ends the run and its steps. A stopped run can't be resumed. Send a new message to start again.
-- At an approval step, approve to go on, or decline. Your note goes with your decision. A decline stops the run, unless the step sends work back, which happens up to its limit.
+- At an approval step, choose **Approve** to continue or **Decline** to stop. If the step has a send-back connection, declining sends the work back up to its limit. Where a note field is available, your note goes with the decision.
 
 Only a person signed in to T3 Code can approve, decline or control a run. An agent, a guest or another tool cannot.
 
-A message you send during a run waits for its own turn. When the run ends, the thread shows the final step's result as the answer.
+A message you send during a run waits for its own turn, even when the team is waiting for your approval. Sending a message leaves that decision open. When the run finishes, the thread shows the final step's result as the answer.
+
+On web or desktop, choose **Review in the editor** on a finished run to ask the editor how the team could improve. It opens a separate draft based on that run's version. You decide which changes to apply and publish. Choose **Copy as a new team** to try a variation independently.
 
 ### Limits and compatibility
 
 - Your named teams keep working as before, even one with the same name as a graph.
 - One run starts at most 128 agent turns, and goes on through at most five server restarts.
 - People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
-- On phones you can pick a team, follow its progress and approve or decline steps. Create and edit graphs on web or desktop.
+- On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.

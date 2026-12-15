@@ -272,15 +272,17 @@ export function placementProblem(
 export function removalProblem(scope: TeamFlowScope, nodeId: string): "router-fork" | null {
   const incoming = scope.edges.filter((edge) => edge.to === nodeId && edge.kind === "next");
   const outgoing = scope.edges.filter((edge) => edge.from === nodeId && edge.kind === "next");
-  if (incoming.length !== 1 || outgoing.length < 2) return null;
-  const source = scope.nodes.find((node) => node.id === incoming[0]!.from);
-  return source?.kind === "router" ? "router-fork" : null;
+  if (outgoing.length < 2) return null;
+  const routesHere = scope.nodes.some(
+    (node) => node.kind === "router" && incoming.some((edge) => edge.from === node.id),
+  );
+  return routesHere ? "router-fork" : null;
 }
 
 /** `base`, or `base 2`, `base 3`… so each of a router's branches keeps its own label. */
-function freeLabel(scope: TeamFlowScope, routerId: string, base: string): string {
+function freeLabel(edges: ReadonlyArray<TeamFlowEdge>, routerId: string, base: string): string {
   const taken = new Set(
-    scope.edges.flatMap((edge) =>
+    edges.flatMap((edge) =>
       edge.kind === "next" && edge.from === routerId && edge.when !== undefined
         ? [edge.when.toLowerCase()]
         : [],
@@ -308,16 +310,6 @@ export function addStep(
   const scope = scopeOf(graph, subflowId);
   if (scope === undefined || placementProblem(scope, step.kind, placement) !== null)
     return { graph, nodeId: null };
-  // Only a router labels what leaves it; a new router names each branch after where it leads.
-  const branchFrom = (from: string, to: string): TeamFlowEdge =>
-    step.kind === "router"
-      ? {
-          from,
-          to,
-          kind: "next",
-          when: (scope.nodes.find((candidate) => candidate.id === to)?.name ?? to).slice(0, 40),
-        }
-      : { from, to, kind: "next" };
   const positions = layoutScope(scope);
   const anchorId = placement.type === "free" ? undefined : placement.nodeId;
   const anchor = anchorId === undefined ? undefined : positions.get(anchorId);
@@ -343,6 +335,12 @@ export function addStep(
   };
   const next = withScope(graph, subflowId, (current) => {
     let edges = [...current.edges];
+    const branchTo = (to: string): TeamFlowEdge => {
+      const edge = { from: id, to, kind: "next" } as const;
+      if (step.kind !== "router") return edge;
+      const label = current.nodes.find((candidate) => candidate.id === to)?.name ?? to;
+      return { ...edge, when: freeLabel(edges, id, label) };
+    };
     if (placement.type === "after") {
       const outgoing = edges.filter(
         (edge) => edge.from === placement.nodeId && edge.kind === "next",
@@ -354,18 +352,18 @@ export function addStep(
           from: placement.nodeId,
           to: id,
           kind: "next",
-          when: freeLabel(current, placement.nodeId, step.name),
+          when: freeLabel(edges, placement.nodeId, step.name),
         });
       } else {
         edges = edges.filter((edge) => !outgoing.includes(edge));
         edges.push({ from: placement.nodeId, to: id, kind: "next" });
-        for (const edge of outgoing) edges.push(branchFrom(id, edge.to));
+        for (const edge of outgoing) edges.push(branchTo(edge.to));
       }
     } else if (placement.type === "parallel") {
       for (const edge of current.edges) {
         if (edge.kind !== "next") continue;
         if (edge.to === placement.nodeId) edges.push({ ...edge, to: id });
-        if (edge.from === placement.nodeId) edges.push(branchFrom(id, edge.to));
+        if (edge.from === placement.nodeId) edges.push(branchTo(edge.to));
       }
     } else if (placement.type === "side") {
       edges.push({
@@ -380,10 +378,7 @@ export function addStep(
   return { graph: next, nodeId: id };
 }
 
-/**
- * Removes a step and its connections. A step on a single path is bridged, so its predecessor
- * keeps reaching what came after it.
- */
+/** Keep each incoming branch connected to the steps that follow the removed step. */
 export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: string): TeamFlow {
   const found = scopeOf(graph, subflowId);
   if (found === undefined || removalProblem(found, nodeId) !== null) return graph;
@@ -391,14 +386,9 @@ export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: st
     const incoming = scope.edges.filter((edge) => edge.to === nodeId && edge.kind === "next");
     const outgoing = scope.edges.filter((edge) => edge.from === nodeId && edge.kind === "next");
     const edges = scope.edges.filter((edge) => edge.from !== nodeId && edge.to !== nodeId);
-    if (incoming.length === 1 && outgoing.length >= 1) {
+    for (const into of incoming) {
       for (const out of outgoing) {
-        const bridged: TeamFlowEdge = {
-          from: incoming[0]!.from,
-          to: out.to,
-          kind: "next",
-          ...(incoming[0]!.when === undefined ? {} : { when: incoming[0]!.when }),
-        };
+        const bridged: TeamFlowEdge = { ...into, to: out.to };
         if (
           !edges.some(
             (edge) => edge.kind === "next" && edge.from === bridged.from && edge.to === bridged.to,
