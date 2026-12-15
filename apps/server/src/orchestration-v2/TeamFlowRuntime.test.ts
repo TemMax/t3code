@@ -28,6 +28,7 @@ import {
   teamFlowProgress,
   teamFlowSourceStep,
   teamFlowStepExecution,
+  teamFlowStepInputs,
   teamFlowStepsExecuting,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
@@ -1592,6 +1593,7 @@ const executing: TeamFlow = {
       name: "Lint",
       kind: "script",
       script: { path: "scripts/lint.sh", args: ["--fix", "a b"] },
+      inputs: ["draft"],
     },
     {
       id: "sum",
@@ -1688,6 +1690,25 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     const progress = teamFlowProgress(run.state, "run:1").steps.find((s) => s.key === "lint#1");
     assert.strictEqual(progress?.runtimeRequestId, teamFlowApprovalRequestId("run:1", "lint#1"));
     assert.strictEqual(teamFlowProgress(run.state, "run:1").status, "waiting-approval");
+  });
+
+  it("hands a script only the earlier results it checks, and none when it checks none", () => {
+    const run = toScript();
+    const lint = step(run, "lint#1")!;
+    assert.deepStrictEqual(teamFlowStepInputs(run.state, lint), {
+      ok: true,
+      inputs: [{ name: "Draft", result: "Drafted." }],
+    });
+    const unchecked = {
+      ...run.state,
+      graph: {
+        ...executing,
+        nodes: executing.nodes.map(({ inputs, ...node }) =>
+          node.id === "lint" || inputs === undefined ? node : { ...node, inputs },
+        ),
+      },
+    };
+    assert.deepStrictEqual(teamFlowStepInputs(unchecked, lint), { ok: true, inputs: [] });
   });
 
   it("cancels the run when the person refuses the script", () => {

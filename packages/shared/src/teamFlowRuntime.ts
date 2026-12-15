@@ -309,7 +309,8 @@ export function teamFlowStepInputs(
     );
   const nameOf = (nodeId: string) =>
     scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
-  if (node.context === "selected") {
+  // A script reads exactly the results it names, none when it names none.
+  if (node.context === "selected" || node.kind === "script") {
     const inputs: Array<{ name: string; result: string }> = [];
     for (const input of node.inputs ?? []) {
       const source = current(input);

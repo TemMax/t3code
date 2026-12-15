@@ -241,6 +241,47 @@ Arguments (3): ["--fix","a b",""]`);
     ).toContain("edge");
   });
 
+  it("lets a script read only results it checks that always finish before it", () => {
+    const graph = execution();
+    const reads = (inputs: ReadonlyArray<string>) =>
+      changeNode(graph, "lint", (node) => ({ ...node, inputs }));
+    expect(validateTeamFlow(graph)).toEqual([]);
+    expect(validateTeamFlow(reads(["draft"]))).toEqual([]);
+    expect(validateTeamFlow(reads(["sum"]))).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.lint" }),
+    );
+    expect(codes(reads(["gone"]))).toContain("missing-reference");
+    expect(
+      codes(changeNode(reads(["draft"]), "lint", (node) => ({ ...node, context: "selected" }))),
+    ).toContain("context");
+
+    const routed: TeamFlow = {
+      ...graph,
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        { id: "r", name: "Route", kind: "router", agentId: "dev" },
+        { id: "a", name: "A", kind: "agent", agentId: "dev" },
+        { id: "b", name: "B", kind: "agent", agentId: "dev" },
+        { id: "run", name: "Run", kind: "script", script: { path: "bin/check" }, inputs: ["a"] },
+        { id: "out", name: "Out", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "r", kind: "next" },
+        { from: "r", to: "a", kind: "next", when: "A" },
+        { from: "r", to: "b", kind: "next", when: "B" },
+        { from: "a", to: "run", kind: "next" },
+        { from: "b", to: "run", kind: "next" },
+        { from: "run", to: "out", kind: "next" },
+      ],
+    };
+    expect(validateTeamFlow(routed)).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.run" }),
+    );
+    expect(
+      validateTeamFlow(changeNode(routed, "run", (node) => ({ ...node, inputs: ["r"] }))),
+    ).toEqual([]);
+  });
+
   it("refuses sessions, skills, worktrees and calls for a text-only agent", () => {
     const graph = execution();
     for (const context of ["thread", "continue"] as const)

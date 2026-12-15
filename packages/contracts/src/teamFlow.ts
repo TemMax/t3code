@@ -208,7 +208,7 @@ export const TeamFlowNode = Schema.Struct({
   /** The step's job; for `approval`, the question put to the person. */
   task: Schema.optionalKey(Text),
   context: Schema.optionalKey(TeamFlowContext),
-  /** With `selected` context: the earlier steps whose results this one reads. */
+  /** With `selected` context, or for a `script`: the earlier steps whose results this one reads. */
   inputs: Schema.optionalKey(Schema.Array(TeamFlowKey).check(Schema.isMaxLength(16))),
   /** For `subflow`: the id of one of the graph's `subflows`. */
   subflowId: Schema.optionalKey(TeamFlowKey),
@@ -512,7 +512,12 @@ function validateScope(
       issue("context", path, "Only a step with an agent has context.");
     if (node.context === "selected" && (node.inputs?.length ?? 0) === 0)
       issue("context", path, "Name the steps whose results this step reads.");
-    if (node.inputs !== undefined && node.inputs.length > 0 && node.context !== "selected")
+    if (
+      node.inputs !== undefined &&
+      node.inputs.length > 0 &&
+      node.context !== "selected" &&
+      node.kind !== "script"
+    )
       issue("context", path, "Inputs are read only with selected context.");
   }
 

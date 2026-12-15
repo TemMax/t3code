@@ -1589,6 +1589,17 @@ describe("Team studio", () => {
       await expect.element(step("Run script")).toHaveAccessibleName(/scripts\/check\.sh/);
       expect(validateTeamFlow(draft())).toEqual([]);
 
+      expect(script()).not.toHaveProperty("inputs");
+      const reads = studio().getByRole("group", { name: "Results it reads" });
+      await reads.getByRole("checkbox", { name: "Review" }).click();
+      await vi.waitFor(() => expect(script()?.inputs).toEqual(["review"]));
+      expect(validateTeamFlow(draft())).toEqual([]);
+      await reads.getByRole("checkbox", { name: "Review" }).click();
+      await vi.waitFor(() => expect(script()).not.toHaveProperty("inputs"));
+      await reads.getByRole("checkbox", { name: "Build" }).click();
+      await vi.waitFor(() => expect(script()?.inputs).toEqual(["build"]));
+      expect(validateTeamFlow(draft())).toEqual([]);
+
       await studio().getByRole("button", { name: "Simulate" }).click();
       await studio().getByRole("button", { name: "Start simulation" }).click();
       const waiting = studio().getByText(

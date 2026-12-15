@@ -233,6 +233,7 @@ const executed: TeamFlow = {
       name: "Check",
       kind: "script",
       script: { path: "bin/check.sh", args: CHECK_ARGS },
+      inputs: ["draft"],
     },
     {
       id: "notes",
