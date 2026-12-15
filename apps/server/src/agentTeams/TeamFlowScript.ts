@@ -1,9 +1,11 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -234,6 +236,7 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
     });
 
   const run = Effect.gen(function* () {
+    const processScope = yield* Scope.fork(yield* Effect.scope);
     const child = yield* spawner
       .spawn(
         ChildProcess.make(target.value, [...(input.script.args ?? [])], {
@@ -241,12 +244,13 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
           env: minimalEnv(hostEnv, platform),
           extendEnv: false,
           shell: false,
-          // Its own process group on POSIX, so cleanup reaches every descendant.
+          // On POSIX, cleanup can signal descendants in the same process group.
           detached: platform !== "win32",
           forceKillAfter: FORCE_KILL_AFTER,
         }),
       )
       .pipe(
+        Scope.provide(processScope),
         Effect.mapError(spawnFailed),
         // Synchronous spawn throws arrive as defects.
         Effect.catchDefect((cause) => Effect.fail(spawnFailed(cause))),
@@ -255,7 +259,7 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
       // A script may exit without reading its input; that is its choice, not a failure.
       Effect.ignore,
     );
-    const [stdout, stderr] = yield* Effect.all(
+    const [stdout, stderr, status] = yield* Effect.all(
       [
         collectBytes(
           child.stdout,
@@ -267,17 +271,24 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
             }),
         ),
         collectBytes(child.stderr, MAX_STDERR_BYTES, () => undefined),
+        child.exitStatus.pipe(
+          Effect.mapError(
+            (cause) =>
+              new TeamFlowScriptError({
+                kind: "io",
+                reason: "Could not read the exit status.",
+                cause,
+              }),
+          ),
+          // A background child can keep both pipes open. Reap the group when its leader exits,
+          // while the readers finish draining the data the script already wrote.
+          Effect.ensuring(Scope.close(processScope, Exit.void)),
+        ),
         writeStdin,
       ],
       { concurrency: "unbounded" },
     );
-    const code = yield* child.exitCode.pipe(
-      Effect.mapError(
-        (cause) =>
-          new TeamFlowScriptError({ kind: "io", reason: "Could not read the exit status.", cause }),
-      ),
-    );
-    return { stdout, stderr, code };
+    return { stdout, stderr, status };
   });
 
   const result = yield* run.pipe(Effect.scoped, Effect.timeoutOption(timeoutMs));
@@ -287,15 +298,16 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
       `The script did not finish within ${timeoutMs} ms and was stopped.`,
     );
   }
-  const { stdout, stderr, code } = result.value;
-  if (code !== 0) {
+  const { stdout, stderr, status } = result.value;
+  if (status._tag === "Signaled" || status.code !== 0) {
+    const failure =
+      status._tag === "Signaled"
+        ? `The script was stopped by ${status.signal}`
+        : `The script exited with code ${status.code}`;
     const tail = shown(stderr.toString("utf8").trimEnd(), Number.POSITIVE_INFINITY).slice(
       -STDERR_TAIL_CHARS,
     );
-    return yield* fail(
-      "exit-code",
-      `The script exited with code ${code}${tail.length > 0 ? `: ${tail}` : "."}`,
-    );
+    return yield* fail("exit-code", `${failure}${tail.length > 0 ? `: ${tail}` : "."}`);
   }
   if (!NodeBuffer.isUtf8(stdout)) {
     return yield* fail("invalid-output", "The script printed text that is not valid UTF-8.");

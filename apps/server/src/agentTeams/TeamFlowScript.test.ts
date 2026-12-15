@@ -174,6 +174,12 @@ describe("TeamFlowScript", () => {
       const error = yield* failure({ cwd: root, script: { path: "fail.sh" }, stdin: "{}" });
       assert.equal(error.kind, "exit-code");
       assert.equal(error.reason, "The script exited with code 7: tests failed: 3");
+
+      yield* write("signal.sh", "#!/bin/sh\necho 'out of memory' >&2\nkill -TERM $$\n");
+      const signaled = yield* failure({ cwd: root, script: { path: "signal.sh" }, stdin: "{}" });
+      assert.equal(signaled.kind, "exit-code");
+      assert.include(signaled.reason, "SIGTERM");
+      assert.include(signaled.reason, "out of memory");
     }),
   );
 
@@ -184,14 +190,14 @@ describe("TeamFlowScript", () => {
       NodeChildProcess.execFileSync("mkfifo", [fifo]);
       yield* write(
         "spawner.sh",
-        `#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho "$$ $!" > "${fifo}"\nif [ "$1" = wait ]; then wait; fi\necho done\n`,
+        `#!/bin/sh\nsleep 30 &\necho "$$ $!" > "${fifo}"\nif [ "$1" = wait ]; then wait; fi\necho done\n`,
       );
       const pids = Effect.map(fs.readFileString(fifo), (text) =>
         text.trim().split(" ").map(Number),
       );
 
       const success = yield* Effect.forkChild(
-        run({ cwd: root, script: { path: "spawner.sh" }, stdin: "{}" }),
+        run({ cwd: root, script: { path: "spawner.sh" }, stdin: "{}", timeoutMs: 3000 }),
       );
       const afterSuccess = yield* pids;
       assert.equal(yield* Fiber.join(success), "done");
