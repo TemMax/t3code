@@ -584,6 +584,11 @@ describe("team flows", () => {
         const declined = yield* h.run(runId);
         assert.equal(declined.status, "cancelled", "a decline is not a success");
         assert.equal(declined.teamFlow?.status, "cancelled");
+        assert.equal(
+          declined.teamFlow?.steps.find((step) => step.key === "gate#1")?.status,
+          "cancelled",
+          "a person's decision to stop is not a step error",
+        );
         assert.isUndefined(declined.teamFlowRun?.graph, "the private graph is dropped at the end");
         assert.include((yield* h.notices).join("\n"), "declined");
         assert.include((yield* h.notices).join("\n"), "Not this week.");

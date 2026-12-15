@@ -887,7 +887,11 @@ class Run {
     this.closed.push({ key: step.key, outcome: "declined" });
     const edge = returnEdges(scope, node.id)[0];
     if (edge === undefined) {
-      Object.assign(step, { status: "failed", result: `Declined${said}`, completedAt: this.now });
+      Object.assign(step, {
+        status: "cancelled",
+        result: `Declined${said}`,
+        completedAt: this.now,
+      });
       this.ended = { status: "declined", reason: `The person declined "${node.name}"${said}.` };
       return;
     }
