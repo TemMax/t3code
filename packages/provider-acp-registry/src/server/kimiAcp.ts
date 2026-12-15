@@ -1,6 +1,7 @@
-import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderFailure, ServerProviderUsageLimits } from "@t3tools/contracts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -111,6 +112,18 @@ function turnUsage(records: ReadonlyArray<KimiTurnUsage>): EffectAcpSchema.Usage
   };
 }
 
+// Kimi uses the same ACP error codes for plan limits, invalid credentials and
+// insufficient API balance. Only the message identifies the subscription window.
+export function kimiLimitWindow(message: string) {
+  if (/\b5[- ]hour usage limit\b/iu.test(message)) return "session";
+  if (/\b(?:weekly(?: \(7-day\))?|7[- ]day) usage limit\b/iu.test(message)) return "weekly";
+  if (
+    /\b(?:monthly usage limit|usage limit for (?:this|the current) billing cycle)\b/iu.test(message)
+  )
+    return "monthly";
+  return undefined;
+}
+
 function turnFailure(ended: KimiTurnEnded): OrchestrationV2ProviderFailure | undefined {
   if (ended.reason !== "failed") return undefined;
   const code = ended.error?.code;
@@ -118,7 +131,7 @@ function turnFailure(ended: KimiTurnEnded): OrchestrationV2ProviderFailure | und
     message: ended.error?.message ?? "Kimi stopped this turn because of an error.",
     code: code ?? null,
     class:
-      code === "provider.rate_limit"
+      code === "provider.rate_limit" || kimiLimitWindow(ended.error?.message ?? "") !== undefined
         ? "usage_limit"
         : code === "provider.connection_error"
           ? "transport_error"
@@ -136,6 +149,7 @@ function turnFailure(ended: KimiTurnEnded): OrchestrationV2ProviderFailure | und
 export const makeKimiPromptOutcomeWatch = Effect.fn("KimiTurnOutcome.make")(function* (
   configuredHome: string | undefined,
   startPrompt?: (sessionId: string, wire: string, offset: bigint) => void,
+  usageLimits?: Effect.Effect<ServerProviderUsageLimits>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -253,5 +267,24 @@ export const makeKimiPromptOutcomeWatch = Effect.fn("KimiTurnOutcome.make")(func
     Effect.orElseSucceed(() => undefined),
   );
 
-  return { watch, readTurnUsage };
+  const readUsageLimitResetAt = Effect.fn("KimiTurnOutcome.resetAt")(function* (
+    failure: OrchestrationV2ProviderFailure,
+  ) {
+    const kind = kimiLimitWindow(failure.message);
+    if (!usageLimits || !kind) return undefined;
+    const { windows } = yield* usageLimits;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    // The named window may lag behind the refusal. If multiple limits block the
+    // account, resuming at the first reset would fail again immediately.
+    if (!windows.some((window) => window.kind === kind)) return undefined;
+    let reset = 0;
+    for (const window of windows) {
+      if (window.kind !== kind && window.usedPercent < 100) continue;
+      const time = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+      if (!Number.isFinite(time) || time <= now) return undefined;
+      reset = Math.max(reset, time);
+    }
+    return DateTime.formatIso(DateTime.makeUnsafe(reset));
+  });
+  return { watch, readTurnUsage, readUsageLimitResetAt };
 });

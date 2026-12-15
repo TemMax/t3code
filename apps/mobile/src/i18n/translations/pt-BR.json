@@ -8369,6 +8369,18 @@
   "c9e7bc311a041f09": "Projeto",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Workspace",
+  "827caf5846bbaf5e": "Modelos dos subagentes",
+  "6fe02f72ebeedc56": "Configurar",
+  "b785e70542e98b57": "Usar o modelo principal",
+  "11490c18b37bbe41": "Sem um conjunto de modelos, os subagentes usam o modelo principal. Um modelo caro pode esgotar sua cota rapidamente.",
+  "41d63f71abf2a0f6": "Ao salvar, você altera as definições de todos os clientes que usam esta configuração do Kimi Code. Inicie uma nova conversa para aplicar as alterações.",
+  "6a8eb002d70c2a5f": "Modelo padrão",
+  "53061f803e5c5349": "Outros modelos que o agente pode escolher",
+  "2021121537d174f1": "Esforço de raciocínio",
+  "e9e94123ab5237bf": "Padrão do modelo",
+  "cc423ba542c74378": "Recarregar",
+  "35e34200a7330f72": "Não foi possível carregar ou salvar os modelos dos subagentes. Recarregue a lista e confira a configuração do Kimi Code.",
+  "85d73d0446c14c1a": [["input"], " de entrada · ", ["output"], " de saída"],
   "63288c286cbe98fd": [
     [
       "count",

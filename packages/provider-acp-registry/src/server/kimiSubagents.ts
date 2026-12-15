@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { readKimiWire } from "./kimiAcp.ts";
+import { KimiUsage, kimiTurnModel } from "./kimiUsage.ts";
 
 const decodeInput = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -116,6 +117,71 @@ interface Launch {
   terminal?: { status: "completed" | "failed" | "cancelled"; result: string | null };
 }
 
+const decodeChildLog = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("usage.record"),
+      agentId: Schema.String,
+      usageScope: Schema.optional(Schema.String),
+      time: Schema.Number,
+      usage: KimiUsage,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("turn.ended"),
+      agentId: Schema.optional(Schema.String),
+      time: Schema.Number,
+    }),
+  ]),
+);
+
+/** Everything a child's own wire logged, read once from its start: a launch takes its share by time. */
+interface ChildLog {
+  offset: bigint;
+  readonly requests: Array<{ readonly time: number; readonly usage: typeof KimiUsage.Type }>;
+  readonly models: Array<{ readonly time: number; readonly model: string }>;
+}
+
+// Records from before `since` are an earlier prompt's or a fork's copies.
+function appendChildLog(log: ChildLog, agentId: string, since: number, lines: readonly string[]) {
+  for (const line of lines) {
+    if (!line.includes('"usage.record"') && !line.includes('"turn.ended"')) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const record = Option.getOrUndefined(decodeChildLog(value));
+    if (!record || record.time < since || (record.agentId ?? agentId) !== agentId) continue;
+    if (record.type === "usage.record") {
+      // Compactions, titles and predictions file under other scopes, as for the main agent.
+      if (record.usageScope === "turn")
+        log.requests.push({ time: record.time, usage: record.usage });
+      continue;
+    }
+    const model = kimiTurnModel(value);
+    if (model) log.models.push({ time: record.time, model });
+  }
+}
+
+/**
+ * The launch's own requests, input counting cache reads and writes, or `null` once Kimi
+ * estimated one of them. A resumed agent writes on in the same file after a later launch.
+ */
+function launchUsage(log: ChildLog, from: number, until: number) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let counted = false;
+  for (const { time, usage } of log.requests) {
+    if (time < from || time >= until) continue;
+    if (usage.source !== undefined && usage.source !== "remote") return null;
+    inputTokens += usage.inputOther + (usage.inputCacheRead ?? 0) + (usage.inputCacheCreation ?? 0);
+    outputTokens += usage.output;
+    counted = true;
+  }
+  return counted ? { inputTokens, outputTokens } : undefined;
+}
+
 function childEntries(lines: readonly string[], launch: Launch) {
   const entries = new Map<string, AcpSubagentTranscriptEntry>();
   for (const line of lines) {
@@ -170,12 +236,18 @@ export const makeKimiSubagents = Effect.fn("KimiSubagents.make")(function* () {
   const path = yield* Path.Path;
   const sessions = new Map<
     string,
-    { wire: string; offset: bigint; turnId?: number; launches: Map<string, Launch> }
+    {
+      wire: string;
+      offset: bigint;
+      turnId?: number;
+      launches: Map<string, Launch>;
+      children: Map<string, ChildLog>;
+    }
   >();
 
   function startPrompt(sessionId: string, wire: string, offset: bigint) {
     sessions.delete(sessionId);
-    sessions.set(sessionId, { wire, offset, launches: new Map() });
+    sessions.set(sessionId, { wire, offset, launches: new Map(), children: new Map() });
     if (sessions.size > 64) sessions.delete(sessions.keys().next().value!);
   }
 
@@ -229,6 +301,26 @@ export const makeKimiSubagents = Effect.fn("KimiSubagents.make")(function* () {
           launch.agentId,
           "wire.jsonl",
         );
+        let log = session.children.get(launch.agentId);
+        if (!log) {
+          log = { offset: 0n, requests: [], models: [] };
+          session.children.set(launch.agentId, log);
+        }
+        let since = launch.time;
+        let until = Infinity;
+        for (const other of session.launches.values()) {
+          if (other.agentId !== launch.agentId) continue;
+          since = Math.min(since, other.time);
+          if (other.time > launch.time) until = Math.min(until, other.time);
+        }
+        // A resumed child can start while the previous launch drains the same file.
+        const offset = log.offset;
+        const appended = yield* readKimiWire(fs, wire, offset);
+        if (log.offset === offset) {
+          appendChildLog(log, launch.agentId, since, appended.lines);
+          log.offset = appended.offset;
+        }
+        const model = log.models.findLast(({ time }) => time >= launch.time && time < until)?.model;
         const { lines, size } = yield* readKimiWire(
           fs,
           wire,
@@ -236,7 +328,11 @@ export const makeKimiSubagents = Effect.fn("KimiSubagents.make")(function* () {
           finalize ? undefined : launch.lastSize,
         );
         launch.lastSize = size;
-        return { entries: childEntries(lines, launch), model: launch.model };
+        return {
+          entries: childEntries(lines, launch),
+          model: model ?? launch.model,
+          tokenUsage: launchUsage(log, launch.time, until),
+        };
       },
       Effect.orElseSucceed(() => ({ entries: [] })),
     );

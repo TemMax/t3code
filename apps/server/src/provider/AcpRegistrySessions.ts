@@ -4,6 +4,8 @@ import {
   ThreadId,
   type AcpRegistryImportSessionInput,
   type AcpRegistryImportSessionResult,
+  type AcpSubagentModelsInput,
+  type AcpSubagentModelsResult,
   type Project,
   type ProjectId,
   type ProviderDriverKind,
@@ -42,6 +44,9 @@ export class AcpRegistrySessions extends Context.Service<
   AcpRegistrySessions,
   {
     readonly project: (projectId: ProjectId) => Effect.Effect<Project, AcpRegistryOperationError>;
+    readonly subagentModels: (
+      input: AcpSubagentModelsInput,
+    ) => Effect.Effect<AcpSubagentModelsResult, AcpRegistryOperationError>;
     readonly sessionManager: (instanceId: ProviderInstanceId) => Effect.Effect<
       {
         readonly instance: ProviderInstance;
@@ -270,7 +275,26 @@ const make = Effect.gen(function* () {
     return { threadId: launchedThreadId, imported: true } as const;
   }, coordinator.withSessionMutation);
 
-  return AcpRegistrySessions.of({ project, sessionManager, findOwner, importSession });
+  const subagentModels = Effect.fn("AcpRegistrySessions.subagentModels")(function* (
+    input: AcpSubagentModelsInput,
+  ) {
+    const { instance, manager } = yield* sessionManager(input.instanceId);
+    if (!instance.enabled || !manager.subagentModels) {
+      return yield* new AcpRegistryOperationError({
+        reason: "providers_unsupported",
+        message: "This provider does not support subagent model settings.",
+      });
+    }
+    return yield* manager.subagentModels(input.change);
+  }, coordinator.withSessionMutation);
+
+  return AcpRegistrySessions.of({
+    project,
+    sessionManager,
+    findOwner,
+    importSession,
+    subagentModels,
+  });
 });
 
 export const layer = Layer.effect(AcpRegistrySessions, make);

@@ -38,6 +38,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
+import { SubagentModels } from "./SubagentModels";
 import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
@@ -547,6 +548,9 @@ function ProviderAccount({
             })().catch(() => setError(gt`Could not open the sign-in page.`));
           }}
         />
+      ) : null}
+      {provider.configurableSubagentModels ? (
+        <SubagentModels environmentId={environmentId} instanceId={instanceId} />
       ) : null}
     </View>
   );

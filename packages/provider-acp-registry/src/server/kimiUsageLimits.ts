@@ -1,32 +1,22 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
 import {
   clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
+  withUsageAccess,
 } from "@t3tools/provider-core/server/usageLimits";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import * as ChildProcess from "effect/process/ChildProcess";
+import { FetchHttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import type { AcpRegistrySettings } from "../settings.ts";
+import { type AcpRegistrySettings, isKimiCode } from "../settings.ts";
 import type { AcpRegistryCatalog } from "./AcpRegistrySupport.ts";
+import { openKimiApi } from "./kimiApi.ts";
 import { kimiCodeHome } from "./kimiUsage.ts";
 
-const decodeReady = Schema.decodeOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      origin: Schema.String.check(Schema.isPattern(/^http:\/\/127\.0\.0\.1:\d{1,5}$/u)),
-      token: Schema.NonEmptyString,
-    }),
-  ),
-);
 const Entry = Schema.Struct({ usedRatio: Schema.Finite, resetAt: Schema.optional(Schema.String) });
 const UsageResponse = Schema.Struct({
   data: Schema.Struct({
@@ -74,7 +64,7 @@ export function kimiUsageWindows(usages: (typeof UsageResponse.Type)["data"]["qu
   return windows;
 }
 
-export const readKimiUsageLimits = Effect.fn("KimiUsage.limits")(function* (
+const readKimiUsageLimits = Effect.fn("KimiUsage.limits")(function* (
   settings: AcpRegistrySettings,
   environment: NodeJS.ProcessEnv,
   catalog: AcpRegistryCatalog["Service"],
@@ -93,48 +83,16 @@ export const readKimiUsageLimits = Effect.fn("KimiUsage.limits")(function* (
     if (!files.some((name) => /^kimi-code(?:-env-[a-f0-9]{16})?\.json$/u.test(name)))
       return unsupported;
 
-    // KAP owns OAuth refresh and region selection. Its ephemeral server only reads
-    // account usage and never opens or takes over an ACP session.
-    const { spawn } = yield* catalog.resolve(settings, home, environment);
-    if (spawn.args.at(-1) !== "acp") return unsupported;
-    const args = [
-      ...spawn.args.slice(0, -1),
-      "web",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      "0",
-      "--json",
-    ];
-    const env = spawn.env ?? environment;
-    const launch = yield* resolveSpawnCommand(spawn.command, args, { env });
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(launch.command, launch.args, {
-        cwd: home,
-        env,
-        shell: launch.shell,
-        stdin: "ignore",
-        stderr: "ignore",
-        forceKillAfter: "1 second",
+    const request = yield* openKimiApi(settings, environment, catalog, home).pipe(
+      Effect.catchTags({
+        AcpRegistryOperationError: (error) =>
+          error.reason === "providers_unsupported" ? Effect.succeed(null) : Effect.fail(error),
       }),
     );
-    const first = yield* child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
-    const ready = Option.flatMap(first, decodeReady);
-    if (Option.isNone(ready)) return failed;
-    const { origin, token } = ready.value;
-    const client = yield* HttpClient.HttpClient;
-    const result = yield* client
-      .execute(
-        HttpClientRequest.get(`${origin}/api/v1/oauth/usage`).pipe(
-          HttpClientRequest.bearerToken(token),
-        ),
-      )
-      .pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(UsageResponse)),
-      );
+    if (!request) return unsupported;
+    const result = yield* request("oauth/usage").pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(UsageResponse)),
+    );
     const windows = kimiUsageWindows(result.data.quota.usages);
     return windows.length ? makeUsageLimits({ checkedAt, windows }) : unsupported;
   }).pipe(
@@ -142,4 +100,27 @@ export const readKimiUsageLimits = Effect.fn("KimiUsage.limits")(function* (
     Effect.scoped,
     Effect.orElseSucceed(() => failed),
   );
+});
+
+/** The usage lookup for an enabled Kimi Code instance, gated by the user's usage access. */
+export const makeKimiUsageLimitsCheck = Effect.fnUntraced(function* (input: {
+  readonly settings: AcpRegistrySettings;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly catalog: AcpRegistryCatalog["Service"];
+  readonly usageAccess: Effect.Effect<boolean> | undefined;
+}) {
+  if (!input.settings.enabled || !isKimiCode(input.settings)) return undefined;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const check: Effect.Effect<ServerProviderUsageLimits> = withUsageAccess(
+    input.usageAccess ?? Effect.succeed(false),
+    readKimiUsageLimits(input.settings, input.environment, input.catalog),
+  ).pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provide(FetchHttpClient.layer),
+  );
+  return check;
 });

@@ -8224,6 +8224,18 @@
   "c9e7bc311a041f09": "Project",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Workspace",
+  "827caf5846bbaf5e": "Subagent models",
+  "6fe02f72ebeedc56": "Configure",
+  "b785e70542e98b57": "Use the main model",
+  "11490c18b37bbe41": "Without a model pool, subagents use the main model. A costly model can drain your quota quickly.",
+  "41d63f71abf2a0f6": "Saving changes Kimi Code settings for all clients using this configuration. Start a new thread to use the changes.",
+  "6a8eb002d70c2a5f": "Default model",
+  "53061f803e5c5349": "Other models the agent can choose",
+  "2021121537d174f1": "Reasoning effort",
+  "e9e94123ab5237bf": "Model default",
+  "cc423ba542c74378": "Reload",
+  "35e34200a7330f72": "Could not load or save subagent models. Reload and check your Kimi Code configuration.",
+  "85d73d0446c14c1a": [["input"], " in · ", ["output"], " out"],
   "63288c286cbe98fd": [
     [
       "count",

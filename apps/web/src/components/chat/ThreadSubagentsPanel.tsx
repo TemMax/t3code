@@ -36,6 +36,7 @@ import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
+import { subagentTokenLabel } from "@t3tools/client-runtime/state/subagent-models";
 import {
   ArrowUpRightIcon,
   BotIcon,
@@ -475,6 +476,10 @@ function SubagentRowItem(props: {
     m,
   );
   const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
+  const tokenLabel =
+    subagent?.origin === "provider_native" && subagent.teamTokenUsage
+      ? subagentTokenLabel(subagent.teamTokenUsage, m)
+      : null;
   const branchLabel =
     childShell?.branch && childShell.branch !== ctx.currentThread?.branch
       ? childShell.branch
@@ -648,9 +653,10 @@ function SubagentRowItem(props: {
           />
         }
         meta={
-          modelLabel || branchLabel || preview ? (
+          modelLabel || tokenLabel || branchLabel || preview ? (
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+              {tokenLabel ? <span className="truncate tabular-nums">{tokenLabel}</span> : null}
               {branchLabel ? (
                 <span className="inline-flex min-w-0 max-w-28 shrink-0 items-center gap-0.5 font-mono">
                   <GitBranchIcon aria-hidden className="size-2.5 shrink-0" />

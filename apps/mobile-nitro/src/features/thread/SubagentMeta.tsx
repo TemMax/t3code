@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
+import { subagentTokenLabel } from "@t3tools/client-runtime/state/subagent-models";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentEffort } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId, OrchestrationV2Subagent } from "@t3tools/contracts";
@@ -31,6 +32,8 @@ type MetaSubagent = Pick<
   "threadId" | "childThreadId" | "model" | "modelSelection" | "providerInstanceId" | "remoteChild"
 > & {
   readonly driver?: OrchestrationV2Subagent["driver"] | undefined;
+  readonly origin?: OrchestrationV2Subagent["origin"] | undefined;
+  readonly teamTokenUsage?: OrchestrationV2Subagent["teamTokenUsage"] | undefined;
 };
 
 const NO_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null);
@@ -245,6 +248,12 @@ export function SubagentMetadataSegments(props: {
           <MetaText shrink>{value}</MetaText>
         </View>
       ))}
+      {subagent.origin === "provider_native" && subagent.teamTokenUsage ? (
+        <>
+          <MetaSeparator />
+          <MetaText>{subagentTokenLabel(subagent.teamTokenUsage, m)}</MetaText>
+        </>
+      ) : null}
     </>
   );
 }

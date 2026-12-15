@@ -8392,6 +8392,18 @@
   "c9e7bc311a041f09": "Projekt",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Arbeitsbereich",
+  "827caf5846bbaf5e": "Modelle für Unteragenten",
+  "6fe02f72ebeedc56": "Konfigurieren",
+  "b785e70542e98b57": "Hauptmodell verwenden",
+  "11490c18b37bbe41": "Ohne Modellpool verwenden Unteragenten das Hauptmodell. Ein teures Modell kann dein Kontingent schnell aufbrauchen.",
+  "41d63f71abf2a0f6": "Die Änderungen gelten für alle Clients mit dieser Kimi Code-Konfiguration. Starte nach dem Speichern einen neuen Thread.",
+  "6a8eb002d70c2a5f": "Standardmodell",
+  "53061f803e5c5349": "Weitere Modelle zur Auswahl für den Agenten",
+  "2021121537d174f1": "Denkaufwand",
+  "e9e94123ab5237bf": "Modellstandard",
+  "cc423ba542c74378": "Neu laden",
+  "35e34200a7330f72": "Modelle für Unteragenten konnten nicht geladen oder gespeichert werden. Lade die Liste neu und prüfe die Kimi Code-Konfiguration.",
+  "85d73d0446c14c1a": [["input"], " Eingabe · ", ["output"], " Ausgabe"],
   "63288c286cbe98fd": [
     [
       "count",

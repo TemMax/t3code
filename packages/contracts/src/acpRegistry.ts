@@ -242,6 +242,35 @@ export const AcpRegistryListProvidersResult = Schema.Struct({
 });
 export type AcpRegistryListProvidersResult = typeof AcpRegistryListProvidersResult.Type;
 
+const SubagentModelAlias = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
+const SubagentEffort = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export const AcpSubagentPool = Schema.NullOr(
+  Schema.Struct({
+    defaultModel: SubagentModelAlias,
+    models: Schema.Array(SubagentModelAlias).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+    effort: Schema.NullOr(SubagentEffort),
+  }),
+);
+export type AcpSubagentPool = typeof AcpSubagentPool.Type;
+
+export const AcpSubagentModelsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  change: Schema.optionalKey(Schema.Struct({ expected: AcpSubagentPool, pool: AcpSubagentPool })),
+});
+export type AcpSubagentModelsInput = typeof AcpSubagentModelsInput.Type;
+
+export const AcpSubagentModelsResult = Schema.Struct({
+  models: Schema.Array(
+    Schema.Struct({
+      id: SubagentModelAlias,
+      name: Schema.String,
+      efforts: Schema.Array(SubagentEffort),
+    }),
+  ),
+  pool: AcpSubagentPool,
+});
+export type AcpSubagentModelsResult = typeof AcpSubagentModelsResult.Type;
+
 export const AcpRegistrySetProviderInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   projectId: ProjectId,

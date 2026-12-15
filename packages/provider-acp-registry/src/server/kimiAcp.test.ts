@@ -6,9 +6,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
+import { AcpRequestError } from "effect-acp/errors";
 
+import { acpRegistryPromptFailure } from "./adapter.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
 import { kimiUsageWindows } from "./kimiUsageLimits.ts";
+import { validSubagentPool } from "./kimiSubagentModels.ts";
 import {
   extractKimiSubagentUpdate,
   makeKimiSubagents,
@@ -36,15 +39,33 @@ const failedTurn = (turnId: number) =>
   }) + "\n";
 const completedTurn = (turnId: number) =>
   JSON.stringify({ type: "turn.ended", agentId: "main", turnId, reason: "completed" }) + "\n";
-const usageRecord = (agentId: string, usageScope: string, usage: Record<string, number | string>) =>
+const usageRecord = (
+  agentId: string,
+  usageScope: string,
+  usage: Record<string, number | string>,
+  time = 1794813146537,
+) =>
   JSON.stringify({
     type: "usage.record",
     agentId,
     model: "kimi-code/kimi-for-coding",
     usage: { inputCacheCreation: 0, ...usage },
     usageScope,
-    time: 1794813146537,
+    time,
   }) + "\n";
+
+it("only saves configured aliases and a reasoning effort shared by the pool", () => {
+  const catalog = [
+    { id: "local/pro", name: "Pro", efforts: ["low", "high"] },
+    { id: "local/fast", name: "Fast", efforts: ["low"] },
+  ];
+  const pool = { defaultModel: "local/fast", models: ["local/fast", "local/pro"], effort: "low" };
+  assert.isTrue(validSubagentPool(catalog, null));
+  assert.isTrue(validSubagentPool(catalog, pool));
+  assert.isFalse(validSubagentPool(catalog, { ...pool, effort: "high" }));
+  assert.isFalse(validSubagentPool(catalog, { ...pool, models: ["local/pro"] }));
+  assert.isFalse(validSubagentPool(catalog, { ...pool, models: ["local/fast", "Pro"] }));
+});
 
 it("keeps plan windows separate from Kimi Code's share of the monthly allowance", () => {
   const usages = {
@@ -103,6 +124,58 @@ it("keeps plan windows separate from Kimi Code's share of the monthly allowance"
 });
 
 it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
+  it.effect("uses the named Kimi plan reset even when ACP reports an authentication error", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-15T12:00:00Z"));
+      const requestFailure = (code: number, errorMessage: string) =>
+        acpRegistryPromptFailure("kimi-code", new AcpRequestError({ code, errorMessage }));
+      const reset = "2026-12-17T15:00:00.000Z";
+      const { readUsageLimitResetAt } = yield* makeKimiPromptOutcomeWatch(
+        "/unused",
+        undefined,
+        Effect.succeed({
+          checkedAt: "2026-12-15T12:00:00.000Z",
+          windows: kimiUsageWindows({
+            limit5h: { usedRatio: 1, resetAt: "2026-12-15T16:00:00Z" },
+            limit7d: { usedRatio: 0, resetAt: reset },
+            monthTotal: { usedRatio: 0.3 },
+          }),
+        }),
+      );
+      // Kimi CLI 2.10.0 returns -32000 for a 403 and -32603 for a 429.
+      const weekly = requestFailure(
+        -32000,
+        "Authentication required: You've reached your weekly (7-day) usage limit.",
+      );
+      assert.equal(weekly.class, "usage_limit");
+      assert.equal(yield* readUsageLimitResetAt(weekly), reset);
+      const monthly = requestFailure(
+        -32000,
+        "You've reached your usage limit for this billing cycle.",
+      );
+      assert.equal(monthly.class, "usage_limit");
+      assert.isUndefined(yield* readUsageLimitResetAt(monthly));
+      const fiveHour = requestFailure(-32603, "You've reached your 5-hour usage limit.");
+      assert.equal(fiveHour.class, "usage_limit");
+      assert.equal(yield* readUsageLimitResetAt(fiveHour), "2026-12-15T16:00:00.000Z");
+      const overlapping = yield* makeKimiPromptOutcomeWatch(
+        "/unused",
+        undefined,
+        Effect.succeed({
+          checkedAt: "2026-12-15T12:00:00.000Z",
+          windows: kimiUsageWindows({
+            limit5h: { usedRatio: 1, resetAt: "2026-12-15T16:00:00Z" },
+            limit7d: { usedRatio: 1, resetAt: reset },
+          }),
+        }),
+      );
+      assert.equal(yield* overlapping.readUsageLimitResetAt(fiveHour), reset);
+      yield* TestClock.setTime(Date.parse("2026-12-15T16:00:00Z"));
+      assert.isUndefined(yield* readUsageLimitResetAt(fiveHour));
+      assert.equal(requestFailure(-32603, "Insufficient balance.").class, "provider_error");
+      assert.equal(requestFailure(-32000, "Authentication required").class, "provider_error");
+    }),
+  );
   it.effect(
     "follows a background Agent through its parent call, even when a sibling finishes first",
     () =>
@@ -160,24 +233,67 @@ it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
           uuid: "answer",
           part: { type: "text", text: "done" },
         };
+        const childWire = path.join(agents, "agent-0", "wire.jsonl");
         yield* fs.writeFileString(
-          path.join(agents, "agent-0", "wire.jsonl"),
-          line({ type: "context.append_loop_event", agentId: "agent-0", time: 6, event }),
+          childWire,
+          // A request from before the launch: a fork's copy or an earlier prompt's.
+          usageRecord("agent-0", "turn", { inputOther: 9000, output: 900 }, 4) +
+            line({ type: "context.append_loop_event", agentId: "agent-0", time: 6, event }) +
+            usageRecord(
+              "agent-0",
+              "turn",
+              { inputOther: 100, output: 10, inputCacheRead: 50, inputCacheCreation: 5 },
+              7,
+            ) +
+            usageRecord("agent-0", "session", { inputOther: 700, output: 70 }, 8) +
+            // Kimi names the configured alias on requests and the model it ran at turn end.
+            line({
+              type: "turn.ended",
+              agentId: "agent-0",
+              reason: "completed",
+              replyModel: { model: "kimi-k2.6" },
+              time: 9,
+            }),
         );
-        assert.deepStrictEqual(
-          yield* tracker.readSubagentTranscript({
+        const read = (id: string) =>
+          tracker.readSubagentTranscript({
             sessionId: SESSION_ID,
-            nativeTaskId,
+            nativeTaskId: id,
             childSessionId: null,
             launch: update,
             siblings: [],
             finalize: true,
-          }),
-          {
-            model: "mock",
-            entries: [{ kind: "assistant_message", itemId: "answer", text: "done" }],
-          },
+          });
+        assert.deepStrictEqual(yield* read(nativeTaskId), {
+          model: "kimi-k2.6",
+          entries: [{ kind: "assistant_message", itemId: "answer", text: "done" }],
+          tokenUsage: { inputTokens: 155, outputTokens: 10 },
+        });
+
+        // A resumed agent writes on in the same file; each launch keeps its own requests.
+        const resumedId = `${SESSION_ID}:0:resume`;
+        yield* fs.writeFileString(main, line({ ...spawn, parentToolCallId: "resume", time: 20 }), {
+          flag: "a",
+        });
+        yield* fs.writeFileString(
+          childWire,
+          usageRecord("agent-0", "turn", { inputOther: 7, output: 3 }, 21),
+          { flag: "a" },
         );
+        assert.deepStrictEqual((yield* read(nativeTaskId)).tokenUsage, {
+          inputTokens: 155,
+          outputTokens: 10,
+        });
+        const resumed = yield* read(resumedId);
+        assert.strictEqual(resumed.model, "mock");
+        assert.deepStrictEqual(resumed.tokenUsage, { inputTokens: 7, outputTokens: 3 });
+        // Kimi estimates a request whose provider sent no usage; the count is then withdrawn.
+        yield* fs.writeFileString(
+          childWire,
+          usageRecord("agent-0", "turn", { inputOther: 5, output: 1, source: "estimated" }, 22),
+          { flag: "a" },
+        );
+        assert.isNull((yield* read(resumedId)).tokenUsage);
         yield* fs.writeFileString(
           main,
           line({ type: "subagent.completed", subagentId: "agent-0", resultSummary: "done" }),
@@ -230,6 +346,20 @@ it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
         code: "provider.overloaded",
         retryable: true,
       });
+      const limited = yield* watch(SESSION_ID);
+      yield* append(
+        JSON.stringify({
+          type: "turn.ended",
+          agentId: "main",
+          reason: "failed",
+          error: {
+            code: "provider.api_error",
+            message: "You've reached your 5-hour usage limit.",
+            retryable: false,
+          },
+        }) + "\n",
+      );
+      assert.equal((yield* limited(endTurn))?.class, "usage_limit");
     }),
   );
 

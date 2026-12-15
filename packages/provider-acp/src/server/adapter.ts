@@ -480,6 +480,10 @@ export interface AcpAdapterV2Flavor {
     readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
+  /** Some agents report the reset only through a separate account usage query. */
+  readonly readUsageLimitResetAt?: (
+    failure: OrchestrationV2ProviderFailure,
+  ) => Effect.Effect<string | undefined>;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
   /**
@@ -684,10 +688,9 @@ export interface AcpAdapterV2Flavor {
     }>
   >;
   /**
-   * Reads projected timeline entries for a subagent whose provider writes child work to a local
-   * transcript instead of streaming child ACP notifications. Called periodically while active and
-   * once more with `finalize: true` before transitioning the subagent to a terminal or idle state.
-   * `model` is the model the child reports it ran, when its transcript names one.
+   * Reads child work a provider writes to a local transcript instead of ACP, while active and once
+   * more with `finalize: true` before the subagent settles. `model` is the one the child reports it
+   * ran; `tokenUsage` what its own requests used so far, `null` once one cannot be counted.
    */
   readonly readSubagentTranscript?: (input: {
     readonly sessionId: string;
@@ -703,6 +706,7 @@ export interface AcpAdapterV2Flavor {
   }) => Effect.Effect<{
     readonly entries: ReadonlyArray<AcpSubagentTranscriptEntry>;
     readonly model?: string | undefined;
+    readonly tokenUsage?: OrchestrationV2Subagent["teamTokenUsage"] | null;
   }>;
   readonly supportsCompaction?: boolean;
   /** Sends `/compact` as a prompt, only to sessions whose advertised commands include `compact`. */
@@ -2417,6 +2421,8 @@ interface ActiveAcpSubagent {
   transcriptFollowerStarted: boolean;
   transcriptTrailingDrainStop: Deferred.Deferred<void> | undefined;
   transcriptTrailingDrainStarted: boolean;
+  // A later launch update names the requested model again; the one the child ran stays.
+  transcriptModel?: string;
   lifecycleEpoch: number;
 }
 
@@ -5237,17 +5243,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const nativeTaskId =
                 subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
               const siblings = yield* subagentSiblings(subagent);
-              const { entries, model } = yield* readTranscript({
+              const { entries, model, tokenUsage } = yield* readTranscript({
                 sessionId: subagent.rootSessionId,
                 nativeTaskId,
                 childSessionId: subagent.childSessionId,
                 launch: { title: subagent.task.title, prompt: subagent.task.prompt },
                 siblings,
                 finalize,
-              }).pipe(Effect.catchCause(() => Effect.succeed({ entries: [], model: undefined })));
+              }).pipe(
+                Effect.catchCause(() =>
+                  Effect.succeed({ entries: [], model: undefined, tokenUsage: undefined }),
+                ),
+              );
               if (stop !== undefined && (yield* Deferred.isDone(stop))) return false;
-              if (model !== undefined && model !== subagent.task.model) {
-                subagent.task = { ...subagent.task, model, updatedAt: yield* DateTime.now };
+              if (model !== undefined) subagent.transcriptModel = model;
+              const previousUsage = subagent.task.teamTokenUsage;
+              const usageChanged =
+                tokenUsage !== undefined &&
+                (tokenUsage?.inputTokens !== previousUsage?.inputTokens ||
+                  tokenUsage?.outputTokens !== previousUsage?.outputTokens);
+              if ((model !== undefined && model !== subagent.task.model) || usageChanged) {
+                subagent.task = {
+                  ...subagent.task,
+                  ...(model === undefined ? {} : { model }),
+                  ...(usageChanged ? { teamTokenUsage: tokenUsage ?? undefined } : {}),
+                  updatedAt: yield* DateTime.now,
+                };
                 yield* emitProviderEvent({
                   type: "subagent.updated",
                   driver,
@@ -5541,7 +5562,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               result: null,
               startedAt: now,
             }),
-            model: update.model?.trim() || existing?.task.model || null,
+            model:
+              existing?.transcriptModel ?? (update.model?.trim() || existing?.task.model || null),
             status: taskStatus,
             result: update.result ?? existing?.task.result ?? null,
             completedAt: acpSubagentStatusIsTerminal(taskStatus) ? now : null,
@@ -11122,6 +11144,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (followsAgentWorkState &&
                 rootSessionId !== null &&
                 hasWorkingDescendant(rootSessionId)));
+          if (
+            settledStatus === "failed" &&
+            failure?.class === "usage_limit" &&
+            !failure.resetAt &&
+            flavor.readUsageLimitResetAt
+          ) {
+            const resetAt = yield* flavor.readUsageLimitResetAt(failure);
+            if (resetAt) failure = { ...failure, resetAt };
+          }
           yield* emitProviderEvent(
             settledStatus === "failed"
               ? {

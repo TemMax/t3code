@@ -59,6 +59,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { subagentTokenLabel } from "@t3tools/client-runtime/state/subagent-models";
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
@@ -594,6 +595,7 @@ export function ThreadRelationshipsPanel(props: {
           providerInstanceId: subagent.providerInstanceId,
           origin: subagent.origin,
           modelSelection: subagent.modelSelection,
+          teamTokenUsage: subagent.teamTokenUsage,
         },
       ],
     ),
@@ -962,6 +964,10 @@ export function ThreadRelationshipsPanel(props: {
     ) : (
       <LineageTooltipContent title={threadTitle} hint={hint} />
     );
+    const tokens =
+      agent?.origin === "provider_native" && agent.teamTokenUsage
+        ? subagentTokenLabel(agent.teamTokenUsage, m)
+        : null;
     const relationshipContent = (
       <>
         <ThreadRelationshipIcon
@@ -975,6 +981,12 @@ export function ThreadRelationshipsPanel(props: {
           <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
             {threadTitle}
           </span>
+          {tokens ? (
+            <span className="block truncate text-left text-2xs font-normal tabular-nums text-muted-foreground">
+              {agent?.model ? `${agent.model} · ` : null}
+              {tokens}
+            </span>
+          ) : null}
         </span>
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
@@ -1007,6 +1019,7 @@ export function ThreadRelationshipsPanel(props: {
               size="sm"
               variant="ghost"
               part={workflowGroup ? "primary" : "row"}
+              multiline={tokens !== null}
               {...openProps}
             />
           }
@@ -1037,7 +1050,10 @@ export function ThreadRelationshipsPanel(props: {
       );
     }
     return (
-      <li key={threadId} className="group relative flex h-8 items-center rounded-lg">
+      <li
+        key={threadId}
+        className={cn("group relative flex items-center rounded-lg", !tokens && "h-8")}
+      >
         {isMergeTarget ? (
           <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>
             <Tooltip>

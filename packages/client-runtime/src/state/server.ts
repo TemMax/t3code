@@ -2551,6 +2551,10 @@ export function createServerEnvironmentAtoms<R, E>(
           `${environmentId}:${input.instanceId}:${input.projectId}`,
       },
     }),
+    acpSubagentModels: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acp-registry:subagent-models",
+      tag: WS_METHODS.serverAcpSubagentModels,
+    }),
     setAcpRegistryProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:set-provider",
       tag: WS_METHODS.serverSetAcpRegistryProvider,

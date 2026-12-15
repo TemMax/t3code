@@ -5,6 +5,8 @@ import type {
   AcpRegistryListProvidersResult,
   AcpRegistryOperationError,
   AcpRegistrySetProviderInput,
+  AcpSubagentModelsInput,
+  AcpSubagentModelsResult,
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
@@ -79,6 +81,9 @@ export interface ProviderInstance {
   readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {
+    readonly subagentModels?: (
+      change: AcpSubagentModelsInput["change"],
+    ) => Effect.Effect<AcpSubagentModelsResult, AcpRegistryOperationError>;
     readonly listSessions: (input: {
       readonly cwd: string;
       readonly cursor?: string;
