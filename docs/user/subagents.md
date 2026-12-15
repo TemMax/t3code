@@ -117,7 +117,7 @@ For each agent step, write its task and choose the context it receives.
 - **A fresh session** starts with only the request and earlier results. Use it for an independent review.
 - **Its last session in this run** continues where the same agent last worked.
 - **Only chosen results** gives the step the results you select. Choose steps that always finish before this one. For example, after parallel tests and review you can use both results. If a router can skip the tests, the editor asks you to remove that input before publishing.
-- **Compact** starts a fresh session from a summary of one earlier step's work. Pick that step under **Source step**. Any agent may have run it. The summary is written first, by the model of the agent that receives it, with no tools. It reads the request, the source step's task, the results that step read and its result, not the whole session. No agent's instructions go into it.
+- **Compact** starts a fresh session from a summary of one earlier step's work. Pick that step under **Source step**. Any agent may have run it. The receiving model first summarizes the request, the source step's task and its inputs and result. This extra request runs without tools, the session history or the agents' private instructions.
 - **Continue from step** goes on in the session of an earlier step that the same full agent ran. If anyone or anything else used that session since, the run stops and explains why. Nothing else is chosen for you.
 
 The source step must finish on every route before this one, like a chosen result.
@@ -127,18 +127,18 @@ The source step must finish on every route before this one, like a chosen result
 Select an agent's step and choose under **How it works** in the side panel.
 
 - **Full agent** (default) works in the project with its tools and skills, within its permissions.
-- **Text only** answers only from what its step hands it: no project, tools, skills or thread history. It needs a Claude or Codex model on this computer. Switching an agent to text only removes its skills, and it stops working in its own worktree. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
+- **Text only** works from the information passed to the step, without access to the project, tools, skills or thread history. It requires a Claude or Codex model on the server. Switching an agent to text only removes its skills, and it stops working in its own worktree. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
 
-A step that only answers ends with its reply, without a tool call. A router still has to name its branch; prose that names one isn't enough, and the step fails.
+A step with no decision to make can finish with its reply. It doesn't need an extra tool call to submit the result. A router must still select a valid branch. A reply that only describes the branch fails the step.
 
 ### Run a project script
 
 A script step runs one executable file from the project and hands what it prints to the next step. No model runs. To add one, add a step and choose **Script: run a project file**.
 
-1. Put the file in the project and make it executable (`chmod +x`). The script runs on the machine that runs T3 Code, with your account's access to that machine, in the thread's worktree or project folder. Only use a script you would run yourself.
+1. Put the file in the project and make it executable (`chmod +x`). The script runs under the server's operating system account, in the thread's worktree or project folder. Only use a script you would run yourself.
 2. Under **Project file**, enter its path relative to the project folder, such as `scripts/team/check-results.mjs`. It runs as a program, never through a shell.
-3. Add **Arguments** if it needs any. Each one is passed exactly as written: `$HOME`, `*` or `; rm` are plain text, never expanded or run.
-4. Choose the **Results it reads**. The script gets the message and these results as JSON on standard input:
+3. Add **Arguments** if it needs any. Each argument is passed exactly as written. For example, `$HOME` and `*` stay literal.
+4. Under **Results it reads**, check each earlier result the script needs. The script receives the message and only the checked results as JSON on standard input. Leave all boxes unchecked to send an empty `inputs` list.
 
    ```json
    {
@@ -147,9 +147,9 @@ A script step runs one executable file from the project and hands what it prints
    }
    ```
 
-Its standard output, at most 8,000 characters, becomes the step's result. Longer or non-UTF-8 output fails the step; it is never cut short. A nonzero exit fails the step. A failure shows only how the script ended, never what it wrote to standard error. A script has a minute to finish and is then stopped. It gets a minimal environment, without your tokens or T3 Code's own credentials. A script step can't send work back.
+Its standard output, at most 8,000 characters, becomes the step's result. The step fails if the output exceeds that limit or contains invalid UTF-8. A nonzero exit fails the step. A failure shows only how the script ended, never what it wrote to standard error. A script has a minute to finish and is then stopped. It gets a minimal environment, without your tokens or T3 Code's own credentials. A script step can't send work back.
 
-This example fails the step when an earlier result still contains a word, `TODO` unless you pass another as the first argument. It only reads its input:
+This example checks the selected results for `TODO`. Pass another word as the first argument to check for it instead. A match fails the step.
 
 ```js
 #!/usr/bin/env node
@@ -208,11 +208,11 @@ If someone else publishes while you edit, T3 Code keeps your draft and tells you
 
 ### Run a team graph
 
-Pick the graph in the team menu next to the model, then send your message. Steps run in threads of their own, in the thread's workspace, or in their own worktree for an agent set to **Its own worktree**. No step gets more access than the thread, whatever the agent is set to.
+Pick the graph in the team menu next to the model, then send your message. Full agents work in step threads, either in the current workspace or in a worktree of their own. Their permissions cannot exceed the thread's. Text-only agents and scripts have no step thread. Approving a script lets it run with the server account's access to the machine.
 
 If the selected version, a model or its options are unavailable, or teams are turned off while your message waits, the run stops and the thread explains why.
 
-Open the thread details to follow the run on the graph, inspect individual attempts and open a step's own thread. The graph shows the version that started the run.
+Open the thread details to follow the run on its pinned graph. Select a step to inspect its attempts or open a full agent's thread.
 
 - **Pause** finishes the steps already running and starts no new ones. **Resume** goes on.
 - A failed step pauses the run. Retry it, or stop the run.
@@ -226,7 +226,7 @@ Open the run journal on the web or desktop, or expand the team on your phone. Yo
 
 - **Usage not reported** means the provider gave no counts for that attempt.
 - **(incomplete)** means some of the work went uncounted, so the numbers are a lower bound. This happens when one turn of an attempt reported nothing, when the provider ran its own helpers or compaction, or when a total adds steps whose providers report different counters.
-- Counts are not prices. T3 Code doesn't estimate costs.
+- T3 Code reports usage without estimating a price. To reduce input, try **Only chosen results** or use **Text only** for steps that need no tools. **Compact** adds a request for the summary, so it can cost more on a short handoff.
 
 A message you send during a run waits for its own turn, even when the team is waiting for your approval. Sending a message leaves that decision open. When the run finishes, the thread shows the final step's result as the answer.
 
@@ -235,7 +235,7 @@ On web or desktop, choose **Review in the editor** on a finished run to ask the 
 ### Limits and compatibility
 
 - Your named teams keep working as before, even one with the same name as a graph.
-- One run starts at most 128 agent turns and can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
+- A run allows up to 128 agent turns and script attempts combined, including retries. It can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
 - People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
 - On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.
 - Text-only agents, scripts, **Compact** and **Continue from step** need an updated T3 Code on the environment. An older one can't save or run such a team, and an exported file with them doesn't open in an older version.
