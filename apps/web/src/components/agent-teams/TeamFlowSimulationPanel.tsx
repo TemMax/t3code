@@ -27,6 +27,10 @@ import {
 
 const STEP_MS = 1200;
 
+function revealMoment(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: "nearest" });
+}
+
 /** A walk's state, kept by the studio so its canvas can draw the current moment. */
 export function useTeamFlowSimulation(graph: TeamFlow | null) {
   const [scenario, setScenario] = useState<SimulationScenario>(EMPTY_SCENARIO);
@@ -397,6 +401,7 @@ export function TeamFlowSimulationPanel({
               <li key={entry.seq}>
                 <button
                   type="button"
+                  ref={position === index ? revealMoment : undefined}
                   aria-current={position === index ? "step" : undefined}
                   className={cn(
                     "flex w-full gap-2 rounded-md px-2 py-1.5 text-start text-sm hover:bg-accent",

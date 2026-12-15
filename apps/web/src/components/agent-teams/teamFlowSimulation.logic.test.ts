@@ -82,6 +82,9 @@ describe("team simulation", () => {
     expect(long.filter((event) => event.kind === "call")).toHaveLength(1);
     expect(long.filter((event) => event.kind === "limit")).toHaveLength(1);
     expect(
+      long.filter((event) => event.kind === "run" && event.nodeIds.includes("checks/build")),
+    ).toHaveLength(1);
+    expect(
       long.find((event) => event.kind === "run" && event.nodeIds.length === 2)?.nodeIds,
     ).toEqual(["checks/test", "checks/review"]);
     expect(long.at(-1)?.kind).toBe("approval");

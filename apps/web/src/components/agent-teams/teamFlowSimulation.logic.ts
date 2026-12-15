@@ -158,7 +158,8 @@ export function simulateTeamFlow(
           turnId: RunId.make("simulation:" + step.key + ":" + events.length),
         });
       }
-      emit("run", pending.map(idOf));
+      const starting = pending.filter((step) => step.resume === undefined);
+      if (starting.length > 0) emit("run", starting.map(idOf));
     }
     const running = teamFlowStepsRunning(state);
     if (running.length > 0) {
@@ -201,7 +202,8 @@ export function simulateTeamFlow(
         )
           continue;
         if (chosen) taken(chosen, step);
-        else emit("finish", [id], route === undefined ? {} : { branch: route });
+        else if (step.kind !== "output" || step.scope.length > 0)
+          emit("finish", [id], route === undefined ? {} : { branch: route });
         if (state.status !== "running") break;
       }
       continue;

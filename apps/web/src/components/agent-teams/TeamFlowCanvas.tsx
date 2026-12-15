@@ -151,8 +151,8 @@ function latestSteps(
     // A subflow's own steps show only when that subflow is open; its parent step shows the rest.
     if (subflowId === null ? path.length > 0 : teamFlowScope(graph, path)?.id !== subflowId)
       continue;
-    const known = steps.get(step.nodeId);
-    if (known === undefined || known.attempt <= step.attempt) steps.set(step.nodeId, step);
+    // Attempts start over inside each call to a subflow. The latest one is last in the log.
+    steps.set(step.nodeId, step);
   }
   return steps;
 }
