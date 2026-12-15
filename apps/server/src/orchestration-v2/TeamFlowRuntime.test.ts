@@ -25,12 +25,14 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as TeamFlowStore from "../agentTeams/TeamFlowStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
@@ -680,6 +682,18 @@ describe("TeamFlowRuntime", () => {
         }),
       );
       assert.lengthOf(script.started, 2);
+      const events = yield* OrchestrationEventStore.OrchestrationEventStore.pipe(
+        Effect.provide(OrchestrationEventStore.layer),
+      );
+      const replay = yield* events
+        .readAgentEvents({ threadId, eventType: "run.updated" })
+        .pipe(Stream.runCollect);
+      const updates = replay.flatMap(({ event }) =>
+        event.type === "run.updated" && event.payload.teamFlow !== undefined ? [event.payload] : [],
+      );
+      assert.isAbove(updates.length, 1);
+      assert.isTrue(updates.every((update) => update.teamFlowRun === undefined));
+      assert.deepEqual(updates.at(-1)?.teamFlow, (yield* readRun(threadId, runId)).teamFlow);
       yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* buildRuntime(script, quiet);
