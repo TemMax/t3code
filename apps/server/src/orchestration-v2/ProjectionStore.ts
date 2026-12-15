@@ -226,7 +226,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "team-flows";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -521,6 +522,7 @@ export interface ProjectionRecordFilter {
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly recentMessageLimit?: number;
+  readonly completedRunMessagesOnly?: true;
   readonly monitorNotificationsOnly?: boolean;
   readonly groupWorkerNotificationsOnly?: true;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -5917,6 +5919,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${filter?.groupWorkerNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'group_worker'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
+                  ${
+                    filter?.completedRunMessagesOnly
+                      ? sql`AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS completed
+                    WHERE completed.run_id = orchestration_v2_projection_messages.run_id
+                      AND completed.thread_id = ${threadId} AND completed.status = 'completed'
+                  )`
+                      : sql``
+                  }
                 ${
                   filter?.recentMessageLimit === undefined
                     ? sql`ORDER BY created_at ASC, message_id ASC`
@@ -6729,6 +6740,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
+              `;
+            case "team-flows":
+              // A stop can be committed before the child turns have been interrupted.
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_runs
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.teamFlowRun.status') IN ('running', 'paused')
+                    OR json_array_length(payload_json, '$.teamFlowRun.pendingStops') > 0
+                  ELSE 0 END
               `;
             case "delegated-completions":
               return sql`

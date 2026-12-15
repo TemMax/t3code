@@ -27,6 +27,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import { parseTeamFlowStepOrigin, TEAM_FLOW_WORKFLOW } from "../orchestration-v2/teamFlowRuns.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
@@ -278,6 +279,19 @@ export function assertLiveCaller({ caller, scope }: Caller) {
           message: "The calling provider no longer owns an active thread run.",
         }),
       );
+}
+
+export function assertCanStartThreads(caller?: Pick<OrchestrationV2ThreadShell, "workflowRun">) {
+  const origin = caller?.workflowRun;
+  return origin?.workflow === TEAM_FLOW_WORKFLOW &&
+    parseTeamFlowStepOrigin(origin.step) !== undefined
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only the team graph can start work for this step. Use its configured calls.",
+        }),
+      )
+    : Effect.void;
 }
 
 export const assertFullAccess = (context: Caller, message: string) =>

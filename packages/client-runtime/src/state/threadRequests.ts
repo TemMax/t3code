@@ -12,6 +12,7 @@ import type {
   ProviderRequestKind,
   RuntimeRequestId,
 } from "@t3tools/contracts";
+import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -540,8 +541,14 @@ export function derivePendingThreadRequests(
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),
-      responseCapability: responseCapability === "live" ? "live" : "not_resumable",
-      ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
+      // The server answers a team flow approval itself, from a signed-in person only.
+      responseCapability:
+        responseCapability === "live" || isTeamFlowApprovalRequestId(request.id)
+          ? "live"
+          : "not_resumable",
+      ...((request.responseCapability.type === "live" &&
+        request.responseCapability.supportsFeedback) ||
+      isTeamFlowApprovalRequestId(request.id)
         ? { supportsFeedback: true }
         : {}),
     });

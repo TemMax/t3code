@@ -74,6 +74,17 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
+  TeamFlow,
+  TeamFlowEdgeUse,
+  TeamFlowId,
+  TeamFlowKey,
+  TeamFlowNodeKind,
+  TeamFlowProgress,
+  TeamFlowRunStatus,
+  TeamFlowStepProgress,
+  TeamFlowStepStatus,
+} from "./teamFlow.ts";
+import {
   PullRequestChecksState,
   PullRequestReviewDecision,
   PullRequestState,
@@ -1019,6 +1030,150 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+const TEAM_FLOW_TEXT_MAX_CHARS = 8_000;
+const TEAM_FLOW_REQUEST_MAX_CHARS = 120_000;
+const TeamFlowText = Schema.String.check(Schema.isMaxLength(TEAM_FLOW_TEXT_MAX_CHARS));
+const TeamFlowStepKey = TeamFlowStepProgress.fields.key;
+
+/**
+ * One attempt of a team flow step as the server keeps it. Its result, input and feedback stay on
+ * the server; clients see `TeamFlowStepProgress`.
+ */
+export const OrchestrationV2TeamFlowStep = Schema.Struct({
+  key: TeamFlowStepKey,
+  nodeId: TeamFlowKey,
+  kind: TeamFlowNodeKind,
+  /** `nodeId#attempt` of each subflow step this one runs inside, from the top graph down. */
+  scope: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(60))).check(
+    Schema.isMaxLength(3),
+  ),
+  attempt: PositiveInt,
+  status: TeamFlowStepStatus,
+  /** False once a return, a retry or a rerun replaced it. Joins read current attempts only. */
+  current: Schema.Boolean,
+  /** On a consult or delegate call: the step that made it, and how. */
+  callerKey: Schema.optional(TeamFlowStepKey),
+  callKind: Schema.optional(Schema.Literals(["consult", "delegate"])),
+  /** What a call or a subflow was handed. */
+  input: Schema.optional(TeamFlowText),
+  /** Why this attempt runs again: the step that sent the work back, and what it said. */
+  feedback: Schema.optional(TeamFlowText),
+  /** What a step's next turn is told when it goes on in its own thread, such as an answer. */
+  resume: Schema.optional(TeamFlowText),
+  /** The call this step waits for. */
+  waitingOn: Schema.optional(TeamFlowStepKey),
+  /** A call past its limit was refused once; the step's next answer is final. */
+  callsRefused: Schema.optional(Schema.Literal(true)),
+  branch: TeamFlowStepProgress.fields.branch,
+  result: Schema.optional(TeamFlowText),
+  threadId: Schema.optional(ThreadId),
+  turnId: Schema.optional(RunId),
+  startedAt: Schema.optional(IsoDateTime),
+  completedAt: Schema.optional(IsoDateTime),
+  tokens: Schema.optional(NonNegativeInt),
+  error: TeamFlowStepProgress.fields.error,
+});
+export type OrchestrationV2TeamFlowStep = typeof OrchestrationV2TeamFlowStep.Type;
+
+/**
+ * Where a team flow run stands, kept on its run and written only through `team-flow.apply`. It
+ * holds the pinned graph with its private instructions, so the server never sends it to a client.
+ */
+export const OrchestrationV2TeamFlowRunState = Schema.Struct({
+  flowId: TeamFlowId,
+  version: PositiveInt,
+  status: TeamFlowRunStatus,
+  /** The pinned version, copied when the run began and dropped when it ends. */
+  graph: Schema.optional(TeamFlow),
+  /** The message the run answers; dropped when it ends. */
+  request: Schema.optional(Schema.String.check(Schema.isMaxLength(TEAM_FLOW_REQUEST_MAX_CHARS))),
+  steps: Schema.Array(OrchestrationV2TeamFlowStep).check(Schema.isMaxLength(512)),
+  /** Stop requests survive a restart until the child turns have acknowledged them. */
+  pendingStops: Schema.optional(Schema.Array(TeamFlowStepKey).check(Schema.isMaxLength(512))),
+  edges: Schema.Array(TeamFlowEdgeUse),
+  /** The thread each agent last worked in, which `continue` context goes on in. */
+  agentThreads: Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
+  /** Agent turns started, bounded before each new one. */
+  launches: NonNegativeInt,
+  /** Server restarts this run went on through, bounded. */
+  restarts: NonNegativeInt,
+  startedAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  failure: Schema.optional(TeamFlowText),
+});
+export type OrchestrationV2TeamFlowRunState = typeof OrchestrationV2TeamFlowRunState.Type;
+
+/** What a step's agent submitted, as the server read it from its result. */
+export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    result: Schema.String,
+    route: Schema.optional(Schema.String),
+    returnTo: Schema.optional(Schema.String),
+    call: Schema.optional(Schema.Struct({ to: Schema.String, question: Schema.String })),
+    tokens: Schema.optional(NonNegativeInt),
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    error: Schema.String,
+    /** Someone stopped the step's thread, which is not a reason to try it again by itself. */
+    stopped: Schema.optional(Schema.Boolean),
+  }),
+]);
+export type OrchestrationV2TeamFlowStepOutcome = typeof OrchestrationV2TeamFlowStepOutcome.Type;
+
+/** A change to a team flow run. `decision` and `control` come only from a signed-in person. */
+export const OrchestrationV2TeamFlowInput = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("begin"),
+    graph: TeamFlow,
+    request: Schema.String,
+    agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("launched"),
+    key: TeamFlowStepKey,
+    threadId: ThreadId,
+    turnId: RunId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("finished"),
+    key: TeamFlowStepKey,
+    turnId: RunId,
+    outcome: OrchestrationV2TeamFlowStepOutcome,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("decision"),
+    key: TeamFlowStepKey,
+    approve: Schema.Boolean,
+    note: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("control"),
+    action: Schema.Literals(["pause", "resume", "retry"]),
+    key: Schema.optional(TeamFlowStepKey),
+  }),
+  Schema.Struct({ type: Schema.Literal("fail"), reason: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("recovered") }),
+  /** The run ended another way, such as Stop: what still ran is cancelled. */
+  Schema.Struct({ type: Schema.Literal("settle") }),
+  Schema.Struct({ type: Schema.Literal("stopped"), keys: Schema.Array(TeamFlowStepKey) }),
+]);
+export type OrchestrationV2TeamFlowInput = typeof OrchestrationV2TeamFlowInput.Type;
+
+const TEAM_FLOW_APPROVAL_PREFIX = "team-flow-approval:";
+
+/** The runtime request a team flow's approval step opens on its parent thread. */
+export const teamFlowApprovalRequestId = (runId: string, stepKey: string): RuntimeRequestId =>
+  RuntimeRequestId.make(`${TEAM_FLOW_APPROVAL_PREFIX}${runId}:${stepKey}`);
+
+export const isTeamFlowApprovalRequestId = (requestId: string): boolean =>
+  requestId.startsWith(TEAM_FLOW_APPROVAL_PREFIX);
+
+/** Why a team flow approval cannot be answered through a provider: only a person decides it. */
+export const TEAM_FLOW_APPROVAL_REASON =
+  "Only a person signed in to T3 Code can answer a team flow approval.";
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1079,6 +1234,13 @@ export const OrchestrationV2Run = Schema.Struct({
    * automatic follow-up of that task keeps it; a team that only offers the skill never sets it.
    */
   agentTeamStrategy: ForwardCompatibleOptional(AgentTeamStrategySkill),
+  /**
+   * The team flow this run executes instead of a provider turn. It holds the graph's private
+   * instructions, so the server never sends it to a client.
+   */
+  teamFlowRun: ForwardCompatibleOptional(OrchestrationV2TeamFlowRunState),
+  /** What clients show of that run: steps, attempts and limits, without prompts or results. */
+  teamFlow: ForwardCompatibleOptional(TeamFlowProgress),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -4606,11 +4768,29 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     modelSelection: ModelSelection,
   }),
+  /** Only a signed-in person's client may send this; `stop` is the run's ordinary Stop. */
+  Schema.Struct({
+    type: Schema.Literal("team-flow.control"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    action: Schema.Literals(["pause", "resume", "retry", "stop"]),
+    /** With `retry`: the step attempt to run again, as `TeamFlowStepProgress.key` names it. */
+    stepKey: Schema.optional(TeamFlowStepKey),
+  }),
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  // The team flow runtime, or the intake for a signed-in person's decision or control.
+  Schema.Struct({
+    type: Schema.Literal("team-flow.apply"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    input: OrchestrationV2TeamFlowInput,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

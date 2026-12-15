@@ -662,10 +662,13 @@ export function projectContextHandoffForWire(
   };
 }
 
-/** The run's team snapshot holds private member instructions, which stay on this server. */
+/**
+ * The run's team snapshot and its team flow state hold private instructions, prompts and results,
+ * which stay on this server. Clients follow a flow through `teamFlow`.
+ */
 function projectRunForWire(run: OrchestrationV2Run): OrchestrationV2Run {
-  if (run.agentTeam === undefined) return run;
-  const { agentTeam: _agentTeam, ...wire } = run;
+  if (run.agentTeam === undefined && run.teamFlowRun === undefined) return run;
+  const { agentTeam: _agentTeam, teamFlowRun: _teamFlowRun, ...wire } = run;
   return wire;
 }
 
@@ -708,7 +711,7 @@ export function projectDomainEventForWire(
       : event.type === "checkpoint.captured"
         ? { ...event, payload: projectRewindCheckpoint(event.payload) }
         : (event.type === "run.created" || event.type === "run.updated") &&
-            event.payload.agentTeam !== undefined
+            (event.payload.agentTeam !== undefined || event.payload.teamFlowRun !== undefined)
           ? { ...event, payload: projectRunForWire(event.payload) }
           : event;
 }

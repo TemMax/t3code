@@ -2729,6 +2729,7 @@ export const layerWsRpc = (
                             "web",
                         }),
                         {
+                          person: currentSession.person === true,
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },

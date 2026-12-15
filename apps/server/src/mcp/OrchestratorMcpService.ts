@@ -153,6 +153,7 @@ import {
 } from "./delegatedTaskModes.ts";
 import * as AgentTeams from "../orchestration-v2/agentTeam.ts";
 import {
+  assertCanStartThreads,
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -3750,6 +3751,7 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        yield* assertCanStartThreads(parent.thread);
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||

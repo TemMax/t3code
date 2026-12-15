@@ -36,6 +36,10 @@
       "types": "./src/orchestrationV2ThreadError.ts",
       "import": "./src/orchestrationV2ThreadError.ts"
     },
+    "./teamFlowRuntime": {
+      "types": "./src/teamFlowRuntime.ts",
+      "import": "./src/teamFlowRuntime.ts"
+    },
     "./delimitedPreview": {
       "types": "./src/delimitedPreview.ts",
       "import": "./src/delimitedPreview.ts"

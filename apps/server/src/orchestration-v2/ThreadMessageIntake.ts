@@ -4,6 +4,9 @@ import {
   AuthProvidersManageScope,
   type ChatAttachment,
   type OrchestrationV2Command,
+  isTeamFlowApprovalRequestId,
+  TEAM_FLOW_APPROVAL_REASON,
+  teamFlowApprovalRequestId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -124,15 +127,95 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
   return { ...command, attachments };
 });
 
+type TeamFlowPersonCommand =
+  | Extract<OrchestrationV2Command, { readonly type: "team-flow.control" }>
+  | Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>;
+
 /**
- * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
+ * A team flow's approvals and controls are a person's to give. Nothing in the command says who
+ * sent it, so only `sender.person`, set from the authenticated session, lets one through.
+ */
+const dispatchTeamFlowPersonCommand = Effect.fn(
+  "ThreadMessageIntake.dispatchTeamFlowPersonCommand",
+)(function* (command: TeamFlowPersonCommand, person: boolean) {
+  const refuse = (cause: string) =>
+    new Orchestrator.OrchestratorCommandRejectedError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause,
+    });
+  if (!person) {
+    return yield* refuse(
+      command.type === "runtime-request.respond"
+        ? TEAM_FLOW_APPROVAL_REASON
+        : "Only a person signed in to T3 Code can control a team flow.",
+    );
+  }
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  if (command.type === "team-flow.control") {
+    if (command.action === "stop") {
+      return yield* threads.dispatch({
+        type: "run.interrupt",
+        commandId: command.commandId,
+        threadId: command.threadId,
+        runId: command.runId,
+      });
+    }
+    return yield* threads.dispatch({
+      type: "team-flow.apply",
+      commandId: command.commandId,
+      threadId: command.threadId,
+      runId: command.runId,
+      input: {
+        type: "control",
+        action: command.action,
+        ...(command.stepKey === undefined ? {} : { key: command.stepKey }),
+      },
+    });
+  }
+  const { runs } = yield* threads.getThreadRecords(command.threadId, ["runs"], {
+    runStatuses: ["running"],
+  });
+  const owner = runs.flatMap((run) =>
+    (run.teamFlowRun?.steps ?? []).flatMap((step) =>
+      teamFlowApprovalRequestId(run.id, step.key) === command.requestId
+        ? [{ runId: run.id, key: step.key }]
+        : [],
+    ),
+  )[0];
+  if (owner === undefined) {
+    return yield* refuse(`Runtime request ${command.requestId} is not waiting for a decision.`);
+  }
+  const approve =
+    command.decision === "accept" ||
+    command.decision === "acceptForSession" ||
+    command.decision === "acceptAlways";
+  const note = command.feedback?.trim();
+  return yield* threads.dispatch({
+    type: "team-flow.apply",
+    commandId: command.commandId,
+    threadId: command.threadId,
+    runId: owner.runId,
+    input: { type: "decision", key: owner.key, approve, ...(note ? { note } : {}) },
+  });
+});
+
+/**
+ * `sender.managesProviders` is whether the caller holds `providers:manage`; `sender.person` is
+ * whether a signed-in person, not a guest or an agent, sent it. RPC authorization
  * has already checked every command whose payload shows a provider sign-out; a queued edit
  * that keeps its attachments is the one case decided here.
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean },
+  sender: { readonly managesProviders: boolean; readonly person?: boolean },
 ) {
+  if (
+    incoming.type === "team-flow.control" ||
+    (incoming.type === "runtime-request.respond" && isTeamFlowApprovalRequestId(incoming.requestId))
+  ) {
+    return yield* dispatchTeamFlowPersonCommand(incoming, sender.person === true);
+  }
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

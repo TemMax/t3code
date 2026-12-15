@@ -1,4 +1,8 @@
-import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
+import {
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
+  parseTeamFlowPick,
+} from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -91,6 +95,13 @@ import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { groupSummaryMember, groupTurnSummary } from "./GroupTurnSummary.ts";
 import { agentNotesContext } from "./AgentNotesContext.ts";
 import * as AgentTeams from "./agentTeam.ts";
+import {
+  acceptedTeamFlow,
+  parseTeamFlowStepOrigin,
+  TEAM_FLOW_WORKFLOW,
+  teamFlowMemberContext,
+} from "./teamFlowRuns.ts";
+import { teamFlowAccepted, teamFlowProgress } from "@t3tools/shared/teamFlowRuntime";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -660,6 +671,19 @@ export const layer: Layer.Layer<
       thread: OrchestrationV2AppThread,
       run: OrchestrationV2Run,
     ) {
+      const flowStep =
+        thread.workflowRun?.workflow === TEAM_FLOW_WORKFLOW
+          ? parseTeamFlowStepOrigin(thread.workflowRun.step)
+          : undefined;
+      if (thread.workflowRun !== undefined && flowStep !== undefined) {
+        const flowRun = yield* projectionStore.getRun(
+          ThreadId.make(flowStep.parentThreadId),
+          RunId.make(thread.workflowRun.runId),
+        );
+        return teamFlowMemberContext(
+          flowRun?.teamFlowRun?.graph?.agents.find((agent) => agent.id === flowStep.agentId),
+        );
+      }
       const parentThreadId = thread.lineage.parentThreadId;
       const taskId =
         run.delegatedTaskId ??
@@ -1194,6 +1218,73 @@ export const layer: Layer.Layer<
         (candidate) => candidate.id === run.providerThreadId,
       );
       const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+      const teamFlow =
+        message === undefined || parseTeamFlowPick(message.agentTeamId) === undefined
+          ? undefined
+          : acceptedTeamFlow({
+              run,
+              message,
+              teams: (yield* serverSettings.getSettings).agentTeams,
+            });
+      // The server runs the flow's graph; no provider turn starts for it.
+      if (teamFlow !== undefined && rootNode !== undefined && attempt !== undefined) {
+        const now = yield* DateTime.now;
+        const state = teamFlowAccepted({
+          flowId: teamFlow.id,
+          version: teamFlow.version,
+          now: DateTime.formatIso(now),
+        });
+        const payloads = [
+          {
+            type: "run.updated" as const,
+            payload: {
+              ...run,
+              agentTeamId: teamFlow.pick,
+              status: "running" as const,
+              startedAt: run.startedAt ?? now,
+              teamFlowRun: state,
+              teamFlow: teamFlowProgress(state, run.id),
+            },
+          },
+          {
+            type: "run-attempt.updated" as const,
+            payload: {
+              ...attempt,
+              status: "running" as const,
+              startedAt: attempt.startedAt ?? now,
+            },
+          },
+          {
+            type: "node.updated" as const,
+            payload: {
+              ...rootNode,
+              status: "running" as const,
+              startedAt: rootNode.startedAt ?? now,
+            },
+          },
+        ];
+        yield* eventSink.writeIfRunCurrent({
+          threadId: run.threadId,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          events: yield* Effect.forEach(payloads, (event) =>
+            Effect.map(
+              idAllocator.allocate.event({ threadId: run.threadId }),
+              (id): OrchestrationV2DomainEvent => ({
+                ...event,
+                id,
+                threadId: run.threadId,
+                runId,
+                nodeId: rootNode.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+              }),
+            ),
+          ),
+        });
+        return;
+      }
       const checkpointScope = projection.checkpointScopes.find(
         (candidate) => candidate.id === rootNode?.checkpointScopeId,
       );
