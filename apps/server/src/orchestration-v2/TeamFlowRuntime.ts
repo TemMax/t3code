@@ -27,6 +27,7 @@ import {
   teamFlowHasWorkToRecover,
   teamFlowNeedsBegin,
   teamFlowNodeOf,
+  teamFlowStepExecution,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
   teamFlowStepsRunning,
@@ -335,7 +336,10 @@ const make = Effect.gen(function* () {
   });
 
   const stop = Effect.fn("TeamFlowRuntime.stop")(function* (step: OrchestrationV2TeamFlowStep) {
-    if (step.threadId === undefined || step.turnId === undefined) return false;
+    if (step.turnId === undefined) return false;
+    // Script and text-only work has no thread to interrupt; whatever still runs it in this
+    // process must be interrupted before this point, and after a restart nothing does.
+    if (step.threadId === undefined) return true;
     return yield* steps
       .interrupt({
         threadId: step.threadId,
@@ -361,8 +365,24 @@ const make = Effect.gen(function* () {
     step: OrchestrationV2TeamFlowStep,
   ) {
     const node = teamFlowNodeOf(graph, step);
+    const execution = teamFlowStepExecution(graph, step);
+    // Never run a text-only agent, a script or a source context as an ordinary agent turn.
+    if (execution === "script" || execution === "text") {
+      return yield* fail(
+        run,
+        state,
+        `Step "${node?.name ?? step.nodeId}" runs ${execution === "script" ? "a script" : "a text-only agent"}, which this server cannot run.`,
+      );
+    }
+    if (node?.context === "compact" || node?.context === "from-step") {
+      return yield* fail(
+        run,
+        state,
+        `Step "${node.name}" goes on from an earlier step, which this server cannot run.`,
+      );
+    }
     const agent = graph.agents.find((candidate) => candidate.id === node?.agentId);
-    if (node === undefined || agent === undefined) {
+    if (node === undefined || agent === undefined || execution !== "thread") {
       return yield* fail(run, state, `Step ${step.key} has no agent to run it.`);
     }
     const current = yield* settings.getSettings.pipe(Effect.orDie);

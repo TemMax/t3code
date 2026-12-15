@@ -265,6 +265,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   agentTeamAdvisor: Schema.optionalKey(Schema.Boolean),
   /** Serves the `teamFlows.*` library of versioned team graphs; hide it where absent. */
   teamFlows: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Keeps and runs text-only agents, script steps, compact and from-step context, and reports
+   * each attempt's usage. Where absent, refuse to save or import a graph that uses them.
+   */
+  teamFlowExecution: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */

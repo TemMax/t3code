@@ -13,6 +13,7 @@ import {
   ThreadId,
   teamFlowApprovalRequestId,
   teamFlowPick,
+  teamFlowScriptApprovalQuestion,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeController, Quiescence } from "@t3tools/shared/Quiescence";
@@ -20,6 +21,13 @@ import {
   applyTeamFlowInput,
   TEAM_FLOW_MAX_RESTARTS,
   teamFlowAccepted,
+  teamFlowHasWorkToRecover,
+  teamFlowProgress,
+  teamFlowSourceStep,
+  teamFlowStepExecution,
+  teamFlowStepsExecuting,
+  teamFlowStepsRunning,
+  teamFlowStepsToLaunch,
 } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -864,6 +872,464 @@ describe("applyTeamFlowInput", () => {
         "2026-12-15T00:00:03.000Z",
       ).ok,
     );
+  });
+});
+
+/** A full agent drafts, a script checks it, a text-only agent summarises, the drafter goes on. */
+const executing: TeamFlow = {
+  name: "Execute",
+  agents: [
+    ...agents,
+    { id: "writer", name: "Writer", modelSelection: reviewer, execution: "text" },
+  ],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "draft", name: "Draft", kind: "agent", agentId: "builder" },
+    {
+      id: "lint",
+      name: "Lint",
+      kind: "script",
+      script: { path: "scripts/lint.sh", args: ["--fix", "a b"] },
+    },
+    {
+      id: "sum",
+      name: "Summary",
+      kind: "agent",
+      agentId: "writer",
+      context: "compact",
+      sourceStepId: "draft",
+    },
+    {
+      id: "more",
+      name: "Go on",
+      kind: "agent",
+      agentId: "builder",
+      context: "from-step",
+      sourceStepId: "draft",
+    },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "draft", kind: "next" },
+    { from: "draft", to: "lint", kind: "next" },
+    { from: "lint", to: "sum", kind: "next" },
+    { from: "sum", to: "more", kind: "next" },
+    { from: "more", to: "out", kind: "next" },
+    { from: "more", to: "draft", kind: "return", limit: 1 },
+  ],
+};
+
+describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
+  const at = (second: number) => `2026-12-15T00:00:${String(second).padStart(2, "0")}.000Z`;
+  let clock = 0;
+  type Applied = Extract<ReturnType<typeof applyTeamFlowInput>, { ok: true }>;
+  const step = (result: Applied, key: string) =>
+    result.state.steps.find((candidate) => candidate.key === key);
+  const must = (
+    state: Applied["state"],
+    input: Parameters<typeof applyTeamFlowInput>[1],
+  ): Applied => {
+    const next = applyTeamFlowInput(state, input, at((clock += 1)));
+    if (!next.ok) throw new Error(`Refused ${input.type}: ${next.reason}`);
+    return next;
+  };
+  const begin = (graph: TeamFlow) =>
+    must(teamFlowAccepted({ flowId: "exec", version: 1, now: at(0) }), {
+      type: "begin",
+      graph,
+      request: "Ship it.",
+      agentThreads: [],
+    });
+  const thread = (id: string) => ThreadId.make(`thread:${id}`);
+  const turn = (id: string) => RunId.make(`turn:${id}`);
+  /** Runs the draft in a full thread, to the script's approval. */
+  const toScript = () => {
+    let run = begin(executing);
+    run = must(run.state, {
+      type: "launched",
+      key: "draft#1",
+      threadId: thread("d1"),
+      turnId: turn("d1"),
+    });
+    return must(run.state, {
+      type: "finished",
+      key: "draft#1",
+      turnId: turn("d1"),
+      outcome: { ok: true, result: "Drafted.", usage: { inputTokens: 10, outputTokens: 2 } },
+    });
+  };
+
+  it("asks a person before each script attempt with the exact path and arguments", () => {
+    const run = toScript();
+    assert.strictEqual(step(run, "lint#1")?.status, "waiting-approval");
+    assert.deepStrictEqual(run.opened, [
+      {
+        key: "lint#1",
+        nodeName: "Lint",
+        question: teamFlowScriptApprovalQuestion({
+          path: "scripts/lint.sh",
+          args: ["--fix", "a b"],
+        }),
+        script: { path: "scripts/lint.sh", args: ["--fix", "a b"] },
+      },
+    ]);
+    assert.include(run.opened[0]!.question, `Executable: "scripts/lint.sh"`);
+    assert.include(run.opened[0]!.question, `["--fix","a b"]`);
+    assert.include(run.opened[0]!.question, "executes code from this project");
+    // Nothing starts it before the decision, and it cannot be marked started.
+    assert.deepStrictEqual(teamFlowStepsToLaunch(run.state), []);
+    assert.isFalse(
+      applyTeamFlowInput(run.state, { type: "launched", key: "lint#1", turnId: turn("l") }, at(50))
+        .ok,
+    );
+    const progress = teamFlowProgress(run.state, "run:1").steps.find((s) => s.key === "lint#1");
+    assert.strictEqual(progress?.runtimeRequestId, teamFlowApprovalRequestId("run:1", "lint#1"));
+    assert.strictEqual(teamFlowProgress(run.state, "run:1").status, "waiting-approval");
+  });
+
+  it("cancels the run when the person refuses the script", () => {
+    const refused = must(toScript().state, {
+      type: "decision",
+      key: "lint#1",
+      approve: false,
+      note: "Not now",
+    });
+    assert.deepStrictEqual(refused.closed, [{ key: "lint#1", outcome: "declined" }]);
+    assert.strictEqual(refused.ended?.status, "declined");
+    assert.strictEqual(refused.state.status, "cancelled");
+    assert.strictEqual(step(refused, "lint#1")?.status, "cancelled");
+    assert.isUndefined(refused.state.graph);
+  });
+
+  it("starts an approved script once, without a thread, and takes only its output", () => {
+    const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+    assert.deepStrictEqual(approved.closed, [{ key: "lint#1", outcome: "accepted" }]);
+    assert.deepStrictEqual(
+      teamFlowStepsToLaunch(approved.state).map((s) => s.key),
+      ["lint#1"],
+    );
+    assert.strictEqual(teamFlowStepExecution(executing, step(approved, "lint#1")!), "script");
+    // A script has no thread; the launch id is recorded before it starts.
+    assert.isFalse(
+      applyTeamFlowInput(
+        approved.state,
+        { type: "launched", key: "lint#1", threadId: thread("x"), turnId: turn("l1") },
+        at(50),
+      ).ok,
+    );
+    const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
+    assert.isUndefined(step(launched, "lint#1")?.threadId);
+    assert.deepStrictEqual(
+      teamFlowStepsExecuting(launched.state).map((s) => s.key),
+      ["lint#1"],
+    );
+    assert.deepStrictEqual(teamFlowStepsRunning(launched.state), []);
+    assert.isFalse(launched.state.agentThreads.some((entry) => entry.agentId === "writer"));
+    assert.isFalse(
+      applyTeamFlowInput(
+        launched.state,
+        { type: "launched", key: "lint#1", turnId: turn("l2") },
+        at(50),
+      ).ok,
+    );
+    // Output that names a route, a return or a call steers nothing.
+    const done = must(launched.state, {
+      type: "finished",
+      key: "lint#1",
+      turnId: turn("l1"),
+      outcome: {
+        ok: true,
+        result: "lint ok",
+        returnTo: "draft",
+        call: { to: "draft", question: "?" },
+        route: "x",
+      },
+    });
+    assert.strictEqual(step(done, "lint#1")?.status, "completed");
+    assert.strictEqual(step(done, "lint#1")?.result, "lint ok");
+    assert.isUndefined(step(done, "draft#2"));
+    assert.deepStrictEqual(done.state.edges, []);
+    assert.strictEqual(step(done, "sum#1")?.status, "pending");
+    assert.isFalse(
+      applyTeamFlowInput(
+        done.state,
+        {
+          type: "finished",
+          key: "lint#1",
+          turnId: turn("l1"),
+          outcome: { ok: true, result: "again" },
+        },
+        at(50),
+      ).ok,
+    );
+  });
+
+  it("asks again for a retried script and never relaunches one a restart interrupted", () => {
+    const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+    const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
+    assert.isTrue(teamFlowHasWorkToRecover(launched.state));
+    const recovered = must(launched.state, { type: "recovered" });
+    assert.strictEqual(recovered.state.restarts, 1);
+    assert.strictEqual(step(recovered, "lint#1")?.status, "failed");
+    assert.include(step(recovered, "lint#1")?.error ?? "", "not run again");
+    assert.strictEqual(recovered.state.status, "paused");
+    assert.deepStrictEqual(teamFlowStepsToLaunch(recovered.state), []);
+    assert.deepStrictEqual(recovered.opened, []);
+    assert.isFalse(teamFlowHasWorkToRecover(recovered.state));
+    // The interrupted launch's late result is stale.
+    assert.isFalse(
+      applyTeamFlowInput(
+        recovered.state,
+        {
+          type: "finished",
+          key: "lint#1",
+          turnId: turn("l1"),
+          outcome: { ok: true, result: "late" },
+        },
+        at(50),
+      ).ok,
+    );
+    // A retry is a new attempt that waits for a new decision; resume asks again too.
+    const retried = must(recovered.state, { type: "control", action: "retry", key: "lint#1" });
+    assert.strictEqual(step(retried, "lint#2")?.status, "waiting-approval");
+    assert.deepStrictEqual(
+      retried.opened.map((opened) => opened.key),
+      ["lint#2"],
+    );
+    assert.deepStrictEqual(teamFlowStepsToLaunch(retried.state), []);
+    const resumed = must(recovered.state, { type: "control", action: "resume" });
+    assert.strictEqual(step(resumed, "lint#2")?.status, "waiting-approval");
+    assert.deepStrictEqual(teamFlowStepsToLaunch(resumed.state), []);
+  });
+
+  it("holds a script a restart interrupted while the run was paused", () => {
+    const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+    const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
+    const paused = must(launched.state, { type: "control", action: "pause" });
+    assert.isTrue(teamFlowHasWorkToRecover(paused.state));
+    const recovered = must(paused.state, { type: "recovered" });
+    assert.strictEqual(step(recovered, "lint#1")?.status, "failed");
+    assert.strictEqual(recovered.state.status, "paused");
+  });
+
+  it("stops threadless work by its launch id once, and the acknowledgement ends the stop", () => {
+    const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+    const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
+    const settled = must(launched.state, { type: "settle" });
+    assert.deepStrictEqual(settled.state.pendingStops, ["lint#1"]);
+    assert.strictEqual(settled.state.steps.find((s) => s.key === "lint#1")?.turnId, turn("l1"));
+    const stopped = must(settled.state, { type: "stopped", keys: ["lint#1"] });
+    assert.isUndefined(stopped.state.pendingStops);
+    assert.isFalse(
+      applyTeamFlowInput(stopped.state, { type: "stopped", keys: ["lint#1"] }, at(50)).ok,
+    );
+  });
+
+  it("runs a text-only agent without a thread and full agents only with one", () => {
+    let run = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
+    run = must(run.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
+    run = must(run.state, {
+      type: "finished",
+      key: "lint#1",
+      turnId: turn("l1"),
+      outcome: { ok: true, result: "lint ok" },
+    });
+    const sum = step(run, "sum#1")!;
+    assert.strictEqual(teamFlowStepExecution(executing, sum), "text");
+    // The compact source is the current draft attempt, whatever agent the step runs.
+    const source = teamFlowSourceStep(run.state, sum);
+    assert.isTrue(source.ok && source.source?.key === "draft#1");
+    assert.isFalse(
+      applyTeamFlowInput(
+        run.state,
+        { type: "launched", key: "sum#1", threadId: thread("s"), turnId: turn("s1") },
+        at(50),
+      ).ok,
+    );
+    run = must(run.state, { type: "launched", key: "sum#1", turnId: turn("s1") });
+    assert.deepStrictEqual(run.state.agentThreads, [
+      { agentId: "builder", threadId: thread("d1") },
+    ]);
+    run = must(run.state, {
+      type: "finished",
+      key: "sum#1",
+      turnId: turn("s1"),
+      outcome: { ok: true, result: "Summary.", usage: { inputTokens: 5, requests: 1 } },
+    });
+    // A full agent's step needs its thread.
+    assert.isFalse(
+      applyTeamFlowInput(run.state, { type: "launched", key: "more#1", turnId: turn("m1") }, at(50))
+        .ok,
+    );
+    const more = step(run, "more#1")!;
+    const continued = teamFlowSourceStep(run.state, more);
+    assert.isTrue(continued.ok && continued.source?.threadId === thread("d1"));
+    assert.deepStrictEqual(
+      teamFlowProgress(run.state, "run:1").steps.find((s) => s.key === "sum#1")?.usage,
+      {
+        inputTokens: 5,
+        requests: 1,
+      },
+    );
+
+    // After a send-back, from-step follows the current draft attempt, never the replaced one.
+    run = must(run.state, {
+      type: "launched",
+      key: "more#1",
+      threadId: thread("d1"),
+      turnId: turn("m1"),
+    });
+    run = must(run.state, {
+      type: "finished",
+      key: "more#1",
+      turnId: turn("m1"),
+      outcome: { ok: true, result: "Redo the draft.", returnTo: "draft" },
+    });
+    run = must(run.state, {
+      type: "launched",
+      key: "draft#2",
+      threadId: thread("d2"),
+      turnId: turn("d2"),
+    });
+    run = must(run.state, {
+      type: "finished",
+      key: "draft#2",
+      turnId: turn("d2"),
+      outcome: { ok: true, result: "Drafted again." },
+    });
+    assert.strictEqual(step(run, "lint#2")?.status, "waiting-approval");
+    assert.strictEqual(step(run, "draft#1")?.current, false);
+    const stale = { ...more, key: "more#2", attempt: 2 };
+    const again = teamFlowSourceStep(run.state, stale);
+    assert.isTrue(
+      again.ok && again.source?.key === "draft#2" && again.source.threadId === thread("d2"),
+    );
+  });
+
+  it("refuses a pinned graph whose source a route can skip before any step starts", () => {
+    const routed: TeamFlow = {
+      name: "Routed",
+      agents,
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "r", name: "Route", kind: "router", agentId: "builder" },
+        { id: "a", name: "A", kind: "agent", agentId: "builder" },
+        { id: "b", name: "B", kind: "agent", agentId: "builder" },
+        {
+          id: "j",
+          name: "Join",
+          kind: "agent",
+          agentId: "builder",
+          context: "compact",
+          sourceStepId: "a",
+        },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "r", kind: "next" },
+        { from: "r", to: "a", kind: "next", when: "A" },
+        { from: "r", to: "b", kind: "next", when: "B" },
+        { from: "a", to: "j", kind: "next" },
+        { from: "b", to: "j", kind: "next" },
+        { from: "j", to: "out", kind: "next" },
+      ],
+    };
+    const invalid = begin(routed);
+    assert.strictEqual(invalid.ended?.status, "failed");
+    assert.include(invalid.state.failure ?? "", "router can skip");
+  });
+
+  it("adds every turn's usage to its attempt, failures and consultations included, immutably", () => {
+    let run = begin(consulting);
+    run = must(run.state, {
+      type: "launched",
+      key: "build#1",
+      threadId: thread("b"),
+      turnId: turn("b1"),
+    });
+    run = must(run.state, {
+      type: "finished",
+      key: "build#1",
+      turnId: turn("b1"),
+      outcome: {
+        ok: true,
+        result: "",
+        call: { to: "ask", question: "Is it right?" },
+        usage: { inputTokens: 100, cachedInputTokens: 60, outputTokens: 10, requests: 2 },
+      },
+    });
+    const asked = run;
+    run = must(run.state, {
+      type: "launched",
+      key: "ask#1",
+      threadId: thread("a"),
+      turnId: turn("a1"),
+    });
+    run = must(run.state, {
+      type: "finished",
+      key: "ask#1",
+      turnId: turn("a1"),
+      outcome: {
+        ok: true,
+        result: "Yes.",
+        usage: { inputTokens: 7, outputTokens: 0, requests: 1 },
+      },
+    });
+    run = must(run.state, {
+      type: "launched",
+      key: "build#1",
+      threadId: thread("b"),
+      turnId: turn("b2"),
+    });
+    run = must(run.state, {
+      type: "finished",
+      key: "build#1",
+      turnId: turn("b2"),
+      outcome: {
+        ok: false,
+        error: "The step's turn failed.",
+        usage: { inputTokens: 50, cachedInputTokens: 50, outputTokens: 1, requests: 1 },
+      },
+    });
+    assert.deepStrictEqual(step(run, "build#1")?.usage, {
+      inputTokens: 150,
+      cachedInputTokens: 110,
+      outputTokens: 11,
+      requests: 3,
+    });
+    assert.deepStrictEqual(step(run, "ask#1")?.usage, {
+      inputTokens: 7,
+      outputTokens: 0,
+      requests: 1,
+    });
+    assert.strictEqual(step(run, "build#1")?.status, "failed");
+    // Earlier states keep what they had.
+    assert.deepStrictEqual(step(asked, "build#1")?.usage, {
+      inputTokens: 100,
+      cachedInputTokens: 60,
+      outputTokens: 10,
+      requests: 2,
+    });
+    // A retry is a new attempt with its own usage; the failed one keeps its own.
+    const retried = must(run.state, { type: "control", action: "retry", key: "build#1" });
+    assert.isUndefined(step(retried, "build#2")?.usage);
+    assert.strictEqual(step(retried, "build#1")?.usage?.inputTokens, 150);
+    // A turn that reports nothing leaves the total a lower bound, never a made-up zero.
+    const unknown = must(asked.state, {
+      type: "launched",
+      key: "ask#1",
+      threadId: thread("a"),
+      turnId: turn("a1"),
+    });
+    const noUsage = must(unknown.state, {
+      type: "finished",
+      key: "ask#1",
+      turnId: turn("a1"),
+      outcome: { ok: true, result: "Yes." },
+    });
+    assert.isUndefined(step(noUsage, "ask#1")?.usage);
   });
 });
 

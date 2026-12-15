@@ -31,6 +31,7 @@ import {
   ScanIcon,
   SearchCheckIcon,
   SplitIcon,
+  SquareTerminalIcon,
   WorkflowIcon,
   type LucideIcon,
   type LucideProps,
@@ -63,6 +64,7 @@ const KIND_ICONS: Readonly<Record<TeamFlowNode["kind"], LucideIcon>> = {
   approval: HandIcon,
   output: CheckCheckIcon,
   subflow: WorkflowIcon,
+  script: SquareTerminalIcon,
 };
 
 const TONES: Readonly<Record<NonNullable<TeamFlowNode["tone"]>, string>> = {

@@ -181,4 +181,68 @@ describe("team simulation", () => {
     const held = simulateTeamFlow(graph, scenario, { [first]: "reject", [second]: "reject" }, now);
     expect(held.at(-1)).toMatchObject({ kind: "exhausted", progress: { status: "paused" } });
   });
+
+  it("waits for a decision on each script attempt and runs nothing, text-only steps included", () => {
+    const scripted: TeamFlow = {
+      name: "Scripted",
+      entry: "start",
+      agents: [
+        ...graph.agents,
+        {
+          id: "writer",
+          name: "Writer",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          execution: "text",
+        },
+      ],
+      nodes: [
+        { id: "start", kind: "start", name: "Start" },
+        { id: "build", kind: "agent", name: "Build", agentId: "builder" },
+        { id: "lint", kind: "script", name: "Lint", script: { path: "scripts/lint.sh" } },
+        {
+          id: "sum",
+          kind: "agent",
+          name: "Sum",
+          agentId: "writer",
+          context: "compact",
+          sourceStepId: "build",
+        },
+        { id: "end", kind: "output", name: "Done" },
+      ],
+      edges: [
+        { kind: "next", from: "start", to: "build" },
+        { kind: "next", from: "build", to: "lint" },
+        { kind: "next", from: "lint", to: "sum" },
+        { kind: "next", from: "sum", to: "end" },
+        { kind: "return", from: "sum", to: "build", limit: 1 },
+      ],
+    };
+    expect(validateTeamFlow(scripted)).toEqual([]);
+    const waiting = simulateTeamFlow(scripted, EMPTY_SCENARIO, {}, now);
+    expect(waiting.at(-1)).toMatchObject({ kind: "approval", decisionKey: "lint#1" });
+    expect(waiting.at(-1)?.progress.status).toBe("waiting-approval");
+    expect(waiting.at(-1)?.progress.steps.find((step) => step.key === "lint#1")).toMatchObject({
+      status: "waiting-approval",
+      runtimeRequestId: teamFlowApprovalRequestId("simulation", "lint#1"),
+    });
+
+    const refused = simulateTeamFlow(scripted, EMPTY_SCENARIO, { "lint#1": "reject" }, now);
+    expect(refused.at(-1)).toMatchObject({ kind: "rejected", progress: { status: "cancelled" } });
+
+    const done = simulateTeamFlow(scripted, EMPTY_SCENARIO, { "lint#1": "approve" }, now);
+    expect(done.at(-1)).toMatchObject({ kind: "completed", nodeIds: ["end"] });
+    const steps = done.at(-1)!.progress.steps;
+    for (const key of ["lint#1", "sum#1"])
+      expect(steps.find((step) => step.key === key)).not.toHaveProperty("threadId");
+    expect(steps.find((step) => step.key === "build#1")?.threadId).toBe("simulation:build#1");
+
+    // A send-back reruns the script, which asks again rather than reusing the first approval.
+    const back = simulateTeamFlow(
+      scripted,
+      { ...EMPTY_SCENARIO, returns: { "return:sum>build": 1 } },
+      { "lint#1": "approve" },
+      now,
+    );
+    expect(back.at(-1)).toMatchObject({ kind: "approval", decisionKey: "lint#2" });
+  });
 });

@@ -4,12 +4,16 @@ import * as Schema from "effect/Schema";
 import type { AgentTeam } from "./agentTeam.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT,
   TEAM_FLOW_FILE_FORMAT_VERSION,
   TEAM_FLOW_LIMITS,
   TeamFlow,
   TeamFlowFile,
+  TeamFlowScript,
+  addTeamFlowUsage,
   exportTeamFlowFile,
+  teamFlowScriptApprovalQuestion,
   importTeamFlowFile,
   isReservedAgentTeamId,
   parseTeamFlowPick,
@@ -25,6 +29,15 @@ const decodeFlow = Schema.decodeUnknownSync(TeamFlow);
 const encodeFlow = Schema.encodeSync(TeamFlow);
 const decodeFile = Schema.decodeUnknownSync(Schema.fromJsonString(TeamFlowFile));
 const encodeFile = Schema.encodeSync(Schema.fromJsonString(TeamFlowFile));
+// What an older T3 Code decodes: it would drop `execution` and turn a text-only agent into a full one.
+const decodeOldFile = Schema.decodeUnknownSync(
+  Schema.Struct({
+    format: Schema.Literal(TEAM_FLOW_FILE_FORMAT),
+    formatVersion: Schema.Literal(1),
+    flow: Schema.Unknown,
+  }),
+);
+const decodeScript = Schema.decodeUnknownSync(TeamFlowScript);
 
 const model = (slug: string) => ({
   instanceId: ProviderInstanceId.make("codex_work"),
@@ -99,6 +112,306 @@ const withSteps = (
 };
 
 const codes = (graph: TeamFlow) => validateTeamFlow(graph).map((issue) => issue.code);
+
+/** A full agent drafts, a script checks it, a text-only agent summarises, the drafter goes on. */
+const execution = (): TeamFlow =>
+  decodeFlow({
+    name: "Execution",
+    agents: [
+      { id: "dev", name: "Developer", modelSelection: model("gpt-5.5") },
+      { id: "writer", name: "Writer", modelSelection: model("haiku"), execution: "text" },
+    ],
+    entry: "start",
+    nodes: [
+      { id: "start", name: "Message", kind: "start" },
+      { id: "draft", name: "Draft", kind: "agent", agentId: "dev", context: "fresh" },
+      {
+        id: "lint",
+        name: "Lint",
+        kind: "script",
+        script: { path: "scripts/lint.sh", args: ["--fix", "a b", ""] },
+      },
+      {
+        id: "sum",
+        name: "Summary",
+        kind: "agent",
+        agentId: "writer",
+        context: "compact",
+        sourceStepId: "draft",
+      },
+      {
+        id: "more",
+        name: "Go on",
+        kind: "agent",
+        agentId: "dev",
+        context: "from-step",
+        sourceStepId: "draft",
+      },
+      { id: "out", name: "Result", kind: "output" },
+    ],
+    edges: [
+      { from: "start", to: "draft", kind: "next" },
+      { from: "draft", to: "lint", kind: "next" },
+      { from: "lint", to: "sum", kind: "next" },
+      { from: "sum", to: "more", kind: "next" },
+      { from: "more", to: "out", kind: "next" },
+    ],
+  });
+
+const changeNode = (
+  graph: TeamFlow,
+  id: string,
+  change: (node: TeamFlowNode) => TeamFlowNode,
+): TeamFlow => ({
+  ...graph,
+  nodes: graph.nodes.map((node) => (node.id === id ? change(node) : node)),
+});
+
+describe("execution modes, scripts and source steps", () => {
+  it("accepts a project-relative executable with literal arguments, and nothing else", () => {
+    expect(decodeScript({ path: "scripts/check.sh", args: ["$HOME", "; rm -rf /", ""] })).toEqual({
+      path: "scripts/check.sh",
+      args: ["$HOME", "; rm -rf /", ""],
+    });
+    for (const path of [
+      "",
+      "/usr/bin/env",
+      "~/run.sh",
+      "C:/run.bat",
+      "../outside.sh",
+      "scripts/../../x",
+      "./run.sh",
+      "scripts//run.sh",
+      "scripts\\run.bat",
+      " run.sh",
+      "run.sh\n",
+      "run\u202e.sh",
+      "x".repeat(241),
+    ])
+      expect(() => decodeScript({ path }), JSON.stringify(path)).toThrow();
+    expect(() => decodeScript({ path: "run.sh", args: ["a\u0000"] })).toThrow();
+    expect(() => decodeScript({ path: "run.sh", args: ["\u200b"] })).toThrow();
+    expect(() =>
+      decodeScript({ path: "run.sh", args: Array.from({ length: 17 }, () => "a") }),
+    ).toThrow();
+    expect(() => decodeScript({ path: "run.sh", args: ["a".repeat(501)] })).toThrow();
+  });
+
+  it("asks about exactly the pinned path and arguments, quoted, and says it runs project code", () => {
+    expect(teamFlowScriptApprovalQuestion({ path: "scripts/lint.sh", args: ["--fix", "a b", ""] }))
+      .toBe(`Run this project script? It executes code from this project on the machine that runs T3 Code.
+Executable: "scripts/lint.sh"
+Arguments (3): ["--fix","a b",""]`);
+    expect(teamFlowScriptApprovalQuestion({ path: "run.sh" })).toContain("Arguments (0): []");
+  });
+
+  it("accepts a valid graph with every new choice", () => {
+    expect(validateTeamFlow(execution())).toEqual([]);
+  });
+
+  it("rejects scripts on the wrong steps and scripts that would steer the run", () => {
+    const graph = execution();
+    const { script: _script, ...noScript } = graph.nodes.find((node) => node.id === "lint")!;
+    expect(codes(changeNode(graph, "lint", () => noScript))).toContain("agent");
+    expect(
+      codes(changeNode(graph, "draft", (node) => ({ ...node, script: { path: "run.sh" } }))),
+    ).toContain("agent");
+    expect(codes(changeNode(graph, "lint", (node) => ({ ...node, agentId: "dev" })))).toContain(
+      "agent",
+    );
+    expect(codes(changeNode(graph, "lint", (node) => ({ ...node, context: "fresh" })))).toContain(
+      "context",
+    );
+    expect(
+      codes({
+        ...graph,
+        edges: [...graph.edges, { from: "lint", to: "draft", kind: "return", limit: 1 }],
+      }),
+    ).toContain("edge");
+  });
+
+  it("refuses sessions, skills, worktrees and calls for a text-only agent", () => {
+    const graph = execution();
+    for (const context of ["thread", "continue"] as const)
+      expect(
+        codes(
+          changeNode(graph, "sum", ({ sourceStepId: _source, ...node }) => ({ ...node, context })),
+        ),
+      ).toContain("context");
+    expect(
+      codes(changeNode(graph, "sum", (node) => ({ ...node, context: "from-step" }))),
+    ).toContain("context");
+    const withAgent = (change: Partial<TeamFlow["agents"][number]>) => ({
+      ...graph,
+      agents: graph.agents.map((agent) =>
+        agent.id === "writer" ? { ...agent, ...change } : agent,
+      ),
+    });
+    expect(validateTeamFlow(withAgent({ skills: ["orchestration:ship"] }))).toContainEqual(
+      expect.objectContaining({ code: "agent", path: "agents.writer" }),
+    );
+    expect(validateTeamFlow(withAgent({ workspace: "isolated" }))).toContainEqual(
+      expect.objectContaining({ code: "agent", path: "agents.writer" }),
+    );
+    expect(validateTeamFlow(withAgent({ workspace: "thread" }))).toEqual([]);
+    const asking: TeamFlow = {
+      ...graph,
+      nodes: [...graph.nodes, { id: "ask", name: "Ask", kind: "agent", agentId: "dev" }],
+      edges: [...graph.edges, { from: "sum", to: "ask", kind: "consult", limit: 1 }],
+    };
+    expect(codes(asking)).toContain("edge");
+    // The same call from a full agent is fine: only the text-only caller is refused.
+    expect(
+      validateTeamFlow({
+        ...asking,
+        edges: [...graph.edges, { from: "more", to: "ask", kind: "consult", limit: 1 }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("requires a reliable earlier agent step as the source, the same full agent's for from-step", () => {
+    const graph = execution();
+    const source = (id: string, sourceStepId: string | undefined) =>
+      changeNode(graph, id, ({ sourceStepId: _old, ...node }) =>
+        sourceStepId === undefined ? node : { ...node, sourceStepId },
+      );
+    expect(codes(source("sum", undefined))).toContain("context");
+    expect(codes(source("sum", "gone"))).toContain("missing-reference");
+    expect(codes(source("sum", "lint"))).toContain("context");
+    expect(codes(source("sum", "more"))).toContain("context");
+    expect(codes(source("sum", "start"))).toContain("context");
+    // Another agent's work may be summarised, but only its own agent goes on in its session.
+    expect(validateTeamFlow(source("more", "sum"))).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.more" }),
+    );
+    expect(
+      codes(changeNode(graph, "draft", (node) => ({ ...node, sourceStepId: "start" }))),
+    ).toContain("context");
+
+    // A router can skip the source on one branch.
+    const routed: TeamFlow = {
+      ...graph,
+      agents: [...graph.agents],
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        { id: "r", name: "Route", kind: "router", agentId: "dev" },
+        { id: "a", name: "A", kind: "agent", agentId: "dev" },
+        { id: "b", name: "B", kind: "agent", agentId: "dev" },
+        {
+          id: "j",
+          name: "Join",
+          kind: "agent",
+          agentId: "dev",
+          context: "from-step",
+          sourceStepId: "a",
+        },
+        { id: "out", name: "Out", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "r", kind: "next" },
+        { from: "r", to: "a", kind: "next", when: "A" },
+        { from: "r", to: "b", kind: "next", when: "B" },
+        { from: "a", to: "j", kind: "next" },
+        { from: "b", to: "j", kind: "next" },
+        { from: "j", to: "out", kind: "next" },
+      ],
+    };
+    expect(validateTeamFlow(routed)).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.j" }),
+    );
+    expect(
+      validateTeamFlow(changeNode(routed, "j", (node) => ({ ...node, sourceStepId: "r" }))),
+    ).toEqual([]);
+  });
+
+  it("checks the same rules inside subflows, with sources from the subflow only", () => {
+    const graph = execution();
+    const nested: TeamFlow = {
+      ...graph,
+      nodes: [
+        { id: "start", name: "Message", kind: "start" },
+        { id: "draft", name: "Draft", kind: "agent", agentId: "dev" },
+        { id: "inner", name: "Inner", kind: "subflow", subflowId: "checks" },
+        { id: "out", name: "Result", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "draft", kind: "next" },
+        { from: "draft", to: "inner", kind: "next" },
+        { from: "inner", to: "out", kind: "next" },
+      ],
+      subflows: [
+        {
+          id: "checks",
+          name: "Checks",
+          entry: "s",
+          nodes: [
+            { id: "s", name: "S", kind: "start" },
+            { id: "run", name: "Run", kind: "script", script: { path: "bin/check" } },
+            {
+              id: "go",
+              name: "Go",
+              kind: "agent",
+              agentId: "dev",
+              context: "from-step",
+              sourceStepId: "draft",
+            },
+            { id: "o", name: "O", kind: "output" },
+          ],
+          edges: [
+            { from: "s", to: "run", kind: "next" },
+            { from: "run", to: "go", kind: "next" },
+            { from: "go", to: "o", kind: "next" },
+          ],
+        },
+      ],
+    };
+    expect(validateTeamFlow(nested)).toContainEqual(
+      expect.objectContaining({ code: "missing-reference", path: "subflows.checks.nodes.go" }),
+    );
+    const inner = nested.subflows![0]!;
+    const withRun = (change: (node: TeamFlowNode) => TeamFlowNode): TeamFlow => ({
+      ...nested,
+      subflows: [
+        { ...inner, nodes: inner.nodes.map((node) => (node.id === "run" ? change(node) : node)) },
+      ],
+    });
+    const { script: _script, ...bare } = inner.nodes.find((node) => node.id === "run")!;
+    expect(validateTeamFlow(withRun(() => bare))).toContainEqual(
+      expect.objectContaining({ code: "agent", path: "subflows.checks.nodes.run" }),
+    );
+  });
+});
+
+describe("addTeamFlowUsage", () => {
+  it("adds known counters, keeps zero, leaves unknown unknown and never changes its inputs", () => {
+    const first = { inputTokens: 100, cachedInputTokens: 80, outputTokens: 0, requests: 2 };
+    const second = { inputTokens: 50, cachedInputTokens: 50, outputTokens: 7, requests: 1 };
+    const frozenFirst = Object.freeze({ ...first });
+    expect(addTeamFlowUsage(frozenFirst, second)).toEqual({
+      inputTokens: 150,
+      cachedInputTokens: 130,
+      outputTokens: 7,
+      requests: 3,
+    });
+    expect(frozenFirst).toEqual(first);
+    expect(addTeamFlowUsage(undefined, undefined)).toBeUndefined();
+    expect(addTeamFlowUsage(undefined, { outputTokens: 0 })).toEqual({ outputTokens: 0 });
+    // A turn that reported nothing, or not every counter, makes the total a lower bound.
+    expect(addTeamFlowUsage(first, undefined)).toEqual({ ...first, partial: true });
+    expect(addTeamFlowUsage({ inputTokens: 1 }, { inputTokens: 2, requests: 1 })).toEqual({
+      inputTokens: 3,
+      requests: 1,
+      partial: true,
+    });
+    expect(addTeamFlowUsage({ inputTokens: 1, partial: true }, { inputTokens: 2 })).toEqual({
+      inputTokens: 3,
+      partial: true,
+    });
+    expect(
+      addTeamFlowUsage({ inputTokens: Number.MAX_SAFE_INTEGER }, { inputTokens: 5 })?.inputTokens,
+    ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
 
 describe("validateTeamFlow", () => {
   it("accepts the prototype's graph, parallel checks, consult and a bounded return", () => {
@@ -486,8 +799,53 @@ describe("portable files", () => {
       ok: false,
       missingAgentIds: ["lead", "dev", "adv", "rev"],
     });
-    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 2 }))).toThrow();
+    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 3 }))).toThrow();
     expect(() => decodeFile(JSON.stringify({ ...file, format: "other" }))).toThrow();
+  });
+});
+
+describe("portable files with execution choices", () => {
+  const chosen = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+
+  it("versions a file that uses them, so an importer of the first format refuses it", () => {
+    const file = exportTeamFlowFile(execution());
+    expect(file.formatVersion).toBe(TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION);
+    expect(exportTeamFlowFile(starter()).formatVersion).toBe(TEAM_FLOW_FILE_FORMAT_VERSION);
+    expect(() => decodeOldFile(file)).toThrow();
+    expect(() => decodeOldFile(exportTeamFlowFile(starter()))).not.toThrow();
+    const explicitFull = {
+      ...starter(),
+      agents: starter().agents.map((agent) => ({ ...agent, execution: "full" as const })),
+    };
+    expect(exportTeamFlowFile(explicitFull).formatVersion).toBe(
+      TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+    );
+  });
+
+  it("round-trips modes, scripts and sources without running or widening anything", () => {
+    const decoded = decodeFile(encodeFile(exportTeamFlowFile(execution())));
+    expect(decoded.flow.agents.find((agent) => agent.id === "writer")?.execution).toBe("text");
+    const imported = importTeamFlowFile(
+      decoded,
+      Object.fromEntries(decoded.flow.agents.map((agent) => [agent.id, chosen])),
+    );
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+    expect(imported.issues).toEqual([]);
+    expect(imported.graph.agents.find((agent) => agent.id === "writer")?.execution).toBe("text");
+    expect(imported.graph.agents.find((agent) => agent.id === "dev")?.execution).toBeUndefined();
+    expect(imported.graph.nodes).toEqual(execution().nodes);
+  });
+
+  it("still imports a file of the first format as full agents", () => {
+    const file = exportTeamFlowFile(starter());
+    const imported = importTeamFlowFile(
+      decodeFile(encodeFile(file)),
+      Object.fromEntries(file.flow.agents.map((agent) => [agent.id, chosen])),
+    );
+    expect(
+      imported.ok && imported.graph.agents.every((agent) => agent.execution === undefined),
+    ).toBe(true);
   });
 });
 

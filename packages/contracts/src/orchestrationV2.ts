@@ -83,6 +83,7 @@ import {
   TeamFlowRunStatus,
   TeamFlowStepProgress,
   TeamFlowStepStatus,
+  TeamFlowUsage,
 } from "./teamFlow.ts";
 import {
   PullRequestChecksState,
@@ -1067,10 +1068,16 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   branch: TeamFlowStepProgress.fields.branch,
   result: Schema.optional(TeamFlowText),
   threadId: Schema.optional(ThreadId),
+  /**
+   * The turn the step waits for. A script or text-only step has no thread: this is the id of its
+   * launch, recorded before it starts, so a restart can tell it was under way.
+   */
   turnId: Schema.optional(RunId),
   startedAt: Schema.optional(IsoDateTime),
   completedAt: Schema.optional(IsoDateTime),
   tokens: Schema.optional(NonNegativeInt),
+  /** Every turn of this attempt added up, failed ones included. */
+  usage: Schema.optional(TeamFlowUsage),
   error: TeamFlowStepProgress.fields.error,
 });
 export type OrchestrationV2TeamFlowStep = typeof OrchestrationV2TeamFlowStep.Type;
@@ -1112,12 +1119,16 @@ export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
     returnTo: Schema.optional(Schema.String),
     call: Schema.optional(Schema.Struct({ to: Schema.String, question: Schema.String })),
     tokens: Schema.optional(NonNegativeInt),
+    /** What this one turn used; the run adds it to the attempt's usage. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
     error: Schema.String,
     /** Someone stopped the step's thread, which is not a reason to try it again by itself. */
     stopped: Schema.optional(Schema.Boolean),
+    /** What the turn used before it failed. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
 ]);
 export type OrchestrationV2TeamFlowStepOutcome = typeof OrchestrationV2TeamFlowStepOutcome.Type;
@@ -1130,10 +1141,15 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     request: Schema.String,
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
   }),
+  /**
+   * A step's work started. A full agent's step names its thread and turn. A script or text-only
+   * step has no thread and names a fresh launch id as `turnId`; the runtime applies this before it
+   * starts the work, so a restart never runs it again on its own.
+   */
   Schema.Struct({
     type: Schema.Literal("launched"),
     key: TeamFlowStepKey,
-    threadId: ThreadId,
+    threadId: Schema.optional(ThreadId),
     turnId: RunId,
   }),
   Schema.Struct({

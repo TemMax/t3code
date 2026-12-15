@@ -12,12 +12,16 @@ import {
   type TeamFlowEdgeUse,
   type TeamFlowNode,
   type TeamFlowProgress,
+  type TeamFlowScript,
   type TeamFlowStepProgress,
+  addTeamFlowUsage,
+  isTextOnlyTeamFlowAgent,
   teamFlowApprovalRequestId,
+  teamFlowScriptApprovalQuestion,
   validateTeamFlow,
 } from "@t3tools/contracts";
 
-/** Agent turns one run may start, counted before each one. */
+/** Agent turns and script runs one run may start, counted before each one. */
 const TEAM_FLOW_MAX_LAUNCHES = 128;
 /** Restarts during active work. A pause or a wait for input alone costs no retries. */
 export const TEAM_FLOW_MAX_RESTARTS = 5;
@@ -38,6 +42,8 @@ export interface TeamFlowApprovalOpened {
   readonly key: string;
   readonly nodeName: string;
   readonly question: string;
+  /** Set when the approval is to run this attempt of a script step: exactly what would run. */
+  readonly script?: TeamFlowScript;
 }
 
 export interface TeamFlowApprovalClosed {
@@ -109,6 +115,26 @@ export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Sc
 
 export const teamFlowNodeOf = (graph: TeamFlow, step: Pick<Step, "scope" | "nodeId">) =>
   teamFlowScope(graph, step.scope)?.nodes.find((node) => node.id === step.nodeId);
+
+/**
+ * How a step's work runs: `thread`, a full agent's turn in a thread; `text`, a text-only agent's
+ * tool-free answer; `script`, an approved project executable. Undefined for steps the run settles
+ * itself: start, approval, subflow and an output without an agent.
+ */
+export type TeamFlowStepExecution = "thread" | "text" | "script";
+
+export function teamFlowStepExecution(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId">,
+): TeamFlowStepExecution | undefined {
+  const node = teamFlowNodeOf(graph, step);
+  if (node === undefined) return undefined;
+  if (node.kind === "script") return "script";
+  if (node.agentId === undefined) return undefined;
+  const agent = graph.agents.find((candidate) => candidate.id === node.agentId);
+  if (agent === undefined) return undefined;
+  return isTextOnlyTeamFlowAgent(agent) ? "text" : "thread";
+}
 
 const routeLabels = (scope: Scope, nodeId: string) =>
   scope.edges.flatMap((edge) =>
@@ -257,6 +283,55 @@ export function teamFlowStepInputs(
   return { ok: true, inputs };
 }
 
+/**
+ * The earlier step a `compact` or `from-step` step goes on from: the current, completed attempt of
+ * its `sourceStepId` in the same scope, never a replaced attempt or one of another subflow run.
+ * For `from-step` it is the same agent's step and has the thread to go on in. Undefined `source`
+ * when the step names none.
+ */
+export function teamFlowSourceStep(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey">,
+):
+  | { readonly ok: true; readonly source: OrchestrationV2TeamFlowStep | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  const graph = state.graph;
+  const scope = graph === undefined ? undefined : teamFlowScope(graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  if (graph === undefined || scope === undefined || node === undefined)
+    return { ok: false, reason: `Step "${step.nodeId}" is not in the pinned graph.` };
+  if (step.callerKey !== undefined || (node.context !== "compact" && node.context !== "from-step"))
+    return { ok: true, source: undefined };
+  const sourceId = node.sourceStepId;
+  const sourceNode = scope.nodes.find((candidate) => candidate.id === sourceId);
+  const source = state.steps.findLast(
+    (candidate) =>
+      candidate.current &&
+      candidate.callerKey === undefined &&
+      candidate.nodeId === sourceId &&
+      sameScope(candidate.scope, step.scope),
+  );
+  const name = sourceNode?.name ?? sourceId ?? "(none)";
+  if (sourceNode === undefined || source?.status !== "completed")
+    return {
+      ok: false,
+      reason: `Step "${node.name}" goes on from "${name}", which did not finish in this run${source?.status === "skipped" ? " because its branch was not taken" : ""}. Change the step's source or the route, then send the message again.`,
+    };
+  if (node.context === "from-step") {
+    const execution = teamFlowStepExecution(graph, source);
+    if (
+      sourceNode.agentId !== node.agentId ||
+      execution !== "thread" ||
+      source.threadId === undefined
+    )
+      return {
+        ok: false,
+        reason: `Step "${node.name}" goes on in the session of "${name}", which has no session of the same full agent in this run.`,
+      };
+  }
+  return { ok: true, source };
+}
+
 /** Steps whose agent turn the runtime should start now. */
 export function teamFlowStepsToLaunch(
   state: OrchestrationV2TeamFlowRunState,
@@ -265,7 +340,7 @@ export function teamFlowStepsToLaunch(
   return state.steps.filter((step) => step.current && step.status === "pending");
 }
 
-/** Running steps whose turns the runtime waits for. */
+/** Running steps whose thread turns the runtime waits for. */
 export function teamFlowStepsRunning(
   state: OrchestrationV2TeamFlowRunState,
 ): ReadonlyArray<OrchestrationV2TeamFlowStep> {
@@ -279,7 +354,33 @@ export function teamFlowStepsRunning(
   );
 }
 
+/**
+ * Running script and text-only steps: work the runtime does itself, without a thread, known by
+ * the launch id `turnId`. After a restart nothing does it any more.
+ */
+export function teamFlowStepsExecuting(
+  state: OrchestrationV2TeamFlowRunState,
+): ReadonlyArray<OrchestrationV2TeamFlowStep> {
+  const graph = state.graph;
+  if (graph === undefined) return [];
+  return state.steps.filter(
+    (step) =>
+      step.current &&
+      step.status === "running" &&
+      step.turnId !== undefined &&
+      step.threadId === undefined &&
+      step.waitingOn === undefined &&
+      teamFlowStepExecution(graph, step) !== "thread",
+  );
+}
+
 export function teamFlowHasWorkToRecover(state: OrchestrationV2TeamFlowRunState) {
+  // A pause blocks new work but lets what runs finish, so a paused run can lose work too.
+  if (
+    (state.status === "running" || state.status === "paused") &&
+    teamFlowStepsExecuting(state).length > 0
+  )
+    return true;
   return (
     state.status === "running" &&
     (teamFlowStepsToLaunch(state).length > 0 || teamFlowStepsRunning(state).length > 0)
@@ -302,12 +403,13 @@ export function teamFlowProgress(
       status: step.status,
       ...(step.branch === undefined ? {} : { branch: step.branch }),
       ...(step.threadId === undefined ? {} : { threadId: step.threadId }),
-      ...(step.kind === "approval" && step.callerKey === undefined
+      ...((step.kind === "approval" || step.kind === "script") && step.callerKey === undefined
         ? { runtimeRequestId: teamFlowApprovalRequestId(runId, step.key) }
         : {}),
       ...(step.startedAt === undefined ? {} : { startedAt: step.startedAt }),
       ...(step.completedAt === undefined ? {} : { completedAt: step.completedAt }),
       ...(step.tokens === undefined ? {} : { tokens: step.tokens }),
+      ...(step.usage === undefined ? {} : { usage: step.usage }),
       ...(summary === undefined || summary === "" ? {} : { summary }),
       ...(step.error === undefined ? {} : { error: step.error }),
     };
@@ -470,6 +572,11 @@ class Run {
       return undefined;
     }
     const joined = inputs.ok ? this.joined(inputs.inputs) : "";
+    const source = teamFlowSourceStep(this.state, base);
+    if (!source.ok) {
+      this.fail(source.reason);
+      return undefined;
+    }
     switch (node.kind) {
       case "start": {
         const scopeInput =
@@ -509,6 +616,27 @@ class Run {
           question: node.task?.trim() || `Approve "${node.name}" to go on.`,
         });
         return base;
+      case "script": {
+        // Every attempt asks a person first, retries and send-backs included; nothing approves it.
+        const script = node.script;
+        if (script === undefined) {
+          this.fail(`Script step "${node.name}" names no file to run.`);
+          return undefined;
+        }
+        if (!this.countLaunch()) return undefined;
+        Object.assign(base, { status: "waiting-approval", startedAt: this.now });
+        if (!this.push(base)) return undefined;
+        this.opened.push({
+          key: base.key,
+          nodeName: node.name,
+          question: teamFlowScriptApprovalQuestion(script),
+          script: {
+            path: script.path,
+            ...(script.args === undefined ? {} : { args: [...script.args] }),
+          },
+        });
+        return base;
+      }
       case "subflow": {
         Object.assign(base, {
           status: "running",
@@ -668,9 +796,16 @@ class Run {
     };
   }
 
-  /** Stops a step's attempt: its turn is interrupted and its request closed. */
+  /**
+   * Stops a step's attempt: its turn, script or text answer is interrupted and its request closed.
+   * Work without a thread is stopped by its launch id; the runtime acknowledges it either way.
+   */
   cancel(step: Step) {
-    if (step.status === "running" && step.threadId !== undefined && step.turnId !== undefined)
+    if (
+      step.status === "running" &&
+      step.turnId !== undefined &&
+      !(this.state.pendingStops ?? []).includes(step.key)
+    )
       this.state.pendingStops = [...(this.state.pendingStops ?? []), step.key];
     if (step.status === "waiting-approval")
       this.closed.push({ key: step.key, outcome: "cancelled" });
@@ -768,15 +903,28 @@ class Run {
     const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
     if (scope === undefined || node === undefined)
       return this.fail(`Step ${step.key} left the graph.`);
+    // Each finished turn adds its own usage once; a new object, so earlier states keep theirs.
+    const usage = addTeamFlowUsage(step.usage, outcome.usage);
+    if (usage !== undefined) step.usage = usage;
     if (!outcome.ok) {
       return this.hold(
         step,
         "failed",
-        outcome.stopped === true ? "The step's thread was stopped." : outcome.error,
+        outcome.stopped === true
+          ? node.kind === "script" || step.threadId === undefined
+            ? "The step was stopped."
+            : "The step's thread was stopped."
+          : outcome.error,
       );
     }
-    if (outcome.tokens !== undefined) step.tokens = (step.tokens ?? 0) + outcome.tokens;
+    if (outcome.tokens !== undefined)
+      step.tokens = Math.min(Number.MAX_SAFE_INTEGER, (step.tokens ?? 0) + outcome.tokens);
     const result = clip(outcome.result, TEXT_MAX);
+    if (node.kind === "script") {
+      // A script's output is data for the next steps: it never picks a route, a call or a return.
+      Object.assign(step, { status: "completed", result, completedAt: this.now });
+      return;
+    }
     if (step.callerKey !== undefined) {
       Object.assign(step, { status: "completed", result, completedAt: this.now });
       const caller = this.step(step.callerKey);
@@ -875,6 +1023,21 @@ class Run {
     if (scope === undefined || node === undefined)
       return this.fail(`Step ${step.key} left the graph.`);
     const said = note?.trim() ? `: ${clip(note.trim(), TEXT_MAX - 40)}` : "";
+    if (step.kind === "script") {
+      if (approve) {
+        // Approved for this attempt only: the runtime may now start it, once.
+        this.closed.push({ key: step.key, outcome: "accepted" });
+        step.status = "pending";
+        return;
+      }
+      this.closed.push({ key: step.key, outcome: "declined" });
+      Object.assign(step, { status: "cancelled", result: `Refused${said}`, completedAt: this.now });
+      this.ended = {
+        status: "declined",
+        reason: `The person refused to run the script of "${node.name}"${said}.`,
+      };
+      return;
+    }
     if (approve) {
       this.closed.push({ key: step.key, outcome: "accepted" });
       // The approved work goes on to the steps after the gate, with what the person added.
@@ -1021,16 +1184,31 @@ export function applyTeamFlowInput(
       const step = run.step(input.key);
       if (step === undefined || !step.current || step.status !== "pending")
         return rejected(`Step ${input.key} is not waiting to start.`);
+      const execution = teamFlowStepExecution(graph, step);
+      switch (execution) {
+        case "thread":
+          if (input.threadId === undefined)
+            return rejected(`Step ${input.key} runs a full agent, which needs its thread.`);
+          break;
+        case "text":
+        case "script":
+          // Its launch id alone is recorded, before the work starts.
+          if (input.threadId !== undefined)
+            return rejected(`Step ${input.key} runs without a thread.`);
+          break;
+        case undefined:
+          return rejected(`Step ${input.key} has no work to start.`);
+      }
       // A pause blocks new launches. A turn already starting still owns its pending step.
       Object.assign(step, {
         status: "running",
-        threadId: input.threadId,
+        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
         turnId: input.turnId,
         startedAt: step.startedAt ?? now,
       });
       delete step.resume;
       const node = teamFlowNodeOf(graph, step);
-      if (node?.agentId !== undefined) {
+      if (input.threadId !== undefined && node?.agentId !== undefined) {
         state.agentThreads = [
           ...state.agentThreads.filter((entry) => entry.agentId !== node.agentId),
           { agentId: node.agentId, threadId: input.threadId },
@@ -1090,15 +1268,28 @@ export function applyTeamFlowInput(
     case "fail":
       run.fail(input.reason);
       return finish(run);
-    case "recovered":
+    case "recovered": {
       if (!teamFlowHasWorkToRecover(previous)) return finish(run);
       state.restarts += 1;
-      if (state.restarts > TEAM_FLOW_MAX_RESTARTS)
+      if (state.restarts > TEAM_FLOW_MAX_RESTARTS) {
         run.fail(
           `The server restarted ${state.restarts - 1} times while this team was working. Start a new run to continue.`,
         );
-      else run.schedule();
+        return finish(run);
+      }
+      // A script or text answer that was under way may have had effects: never run it again
+      // on its own. It waits, failed, for a person to retry it.
+      const lost = new Set(teamFlowStepsExecuting(previous).map((step) => step.key));
+      for (const step of state.steps)
+        if (lost.has(step.key))
+          run.hold(
+            step,
+            "failed",
+            "The server restarted while this step ran, so it was not finished. It was not run again: retry it to run it.",
+          );
+      run.schedule();
       return finish(run);
+    }
     case "settle":
       run.end("cancelled");
       return finish(run);
