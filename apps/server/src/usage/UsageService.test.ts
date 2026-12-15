@@ -1652,6 +1652,112 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("counts Kimi parent and child requests once in the same session", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const kimi = NodePath.join(home, "kimi");
+      yield* Effect.promise(async () => {
+        for (const agentId of ["main", "agent-0"]) {
+          const dir = NodePath.join(kimi, "sessions", "wd_proj", "session_1", "agents", agentId);
+          await NodeFSP.mkdir(dir, { recursive: true });
+          const usage = { inputOther: 510, inputCacheRead: 500, inputCacheCreation: 0, output: 21 };
+          const record = {
+            type: "usage.record",
+            agentId,
+            usage,
+            model: "mock",
+            usageScope: "turn",
+            time: Date.parse("2026-08-01T11:00:00Z"),
+          };
+          await NodeFSP.writeFile(
+            NodePath.join(dir, "wire.jsonl"),
+            [
+              record,
+              { ...record, usage: { ...usage, source: "estimated" } },
+              { type: "subagent.completed", subagentId: "agent-0", usage },
+            ]
+              .map((line) => encodeUnknownJsonString(line))
+              .join("\n") + "\n",
+          );
+        }
+      });
+      const driver = ProviderDriverKind.make("acpRegistry");
+      const summary = yield* UsageService.make.pipe(
+        Effect.flatMap((service) =>
+          Effect.gen(function* () {
+            const pending = yield* service.readSummary(WINDOW);
+            assert.strictEqual(pending.buckets[0]?.records, 2);
+            assert.strictEqual(pending.buckets[0]?.costSource, "unpriced");
+            for (const agentId of ["main", "agent-0"]) {
+              const file = NodePath.join(
+                kimi,
+                "sessions",
+                "wd_proj",
+                "session_1",
+                "agents",
+                agentId,
+                "wire.jsonl",
+              );
+              const end = {
+                type: "turn.ended",
+                reason: agentId === "main" ? "failed" : "completed",
+                replyModel: { model: "kimi-k3.1-pro" },
+                modelSteps: [
+                  { role: "step", model: "kimi-k3.1-pro" },
+                  { role: "subagent", model: "other" },
+                ],
+              };
+              yield* Effect.promise(() =>
+                NodeFSP.appendFile(file, encodeUnknownJsonString(end) + "\n"),
+              );
+            }
+            return yield* service.readSummary(WINDOW);
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "usage-kimi",
+            home,
+            ratesDocument: {
+              "moonshot/kimi-k3.1-pro": {
+                input_cost_per_token: 1,
+                output_cost_per_token: 2,
+                cache_read_input_token_cost: 0.1,
+              },
+            },
+            settings: {
+              ...settings,
+              providerInstances: {
+                ...settings.providerInstances,
+                [ProviderInstanceId.make("acpRegistry_kimi")]: {
+                  driver,
+                  enabled: true,
+                  config: { agentId: "kimi-code" },
+                  environment: [{ name: "KIMI_CODE_HOME", value: kimi, sensitive: false }],
+                },
+              },
+            },
+          }),
+        ),
+      );
+      assert.strictEqual(summary.buckets.length, 1);
+      const bucket = summary.buckets[0];
+      assert.strictEqual(bucket?.provider, "kimi");
+      assert.strictEqual(bucket?.costSource, "modelPriced");
+      assert.strictEqual(bucket?.costUsd, 1204);
+      assert.strictEqual(bucket?.sessions, 1);
+      assert.strictEqual(bucket?.records, 2);
+      assert.deepStrictEqual(bucket?.totals, {
+        uncachedInputTokens: 1020,
+        cachedInputTokens: 1000,
+        cacheCreationTokens: 0,
+        outputTokens: 42,
+        reasoningTokens: 0,
+      });
+    }),
+  );
+
   it.effect("asks before reading an enabled instance's history and reads it once allowed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
@@ -1667,6 +1773,11 @@ describe("UsageService", () => {
             settingsService.updateSettings({
               providerInstances: {
                 ...current.providerInstances,
+                [ProviderInstanceId.make("other-acp")]: {
+                  driver: ProviderDriverKind.make("acpRegistry"),
+                  enabled: true,
+                  config: { agentId: "other" },
+                },
                 [ProviderInstanceId.make("claudeAgent")]: instance,
               },
             }),

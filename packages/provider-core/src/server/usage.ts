@@ -64,6 +64,8 @@ export interface TranscriptUsageFormat<State> {
   readonly usageMarkers: readonly [string, ...string[]];
   parseLine(line: string, state: State): readonly UsageRecord[];
   parseProjected(projected: unknown, state: State): readonly UsageRecord[];
+  /** Show requests awaiting later metadata without committing them to the resume point. */
+  readPendingRecords?(state: State): readonly UsageRecord[];
   /** Timestamps of malformed or inconsistent usage records, including skipped records. */
   readMalformedRecords?(state: State): readonly number[];
   /**
@@ -72,7 +74,7 @@ export interface TranscriptUsageFormat<State> {
    * file resumes with it. Absent means every line stands alone.
    */
   readonly state?: {
-    readonly initial: () => State;
+    readonly initial: (filePath: string) => State;
     readonly schema: Schema.Codec<State, unknown>;
   };
   /** Enable cross-file deduplication when session records can appear in multiple files. */
@@ -124,6 +126,8 @@ interface ProviderUsageRateModel {
 export type ProviderUsageReader<Config, R> =
   | (ProviderUsageRateModel & {
       readonly kind: "transcripts";
+      /** A driver can host several agents with different history formats. */
+      readonly supportsInstance?: (config: Config) => boolean;
       readonly provider: UsageProviderKind;
       readonly format: TranscriptUsageFormat<unknown>;
       readonly resolveServiceTiers?: (

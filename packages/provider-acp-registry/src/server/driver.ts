@@ -8,7 +8,11 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { AcpRegistrySettings } from "../settings.ts";
+import { AcpRegistrySettings, isKimiCode } from "../settings.ts";
+import { kimiUsageReader } from "./kimiUsage.ts";
+import { readKimiUsageLimits } from "./kimiUsageLimits.ts";
+import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
+import { FetchHttpClient } from "effect/http";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
@@ -613,8 +617,13 @@ export type AcpRegistryDriverEnv =
   | Digest.Digest
   | ProviderHost.ProviderHost;
 
-export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
+export const AcpRegistryDriver: ProviderDriver<
+  AcpRegistrySettings,
+  AcpRegistryDriverEnv,
+  Path.Path
+> = {
   driverKind: DRIVER_KIND,
+  usage: kimiUsageReader,
   metadata: {
     displayName: "ACP Registry",
     snapshotOmitsDisplayName: true,
@@ -630,6 +639,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     environment,
     enabled,
     config,
+    usageAccess = Effect.succeed(false),
   }) {
     const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
     const runtimeCoordinator = yield* Effect.serviceOption(
@@ -781,6 +791,18 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     });
     // A local executable's version comes only from probing it, so readiness checks reuse the last report.
     const reportedLocalVersion = yield* Ref.make<string | null>(null);
+    const checkUsageLimits =
+      enabled && isKimiCode(effectiveConfig)
+        ? withUsageAccess(
+            usageAccess,
+            readKimiUsageLimits(effectiveConfig, processEnvironment, catalog),
+          ).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provide(FetchHttpClient.layer),
+          )
+        : undefined;
     const checkProvider = checkAcpRegistryProviderReadiness(readinessInput).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.zipWith(Ref.get(reportedLocalVersion), (provider, version) =>
@@ -789,6 +811,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           : provider,
       ),
       Effect.flatMap(withLiveRuntimeState),
+      Effect.flatMap(
+        Effect.fnUntraced(function* (provider: ServerProvider) {
+          if (!provider.installed || !checkUsageLimits) return provider;
+          return { ...provider, usageLimits: yield* checkUsageLimits };
+        }),
+      ),
     );
     const modelsToDiscover = Effect.fn("AcpRegistryDriver.modelsToDiscover")(function* (
       provider: ServerProvider,
@@ -992,6 +1020,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      ...(checkUsageLimits ? { checkUsageLimits } : {}),
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,

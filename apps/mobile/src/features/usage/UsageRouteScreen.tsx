@@ -1,7 +1,12 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
+import {
+  officialAcpRegistryIconUrlForAgentId,
+  EnvironmentId,
+  USAGE_CONTRACT_VERSION,
+  type UsageProviderKind,
+} from "@t3tools/contracts";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
 import {
   updatingProvidersLabel,
@@ -662,7 +667,19 @@ function UsageRows({
               columns === 1 ? "w-full" : index % 2 === 0 ? "w-1/2 pr-4" : "w-1/2 pl-4",
             )}
           >
-            <ProviderIcon provider={provider === "claude" ? "claudeAgent" : provider} size={20} />
+            <ProviderIcon
+              provider={
+                provider === "claude"
+                  ? "claudeAgent"
+                  : provider === "kimi"
+                    ? "acpRegistry"
+                    : provider
+              }
+              iconUrl={
+                provider === "kimi" ? officialAcpRegistryIconUrlForAgentId("kimi-code") : undefined
+              }
+              size={20}
+            />
             <View className="min-w-0 flex-1 gap-0.5">
               <Text className="text-base font-t3-medium text-foreground" numberOfLines={2}>
                 {name}

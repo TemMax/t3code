@@ -1128,6 +1128,7 @@ function ProviderMark({
   return (
     <ProviderInstanceIcon
       driverKind={presentation.driverKind}
+      acpRegistryAgentId={provider === "kimi" ? "kimi-code" : undefined}
       displayName={presentation.label}
       iconClassName={className}
     />

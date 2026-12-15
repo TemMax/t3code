@@ -537,6 +537,7 @@ export interface LimitPoolWindow {
   >;
   readonly remainingPercent: number;
   readonly usedPercent: number;
+  readonly kimiCodeUsedPercent?: number;
   readonly pace: LimitPace | null;
   readonly paceRemainingPercent: number | null;
   readonly resets: ReadonlyArray<{
@@ -550,6 +551,12 @@ export interface LimitPool {
   readonly driver: ServerProvider["driver"];
   readonly accounts: readonly LimitAccount[];
   readonly windows: readonly LimitPoolWindow[];
+}
+
+export function isKimiLimitPool(pool: LimitPool): boolean {
+  return (
+    pool.driver === "acpRegistry" && pool.windows.some((window) => window.id.startsWith("kimi_"))
+  );
 }
 
 function hasDuplicateCursorTotal(pool: LimitPool): boolean {
@@ -827,6 +834,15 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       })
       .sort((left, right) => left.at - right.at);
     const clampedUsed = Math.max(0, Math.min(100, usedPercent));
+    const remaining = Math.round(100 - clampedUsed);
+    // Missing breakdowns are unknown, so a partial sum would overstate non-code usage.
+    const codeShare = members.every((member) => member.window.kimiCodeUsedPercent !== undefined)
+      ? compensatedSum(
+          members
+            .map((member) => member.window.kimiCodeUsedPercent! * weightOf.get(member)!)
+            .sort((a, b) => a - b),
+        ) / totalWeight
+      : undefined;
     return {
       id,
       kind: first.kind,
@@ -836,7 +852,10 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
       ),
       usedPercent: Math.round(clampedUsed),
-      remainingPercent: Math.round(100 - clampedUsed),
+      remainingPercent: remaining,
+      ...(codeShare !== undefined
+        ? { kimiCodeUsedPercent: Math.min(100 - remaining, Math.round(codeShare)) }
+        : {}),
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       paceRemainingPercent: meanElapsed === null ? null : Math.round((1 - meanElapsed) * 100),
       resets,

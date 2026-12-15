@@ -2,12 +2,13 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { type EnvironmentId, officialAcpRegistryIconUrlForAgentId } from "@t3tools/contracts";
 import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isKimiLimitPool,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -18,6 +19,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  kimiUsageBreakdown,
 } from "@t3tools/shared/usageLimitsCopy";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -44,7 +46,7 @@ import {
   resetLabels,
 } from "./limitLabels.ts";
 import { useProviderColors } from "./usageColors.ts";
-import { usageProviderKind } from "./usageProviders.ts";
+import { PROVIDER_LABEL, usageProviderKind } from "./usageProviders.ts";
 import {
   environmentIdsKey,
   limitsAutoRefreshSetAtom,
@@ -463,10 +465,17 @@ export function UsageLimitsSection(props: {
       ))}
       {pools.map((pool) => {
         const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-        const label = providerClients.get(pool.driver)?.label ?? pool.driver;
+        const kimi = isKimiLimitPool(pool);
+        const label = kimi
+          ? PROVIDER_LABEL.kimi
+          : (providerClients.get(pool.driver)?.label ?? pool.driver);
         const heading = (
           <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <ProviderIcon driver={pool.driver} size={20} />
+            <ProviderIcon
+              driver={pool.driver}
+              iconUrl={kimi ? officialAcpRegistryIconUrlForAgentId("kimi-code") : undefined}
+              size={20}
+            />
             <View layout={{ flex: 1, gap: 2 }}>
               <Text fontSize={16} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
                 {label}
@@ -498,14 +507,14 @@ export function UsageLimitsSection(props: {
               <PoolWindowRow
                 key={`${window.kind}:${window.id}`}
                 pool={window}
-                color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                color={colors[kimi ? "kimi" : (usageProviderKind(pool.driver) ?? "codex")]}
                 now={now}
                 environmentIds={
                   selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
                 }
                 heading={inlineHeading ? heading : null}
                 label={details?.label}
-                description={details?.description}
+                description={details?.description ?? kimiUsageBreakdown(window, m)}
               />
             ))}
           </View>

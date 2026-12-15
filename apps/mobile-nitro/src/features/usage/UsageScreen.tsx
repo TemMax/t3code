@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
-import { type EnvironmentId, type UsageProviderKind } from "@t3tools/contracts";
+import {
+  officialAcpRegistryIconUrlForAgentId,
+  type EnvironmentId,
+  type UsageProviderKind,
+} from "@t3tools/contracts";
 import {
   enumerateDays,
   enumerateHourStarts,
@@ -572,7 +576,19 @@ function UsageRows(props: {
             key={model ? `${provider}:${entry.model}` : provider}
             layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}
           >
-            <ProviderIcon driver={provider === "claude" ? "claudeAgent" : provider} size={20} />
+            <ProviderIcon
+              driver={
+                provider === "claude"
+                  ? "claudeAgent"
+                  : provider === "kimi"
+                    ? "acpRegistry"
+                    : provider
+              }
+              iconUrl={
+                provider === "kimi" ? officialAcpRegistryIconUrlForAgentId("kimi-code") : undefined
+              }
+              size={20}
+            />
             <View layout={{ flex: 1, gap: 2 }}>
               <Text fontSize={15} color={theme.foreground} numberOfLines={2}>
                 {model ? entry.model : PROVIDER_LABEL[provider]}

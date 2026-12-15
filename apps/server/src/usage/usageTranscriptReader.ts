@@ -382,7 +382,7 @@ export async function readTranscriptRecords<State>(
   try {
     const codec = format.state;
     const { decodeState, encodeState, mightCarryUsage, selectPath } = formatHelpersFor(format);
-    let state = codec === undefined ? (undefined as State) : codec.initial();
+    let state = codec === undefined ? (undefined as State) : codec.initial(filePath);
     const stats = await handle.stat({ bigint: true });
     const fileId = `${stats.dev}:${stats.ino}`;
     let resumed = false;
@@ -485,6 +485,7 @@ export async function readTranscriptRecords<State>(
     const tailState =
       decodeState === undefined ? state : (Option.getOrThrow(decodeState(encodedState)) as State);
     finish(tailState, tailRecords);
+    for (const record of format.readPendingRecords?.(tailState) ?? []) tailRecords.push(record);
 
     const guardLength = compressed ? 0 : Math.min(GUARD_LENGTH, resumeOffset);
     let guardHash = 0;

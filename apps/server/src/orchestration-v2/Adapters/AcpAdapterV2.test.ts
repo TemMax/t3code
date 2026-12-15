@@ -1175,6 +1175,114 @@ describe("AcpAdapterV2", () => {
       assert.equal(promptOrdinal, 2, "continuation turn must not dispatch session/prompt");
     }).pipe(Effect.provide(layerTest)),
   );
+  it.live("reads usage recorded outside ACP as each turn ends, failed or continued", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-recorded-usage");
+      const threadId = ThreadId.make("thread-acp-recorded-usage");
+      const reads: Array<string> = [];
+      const recorded = [
+        { inputTokens: 17_742, outputTokens: 249, totalTokens: 17_991 },
+        { inputTokens: 18_326, outputTokens: 14, totalTokens: 18_340, cachedReadTokens: 17_920 },
+      ];
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        continuationRequests: { offer: () => Effect.void },
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          enablePostSettleContinuation: true,
+          readTurnUsage: (_sessionId, status) =>
+            Effect.sync(() => {
+              reads.push(status);
+              return recorded[reads.length - 1];
+            }),
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              prompt: () =>
+                Effect.fail(
+                  new EffectAcpErrors.AcpRequestError({ code: -32603, errorMessage: "test limit" }),
+                ),
+            }),
+          }),
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-recorded-usage"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const settledUsage = (input: Parameters<typeof makeTurnInput>[0]) =>
+        Effect.gen(function* () {
+          yield* runtime.startTurn(makeTurnInput(input));
+          const events = Array.from(
+            yield* runtime.events.pipe(
+              Stream.takeUntil((event) => event.type === "turn.terminal"),
+              Stream.runCollect,
+            ),
+          );
+          const settled = events.findLast(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.status !== "running" &&
+              event.providerTurn.status !== "pending",
+          );
+          return settled?.type === "provider_turn.updated" ? settled.providerTurn : null;
+        });
+      const failed = yield* settledUsage({
+        threadId,
+        providerThread,
+        instanceId,
+        runtimePolicy,
+        now,
+        ordinal: 1,
+      });
+      assert.equal(failed?.status, "failed");
+      assert.deepEqual(failed?.turnTokenUsage, {
+        usageScope: "main_agent",
+        usageStatus: "partial",
+        hasSubagents: false,
+        inputTokens: 17_742,
+        outputTokens: 249,
+      });
+      const continuation = yield* settledUsage({
+        threadId,
+        providerThread,
+        instanceId,
+        runtimePolicy,
+        now,
+        ordinal: 2,
+        messageCreatedBy: "agent",
+        messageCreationSource: "provider",
+        messageText: "Background task completed.",
+      });
+      assert.deepEqual(continuation?.turnTokenUsage, {
+        usageScope: "main_agent",
+        usageStatus: "complete",
+        hasSubagents: false,
+        inputTokens: 18_326,
+        outputTokens: 14,
+        cachedInputTokens: 17_920,
+      });
+      assert.deepEqual(reads, ["failed", "completed"]);
+    }).pipe(Effect.provide(layerTest)),
+  );
   it.live("fails an end_turn the outcome check rejects and restarts before the next turn", () =>
     Effect.gen(function* () {
       const checking = yield* Deferred.make<void>();
