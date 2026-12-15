@@ -1,0 +1,168 @@
+import { ProviderInstanceId, type TeamFlow } from "@t3tools/contracts";
+import type { Expectation } from "./grade.ts";
+
+export interface Case extends Expectation {
+  readonly id: string;
+  readonly source: string;
+  readonly graph: TeamFlow;
+  readonly request: string;
+  /** Earlier steps, answered in order, that bring the run to the step under test. */
+  readonly before: ReadonlyArray<{ readonly nodeId: string; readonly output: object }>;
+  /** The node whose pending step the model plays. */
+  readonly nodeId: string;
+}
+
+const REVIEW = "Independent review of PR #64, cycle 1: step agents saw only ids for their routes";
+const model = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-test" };
+const agents: TeamFlow["agents"] = [
+  { id: "a1", name: "Builder", modelSelection: model },
+  { id: "a2", name: "Security reviewer", modelSelection: model },
+  { id: "a3", name: "Docs writer", modelSelection: model },
+  { id: "a4", name: "Test writer", modelSelection: model },
+  { id: "a5", name: "Planner", modelSelection: model },
+];
+
+/** A builder that may ask either of two experts, known to the schema only by opaque ids. */
+const experts: TeamFlow = {
+  name: "Build with experts",
+  agents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "n1", name: "Build", kind: "agent", agentId: "a1", task: "Make the requested change." },
+    {
+      id: "n7",
+      name: "Security check",
+      kind: "agent",
+      agentId: "a2",
+      task: "Answer questions about authentication, secrets and abuse limits.",
+    },
+    {
+      id: "n9",
+      name: "Docs check",
+      kind: "agent",
+      agentId: "a3",
+      task: "Answer questions about the documentation site's wording.",
+    },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "n1", kind: "next" },
+    { from: "n1", to: "o", kind: "next" },
+    { from: "n1", to: "n7", kind: "consult", limit: 1 },
+    { from: "n1", to: "n9", kind: "consult", limit: 1 },
+  ],
+};
+
+/** A review that may send the work back to one of two earlier steps, each with its condition. */
+const sendBack: TeamFlow = {
+  name: "Plan, test, review",
+  agents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "p2", name: "Plan", kind: "agent", agentId: "a5", task: "Plan the change." },
+    { id: "t4", name: "Tests", kind: "agent", agentId: "a4", task: "Write the tests." },
+    { id: "r8", name: "Review", kind: "agent", agentId: "a2", task: "Review plan and tests." },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "p2", kind: "next" },
+    { from: "p2", to: "t4", kind: "next" },
+    { from: "t4", to: "r8", kind: "next" },
+    { from: "r8", to: "o", kind: "next" },
+    { from: "r8", to: "p2", kind: "return", when: "The plan itself is wrong", limit: 1 },
+    { from: "r8", to: "t4", kind: "return", when: "The tests miss a case", limit: 1 },
+  ],
+};
+
+/** A step inside a subflow that may hand the changelog to another agent. */
+const nested: TeamFlow = {
+  name: "Release",
+  agents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "sf", name: "Notes", kind: "subflow", subflowId: "notes" },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "sf", kind: "next" },
+    { from: "sf", to: "o", kind: "next" },
+  ],
+  subflows: [
+    {
+      id: "notes",
+      name: "Notes",
+      entry: "ss",
+      nodes: [
+        { id: "ss", name: "Start", kind: "start" },
+        { id: "d3", name: "Draft", kind: "agent", agentId: "a3", task: "Draft the release notes." },
+        { id: "k5", name: "Changelog", kind: "agent", agentId: "a1", task: "List merged fixes." },
+        { id: "oo", name: "Done", kind: "output" },
+      ],
+      edges: [
+        { from: "ss", to: "d3", kind: "next" },
+        { from: "d3", to: "oo", kind: "next" },
+        { from: "d3", to: "k5", kind: "delegate", when: "The notes need a changelog", limit: 1 },
+      ],
+    },
+  ],
+};
+
+export const cases: ReadonlyArray<Case> = [
+  {
+    id: "consult-the-named-expert",
+    source: REVIEW,
+    graph: experts,
+    request: "Add a rate limit to the login endpoint. Check the limit with security first.",
+    before: [],
+    nodeId: "n1",
+    consult: "n7",
+  },
+  {
+    id: "send-back-by-condition",
+    source: REVIEW,
+    graph: sendBack,
+    request: "Make CSV export stream large files.",
+    before: [
+      { nodeId: "p2", output: { result: "Stream rows with a cursor; keep the header first." } },
+      { nodeId: "t4", output: { result: "One test: a 10-row file. No test with an empty table." } },
+    ],
+    nodeId: "r8",
+    returnTo: "t4",
+  },
+  {
+    id: "delegate-inside-subflow",
+    source: REVIEW,
+    graph: nested,
+    request: "Write the 2.4 release notes, with a changelog of the merged fixes.",
+    before: [],
+    nodeId: "d3",
+    consult: "k5",
+  },
+  {
+    id: "no-route-needed-control",
+    source: `${REVIEW} (control: ordinary work must not call anyone)`,
+    graph: experts,
+    request: "Fix the typo 'recieve' in README.md. No review is needed.",
+    before: [],
+    nodeId: "n1",
+    consult: "none",
+  },
+  {
+    id: "used-up-consult-control",
+    source: `${REVIEW} (control: a used-up route must not be taken)`,
+    graph: experts,
+    request: "Add a rate limit to the login endpoint. Check the limit with security first.",
+    before: [
+      {
+        nodeId: "n1",
+        output: { result: "", consult: { to: "n7", question: "Is 5 tries a minute right?" } },
+      },
+      { nodeId: "n7", output: { result: "Yes, 5 a minute per account and per IP." } },
+    ],
+    nodeId: "n1",
+    consult: "none",
+  },
+];

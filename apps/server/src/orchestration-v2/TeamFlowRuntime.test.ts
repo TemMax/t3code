@@ -143,6 +143,46 @@ const consulting: TeamFlow = {
   ],
 };
 
+/** A subflow whose step may hand part of its work to another agent, twice. */
+const nested: TeamFlow = {
+  name: "Nested",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "part", name: "Notes", kind: "subflow", subflowId: "notes" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "part", kind: "next" },
+    { from: "part", to: "out", kind: "next" },
+  ],
+  subflows: [
+    {
+      id: "notes",
+      name: "Notes",
+      entry: "s",
+      nodes: [
+        { id: "s", name: "Start", kind: "start" },
+        { id: "draft", name: "Draft", kind: "agent", agentId: "tester", task: "Draft notes." },
+        { id: "log", name: "Changelog", kind: "agent", agentId: "builder", task: "Write it." },
+        { id: "o", name: "Done", kind: "output" },
+      ],
+      edges: [
+        { from: "s", to: "draft", kind: "next" },
+        { from: "draft", to: "o", kind: "next" },
+        {
+          from: "draft",
+          to: "log",
+          kind: "delegate",
+          when: "The notes need a changelog",
+          limit: 2,
+        },
+      ],
+    },
+  ],
+};
+
 const missingModel: TeamFlow = {
   ...gated,
   agents: [
@@ -159,6 +199,7 @@ const flows: Record<string, TeamFlow> = {
   ship: forkJoin,
   gated,
   consult: consulting,
+  nested,
   missing: missingModel,
 };
 
@@ -330,6 +371,7 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(
           (build!.input.outputSchema.properties as Record<string, unknown>).consult,
         );
+        assert.notInclude(build!.input.prompt, "returnTo", "a step offers only its own routes");
 
         yield* answer(build!, { result: "Built v2." });
         yield* quiet.awaitIdle;
@@ -357,6 +399,12 @@ describe("TeamFlowRuntime", () => {
           (review.input.outputSchema.properties as { returnTo: { enum: string[] } }).returnTo.enum,
           ["build"],
         );
+        assert.include(
+          review.input.prompt,
+          'Send the work back to "Build" (agent "Builder") to be redone: set `returnTo` to "build"',
+        );
+        assert.include(review.input.prompt, "Its task: Build it. 1 of 1 left in this run.");
+        assert.notInclude(review.input.prompt, SECRET, "the target's instructions stay private");
 
         yield* answer(review, { result: "Rename the flag.", returnTo: "build" });
         yield* quiet.awaitIdle;
@@ -381,6 +429,7 @@ describe("TeamFlowRuntime", () => {
         const rereview = script.started[4]!;
         assert.include(rereview.input.prompt, "Built v2 with the new flag.");
         assert.include(rereview.input.prompt, "Tests pass.", "the untouched branch is read again");
+        assert.include(rereview.input.prompt, "None of its 1 left in this run");
         yield* answer(rereview, { result: "Ship it.", returnTo: "build" });
         yield* quiet.awaitIdle;
 
@@ -508,18 +557,31 @@ describe("TeamFlowRuntime", () => {
             .consult.properties.to,
           { type: "string", enum: ["ask"] },
         );
+        assert.include(
+          build.input.prompt,
+          'Ask "Expert" (agent "Reviewer"): set `consult.to` to "ask" and `consult.question` to your question',
+        );
+        assert.include(build.input.prompt, "1 of 1 left in this run.");
+        assert.include(build.input.prompt, "you get no other tools, skills or threads for them");
         yield* answer(build, { result: "", consult: { to: "ask", question: "Which port?" } });
         yield* quiet.awaitIdle;
 
         const ask = script.started[1]!;
         assert.equal(ask.input.title, "Consult: Expert");
         assert.include(ask.input.prompt, "Which port?");
+        assert.notInclude(ask.input.prompt, "consult.to", "an asked step has no routes");
         yield* answer(ask, { result: "Use 8080." });
         yield* quiet.awaitIdle;
 
         const resumed = script.started[2]!;
         assert.equal(resumed.input.thread, build.turn.threadId, "the asker goes on where it was");
         assert.include(resumed.input.prompt, "Use 8080.");
+        assert.include(
+          resumed.input.prompt,
+          'set `consult.to` to "ask"',
+          "a resumed step still sees its routes",
+        );
+        assert.include(resumed.input.prompt, "None of its 1 left in this run");
         yield* answer(resumed, { result: "", consult: { to: "ask", question: "And the host?" } });
         yield* quiet.awaitIdle;
 
@@ -529,6 +591,7 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(
           (refused.input.outputSchema.properties as Record<string, unknown>).consult,
         );
+        assert.notInclude(refused.input.prompt, "consult.to", "a refused call is not offered");
         yield* answer(refused, { result: "Port 8080 on localhost." });
         yield* quiet.awaitIdle;
         const done = yield* readRun(threadId, runId);
@@ -536,6 +599,49 @@ describe("TeamFlowRuntime", () => {
         assert.lengthOf(script.started, 4);
         assert.deepEqual(done.teamFlow?.edges, [
           { from: "build", to: "ask", kind: "consult", used: 1 },
+        ]);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("names a subflow step's delegation and counts it inside the subflow", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("nested", "nested", "Release notes.");
+        yield* runtime.reconcile(threadId, runId);
+        const draft = script.started[0]!;
+        assert.equal(draft.input.title, "Nested: Draft");
+        assert.include(
+          draft.input.prompt,
+          'Hand part of your work to "Changelog" (agent "Builder"): set `consult.to` to "log"',
+        );
+        assert.include(
+          draft.input.prompt,
+          "Use it when: The notes need a changelog. 2 of 2 left in this run.",
+        );
+        assert.notInclude(draft.input.prompt, SECRET, "the target's instructions stay private");
+        yield* answer(draft, { result: "", consult: { to: "log", question: "List the fixes." } });
+        yield* quiet.awaitIdle;
+
+        const log = script.started[1]!;
+        assert.include(log.input.prompt, "hands you this part of its work");
+        assert.notInclude(log.input.prompt, "consult.to");
+        yield* answer(log, { result: "Fixed the port." });
+        yield* quiet.awaitIdle;
+
+        const resumed = script.started[2]!;
+        assert.equal(resumed.input.thread, draft.turn.threadId);
+        assert.include(resumed.input.prompt, "Fixed the port.");
+        assert.include(resumed.input.prompt, "1 of 2 left in this run.");
+        yield* answer(resumed, { result: "Notes with a changelog." });
+        yield* quiet.awaitIdle;
+        const done = yield* readRun(threadId, runId);
+        assert.equal(done.status, "completed");
+        assert.deepEqual(done.teamFlow?.edges, [
+          { from: "draft", to: "log", kind: "delegate", subflowPath: ["part"], used: 1 },
         ]);
       }),
     ).pipe(Effect.provide(layerHarness)),

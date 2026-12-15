@@ -14,6 +14,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [test-signal](test-signal/)                 | Whether a cheap model running the test-signal check flags low-signal tests.                          |
 | [workflow-authoring](workflow-authoring/)   | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 | [team-flow-proposals](team-flow-proposals/) | Whether the Agent Teams editor assistant proposes valid, safe team graphs that do what was asked.    |
+| [team-flow-steps](team-flow-steps/)         | Whether a team flow step's agent takes the consult, delegate or send-back route its task calls for.  |
 
 ## Run an eval
 

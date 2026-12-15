@@ -27,7 +27,6 @@ import {
   teamFlowHasWorkToRecover,
   teamFlowNeedsBegin,
   teamFlowNodeOf,
-  teamFlowStepInputs,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
   teamFlowStepsRunning,
@@ -51,6 +50,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { TeamFlowSteps } from "./TeamFlowSteps.ts";
 import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "./teamFlowRuns.ts";
+import { teamFlowStepPrompt } from "./teamFlowStepPrompt.ts";
 
 export class TeamFlowRuntime extends Context.Service<
   TeamFlowRuntime,
@@ -102,59 +102,6 @@ function agentModelProblem(
   if (!listed && provider.modelsIncomplete !== true && provider.models.length > 0)
     return `Agent "${agent.name}" runs ${model}, which provider ${instanceId} does not offer.`;
   return undefined;
-}
-
-/** What a step's agent is told. Its instructions reach it apart from this, as private context. */
-function teamFlowStepPrompt(input: {
-  readonly graph: TeamFlow;
-  readonly state: OrchestrationV2TeamFlowRunState;
-  readonly step: OrchestrationV2TeamFlowStep;
-  readonly agent: TeamFlowAgent;
-  readonly node: TeamFlowNode;
-  readonly transcript: string | undefined;
-  /** The step goes on in a thread that already worked on it. */
-  readonly resumes: boolean;
-}): string {
-  const { graph, state, step, agent, node } = input;
-  const finish =
-    "Do this step yourself: start no subagents or other threads. When you are done, submit your result.";
-  if (input.resumes && step.resume !== undefined) return `${step.resume}\n\n${finish}`;
-  const skills = (agent.skills ?? []).map((skill) => `$${skill}`).join(" ");
-  const lines: string[] = [];
-  if (skills !== "") lines.push(skills, "");
-  if (step.callerKey !== undefined) {
-    const caller = state.steps.find((candidate) => candidate.key === step.callerKey);
-    const callerNode = caller === undefined ? undefined : teamFlowNodeOf(graph, caller);
-    lines.push(
-      `You are "${agent.name}" in the team flow "${graph.name}". ${callerNode?.name ?? "Another step"} ${step.callKind === "delegate" ? "hands you this part of its work" : "asks you"}:`,
-      "",
-      step.input ?? "",
-      "",
-      `Answer only that${step.callKind === "delegate" ? " part" : ""}; the step that asked goes on with your answer. ${finish}`,
-    );
-    return lines.join("\n");
-  }
-  lines.push(
-    `You are "${agent.name}", doing the step "${node.name}" of the team flow "${graph.name}".`,
-  );
-  if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
-  if (node.kind === "router") lines.push("", "Decide which branch the work takes next.");
-  if (state.request !== undefined && node.context !== "selected") {
-    lines.push("", "The request:", state.request);
-  }
-  if (input.transcript !== undefined && input.transcript !== "") {
-    lines.push("", "The conversation before it:", input.transcript);
-  }
-  const inputs = teamFlowStepInputs(state, step);
-  if (inputs.ok && inputs.inputs.length > 0) {
-    lines.push("", "Results of the steps before yours:");
-    for (const earlier of inputs.inputs) lines.push("", `## ${earlier.name}`, "", earlier.result);
-  }
-  if (step.feedback !== undefined) {
-    lines.push("", "This step runs again because:", step.feedback);
-  }
-  lines.push("", finish);
-  return lines.join("\n");
 }
 
 const make = Effect.gen(function* () {

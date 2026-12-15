@@ -787,22 +787,6 @@ class Run {
       }
       return;
     }
-    if (node.kind === "router") {
-      const label = routeLabels(scope, node.id).find((candidate) =>
-        sameLabel(candidate, outcome.route),
-      );
-      if (label === undefined) {
-        return this.hold(
-          step,
-          "failed",
-          outcome.route === undefined
-            ? "The router chose no branch."
-            : `The router chose "${clip(outcome.route, 40)}", which is not one of its branches.`,
-        );
-      }
-      Object.assign(step, { status: "completed", result, branch: label, completedAt: this.now });
-      return;
-    }
     if (outcome.call !== undefined && step.callsRefused !== true) {
       const call = outcome.call;
       const edge = callEdges(scope, node.id).find((candidate) => candidate.to === call.to);
@@ -840,6 +824,22 @@ class Run {
       };
       if (this.push(side)) step.waitingOn = side.key;
       return;
+    }
+    if (node.kind === "router") {
+      const label = routeLabels(scope, node.id).find((candidate) =>
+        sameLabel(candidate, outcome.route),
+      );
+      if (label === undefined) {
+        return this.hold(
+          step,
+          "failed",
+          outcome.route === undefined
+            ? "The router chose no branch."
+            : `The router chose "${clip(outcome.route, 40)}", which is not one of its branches.`,
+        );
+      }
+      // Resume after an exhausted send-back follows this branch without another model turn.
+      step.branch = label;
     }
     if (outcome.returnTo !== undefined) {
       const edge = returnEdges(scope, node.id).find(
