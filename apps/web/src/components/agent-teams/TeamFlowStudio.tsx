@@ -9,6 +9,7 @@ import {
   type TeamFlowIssue,
   type TeamFlowNodeKind,
   type TeamFlowProgress,
+  teamFlowUsesExecution,
   validateTeamFlow,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -37,6 +38,7 @@ import {
   RotateCcwIcon,
   SlidersHorizontalIcon,
   SplitIcon,
+  SquareTerminalIcon,
   Trash2Icon,
   Undo2Icon,
   UploadIcon,
@@ -104,7 +106,7 @@ import {
 import { TeamFlowInspector, type TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowSimulationPanel, useTeamFlowSimulation } from "./TeamFlowSimulationPanel";
 import { useEditProblemText } from "./useIssueExplanation";
-import { useTeamFlowModels } from "./useTeamFlowModels";
+import { useTeamFlowExecutionSupported, useTeamFlowModels } from "./useTeamFlowModels";
 
 type PaneMode = "chat" | "settings" | "history" | "simulation";
 
@@ -163,6 +165,7 @@ export function TeamFlowStudio({
   const m = useMessages();
   const session = useTeamFlowDraft(draftKey);
   const models = useTeamFlowModels(environmentId);
+  const executionSupported = useTeamFlowExecutionSupported(environmentId);
   const problemText = useEditProblemText();
   const publishCommand = useAtomCommand(serverEnvironment.publishTeamFlow, {
     reportFailure: false,
@@ -393,9 +396,11 @@ export function TeamFlowStudio({
               ? gt`Result`
               : kind === "subflow"
                 ? gt`Run subflow`
-                : kind === "side"
-                  ? gt`Second opinion`
-                  : gt`New step`;
+                : kind === "script"
+                  ? gt`Run script`
+                  : kind === "side"
+                    ? gt`Second opinion`
+                    : gt`New step`;
       const result = addStep(
         next,
         subflowId,
@@ -429,6 +434,25 @@ export function TeamFlowStudio({
     if (found.length > 0) {
       setPublishIssues(found);
       openSettingsFor(null);
+      return;
+    }
+    // An older server would drop these on save, turning a text-only agent into a full one.
+    if (!executionSupported && teamFlowUsesExecution(session.draft)) {
+      toastManager.add({
+        type: "error",
+        title: gt`This environment can't keep text-only agents, scripts or source steps`,
+        description: gt`Update T3 Code on it, or remove them from the draft first.`,
+      });
+      return;
+    }
+    const textUnsupported = models.textUnsupportedAgents(session.draft);
+    if (textUnsupported.length > 0) {
+      toastManager.add({
+        type: "error",
+        title: gt`Text only needs a Claude or Codex model`,
+        description: gt`Change the model of: ${{ agents: textUnsupported.map((agent) => agent.name).join(", ") }}`,
+      });
+      openSettingsFor({ type: "agent", id: textUnsupported[0]!.id });
       return;
     }
     const unavailable = models.unavailableAgents(session.draft);
@@ -731,6 +755,15 @@ export function TeamFlowStudio({
                 { kind: "router", icon: SplitIcon, label: gt`Router: choose one branch` },
                 { kind: "approval", icon: HandIcon, label: gt`Approval: wait for you` },
                 { kind: "subflow", icon: WorkflowIcon, label: gt`Subflow: a nested part` },
+                ...(executionSupported
+                  ? [
+                      {
+                        kind: "script" as const,
+                        icon: SquareTerminalIcon,
+                        label: gt`Script: run a project file`,
+                      },
+                    ]
+                  : []),
                 { kind: "output", icon: CheckCheckIcon, label: gt`Output: the team's answer` },
               ] satisfies ReadonlyArray<{
                 kind: AddKind;

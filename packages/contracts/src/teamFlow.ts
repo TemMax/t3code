@@ -876,8 +876,15 @@ const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows
       }),
 });
 
-/** Whether a graph uses what only the execution format carries. */
-function usesExecutionFormat(graph: Pick<TeamFlow, "agents" | "nodes" | "subflows">): boolean {
+/**
+ * Whether a graph uses what only the execution format carries: text-only agents, scripts or
+ * source steps. A client checks it against the server's `teamFlowExecution` before saving one.
+ */
+export function teamFlowUsesExecution(
+  graph: Pick<TeamFlow, "nodes" | "subflows"> & {
+    readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution">>;
+  },
+): boolean {
   if (graph.agents.some((agent) => agent.execution !== undefined)) return true;
   return [graph.nodes, ...(graph.subflows ?? []).map((subflow) => subflow.nodes)].some((nodes) =>
     nodes.some(
@@ -903,7 +910,7 @@ const portableModelName = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:\/[a-zA-Z0-9][a-zA-Z0-
 export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
   return {
     format: TEAM_FLOW_FILE_FORMAT,
-    formatVersion: usesExecutionFormat(graph)
+    formatVersion: teamFlowUsesExecution(graph)
       ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
       : TEAM_FLOW_FILE_FORMAT_VERSION,
     flow: {

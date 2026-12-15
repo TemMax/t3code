@@ -13,6 +13,7 @@ import {
   TeamFlowScript,
   addTeamFlowUsage,
   exportTeamFlowFile,
+  teamFlowUsesExecution,
   teamFlowScriptApprovalQuestion,
   importTeamFlowFile,
   isReservedAgentTeamId,
@@ -820,6 +821,29 @@ describe("portable files with execution choices", () => {
     expect(exportTeamFlowFile(explicitFull).formatVersion).toBe(
       TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
     );
+    // Clients ask the same question before saving to a server without the execution format.
+    expect(teamFlowUsesExecution(execution())).toBe(true);
+    expect(teamFlowUsesExecution(explicitFull)).toBe(true);
+    expect(teamFlowUsesExecution(starter())).toBe(false);
+    const nested = starter();
+    expect(
+      teamFlowUsesExecution({
+        ...nested,
+        subflows: [
+          {
+            id: "checks",
+            name: "Checks",
+            entry: "s",
+            nodes: [
+              { id: "s", name: "Start", kind: "start" },
+              { id: "lint", name: "Lint", kind: "script", script: { path: "lint.sh" } },
+              { id: "o", name: "Done", kind: "output" },
+            ],
+            edges: [],
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it("round-trips modes, scripts and sources without running or widening anything", () => {

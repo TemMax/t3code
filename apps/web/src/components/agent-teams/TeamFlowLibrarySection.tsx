@@ -2,7 +2,9 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { buildStarterTeamFlow } from "@t3tools/client-runtime/team-flows";
 import {
   importTeamFlowFile,
+  isTextOnlyTeamFlowAgent,
   MAX_TEAM_FLOW_JSON_BYTES,
+  teamFlowUsesExecution,
   type AgentTeam,
   type EnvironmentId,
   type ModelSelection,
@@ -62,7 +64,11 @@ import {
   useTeamFlowDrafts,
 } from "./teamFlowDrafts";
 import { useIssueExplanation } from "./useIssueExplanation";
-import { useTeamFlowModels } from "./useTeamFlowModels";
+import {
+  TEAM_FLOW_EDITOR_DRIVERS,
+  useTeamFlowExecutionSupported,
+  useTeamFlowModels,
+} from "./useTeamFlowModels";
 import type { TeamFlowProposeHandler } from "./TeamFlowChat";
 
 const TeamFlowStudio = lazy(() =>
@@ -599,6 +605,7 @@ function TeamFlowImportDialog({
 }) {
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
+  const executionSupported = useTeamFlowExecutionSupported(environmentId);
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<TeamFlowFileType | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -624,13 +631,24 @@ function TeamFlowImportDialog({
       setProblem(gt`This isn't a T3 Code team file, or it is from a newer version.`);
       return;
     }
+    // Saving it here would drop them and turn a text-only agent into a full one.
+    if (!executionSupported && teamFlowUsesExecution(decoded.value.flow)) {
+      setProblem(
+        gt`This team uses text-only agents, scripts or source steps, which T3 Code on this environment can't keep yet. Update it first.`,
+      );
+      return;
+    }
     setFile(decoded.value);
     // Only a hint this environment can run is preselected; the rest wait for the person's choice.
     setChoices(
       Object.fromEntries(
         decoded.value.flow.agents.map((agent) => {
           const hinted = models.matchHint(agent.model.model);
-          return [agent.id, hinted === null || models.describe(hinted).unavailable ? null : hinted];
+          const usable =
+            hinted !== null &&
+            !models.describe(hinted).unavailable &&
+            (!isTextOnlyTeamFlowAgent(agent) || models.textCapable(hinted));
+          return [agent.id, usable ? hinted : null];
         }),
       ),
     );
@@ -639,6 +657,16 @@ function TeamFlowImportDialog({
 
   const missing =
     file === null ? [] : file.flow.agents.filter((agent) => (choices[agent.id] ?? null) === null);
+  const scripts =
+    file === null
+      ? []
+      : [file.flow.nodes, ...(file.flow.subflows ?? []).map((subflow) => subflow.nodes)]
+          .flat()
+          .flatMap((node) =>
+            node.kind === "script" && node.script !== undefined
+              ? [{ id: node.id, name: node.name, script: node.script }]
+              : [],
+          );
   const confirm = () => {
     if (file === null || missing.length > 0) return;
     const selected = Object.fromEntries(
@@ -708,7 +736,14 @@ function TeamFlowImportDialog({
                 <ul className="grid gap-2" aria-label={gt`Models for the imported agents`}>
                   {file.flow.agents.map((agent) => (
                     <li key={agent.id} className="grid gap-1 text-sm">
-                      <span className="font-medium">{agent.name}</span>
+                      <span className="font-medium">
+                        {agent.name}
+                        {isTextOnlyTeamFlowAgent(agent) ? (
+                          <Badge variant="outline" size="sm" className="ms-1.5">
+                            {gt({ context: "how a team agent works" })`Text only`}
+                          </Badge>
+                        ) : null}
+                      </span>
                       <span
                         className={cn(
                           "text-xs",
@@ -726,6 +761,9 @@ function TeamFlowImportDialog({
                         label={gt`Model of ${{ agent: agent.name }}`}
                         selection={choices[agent.id] ?? null}
                         hiddenModels="usable"
+                        {...(isTextOnlyTeamFlowAgent(agent)
+                          ? { drivers: TEAM_FLOW_EDITOR_DRIVERS }
+                          : {})}
                         onChange={(next) =>
                           setChoices((current) => ({ ...current, [agent.id]: next }))
                         }
@@ -733,6 +771,30 @@ function TeamFlowImportDialog({
                     </li>
                   ))}
                 </ul>
+                {scripts.length === 0 ? null : (
+                  <section
+                    className="grid gap-1.5 rounded-lg border border-warning/40 bg-warning/8 p-2.5 text-xs"
+                    aria-label={gt`Scripts in this file`}
+                  >
+                    <span className="font-medium">
+                      <T>
+                        This team runs project files. Importing runs nothing, and each run asks you
+                        to approve the exact file and arguments first.
+                      </T>
+                    </span>
+                    <ul className="grid gap-1">
+                      {scripts.map((entry) => (
+                        <li key={entry.id} className="grid">
+                          <span>{entry.name}</span>
+                          <code className="wrap-anywhere">
+                            {JSON.stringify(entry.script.path)}{" "}
+                            {JSON.stringify(entry.script.args ?? [])}
+                          </code>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
               </>
             )}
           </div>

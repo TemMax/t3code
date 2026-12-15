@@ -1,6 +1,8 @@
 import {
+  isTextOnlyTeamFlowAgent,
   TeamFlow,
   type TeamFlowAgent,
+  type TeamFlowContext,
   type TeamFlowEdge,
   type TeamFlowEdgeKind,
   type TeamFlowIssue,
@@ -403,9 +405,12 @@ export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: st
       nodes: scope.nodes
         .filter((node) => node.id !== nodeId)
         .map((node) => {
-          if (node.inputs === undefined || !node.inputs.includes(nodeId)) return node;
-          const inputs = node.inputs.filter((input) => input !== nodeId);
-          return { ...node, inputs };
+          // A step that went on from the removed one keeps its context and asks for a new source.
+          const { sourceStepId: _source, ...withoutSource } = node;
+          const kept = node.sourceStepId === nodeId ? withoutSource : node;
+          if (kept.inputs === undefined || !kept.inputs.includes(nodeId)) return kept;
+          const inputs = kept.inputs.filter((input) => input !== nodeId);
+          return { ...kept, inputs };
         }),
       edges,
     };
@@ -598,6 +603,104 @@ export function stepsBefore(scope: TeamFlowScope, nodeId: string): ReadonlyArray
   return scope.nodes.filter((node) => reliable.has(node.id) && node.kind !== "start");
 }
 
+/** Contexts that need a session or the parent thread, which a text-only agent does not have. */
+export const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
+  "thread",
+  "continue",
+  "from-step",
+]);
+
+/**
+ * Earlier steps of this scope that `compact` or `from-step` context may go on from: steps with an
+ * agent that finish on every route first; for `from-step`, only the same full agent's own.
+ */
+export function sourceSteps(
+  graph: TeamFlow,
+  scope: TeamFlowScope,
+  node: TeamFlowNode,
+  context: "compact" | "from-step",
+): ReadonlyArray<TeamFlowNode> {
+  return stepsBefore(scope, node.id).filter((candidate) => {
+    if (candidate.agentId === undefined) return false;
+    if (context === "compact") return true;
+    const agent = graph.agents.find((entry) => entry.id === candidate.agentId);
+    return candidate.agentId === node.agentId && !isTextOnlyTeamFlowAgent(agent);
+  });
+}
+
+export interface TextOnlyEffects {
+  /** Steps whose context needs a session, which then start fresh. */
+  readonly sessionSteps: ReadonlyArray<AgentUse & { readonly context: TeamFlowContext }>;
+  /** Consult and delegate connections from its steps, which the person removes first. */
+  readonly sideCalls: ReadonlyArray<{
+    readonly subflowId: string | null;
+    readonly edge: TeamFlowEdge;
+    readonly from: string;
+    readonly to: string;
+  }>;
+  readonly dropsSkills: boolean;
+  readonly leavesWorktree: boolean;
+}
+
+/** What making `agentId` text-only changes on every step it runs, before anything changes. */
+export function textOnlyEffects(graph: TeamFlow, agentId: string): TextOnlyEffects {
+  const agent = graph.agents.find((candidate) => candidate.id === agentId);
+  const sessionSteps: Array<AgentUse & { readonly context: TeamFlowContext }> = [];
+  const sideCalls: Array<TextOnlyEffects["sideCalls"][number]> = [];
+  const scopes: ReadonlyArray<readonly [string | null, TeamFlowScope]> = [
+    [null, graph],
+    ...(graph.subflows ?? []).map((subflow) => [subflow.id, subflow] as const),
+  ];
+  for (const [subflowId, scope] of scopes) {
+    const name = (id: string) => scope.nodes.find((node) => node.id === id)?.name ?? id;
+    for (const node of scope.nodes) {
+      if (node.agentId !== agentId) continue;
+      if (node.context !== undefined && SESSION_CONTEXTS.has(node.context))
+        sessionSteps.push({ subflowId, nodeId: node.id, name: node.name, context: node.context });
+      for (const edge of scope.edges)
+        if (edge.from === node.id && sideKinds.has(edge.kind))
+          sideCalls.push({ subflowId, edge, from: name(edge.from), to: name(edge.to) });
+    }
+  }
+  return {
+    sessionSteps,
+    sideCalls,
+    dropsSkills: (agent?.skills?.length ?? 0) > 0,
+    leavesWorktree: agent?.workspace === "isolated",
+  };
+}
+
+export const hasTextOnlyEffects = (effects: TextOnlyEffects) =>
+  effects.sessionSteps.length > 0 ||
+  effects.sideCalls.length > 0 ||
+  effects.dropsSkills ||
+  effects.leavesWorktree;
+
+/**
+ * Makes an agent text-only, as one edit: the steps `textOnlyEffects` lists start fresh, and its
+ * skills and own worktree go. Its model and permissions stay. Refused, unchanged, while one of
+ * its steps still consults or delegates.
+ */
+export function makeAgentTextOnly(graph: TeamFlow, agentId: string): TeamFlow {
+  const effects = textOnlyEffects(graph, agentId);
+  if (effects.sideCalls.length > 0) return graph;
+  let next = updateAgent(graph, agentId, {
+    execution: "text",
+    skills: undefined,
+    ...(effects.leavesWorktree ? { workspace: undefined } : {}),
+  });
+  for (const step of effects.sessionSteps)
+    next = updateNode(next, step.subflowId, step.nodeId, {
+      context: "fresh",
+      sourceStepId: undefined,
+    });
+  return next;
+}
+
+/** Gives an agent its project, tools and skills back. Only a person does this. */
+export const makeAgentFull = (graph: TeamFlow, agentId: string): TeamFlow =>
+  updateAgent(graph, agentId, { execution: undefined });
+
 const stripPositions = (graph: TeamFlow): unknown =>
   JSON.parse(
     JSON.stringify(graph, (key, value: unknown) => (key === "position" ? undefined : value)),
@@ -611,7 +714,16 @@ export const sameTeamFlow = (a: TeamFlow, b: TeamFlow) => JSON.stringify(a) === 
 
 export type TeamFlowChangeKind = "added" | "removed" | "changed";
 
-export type NodeField = "name" | "task" | "agent" | "context" | "inputs" | "kind" | "subflow";
+export type NodeField =
+  | "name"
+  | "task"
+  | "agent"
+  | "context"
+  | "inputs"
+  | "kind"
+  | "subflow"
+  | "source"
+  | "script";
 export type AgentField =
   | "name"
   | "model"
@@ -619,7 +731,8 @@ export type AgentField =
   | "runtimeMode"
   | "skills"
   | "workspace"
-  | "origin";
+  | "origin"
+  | "execution";
 export type EdgeField = "when" | "limit";
 
 export type TeamFlowChange =
@@ -671,6 +784,8 @@ function nodeFields(before: TeamFlowNode, after: TeamFlowNode): NodeField[] {
   if (!same(before.context, after.context)) fields.push("context");
   if (!same(before.inputs, after.inputs)) fields.push("inputs");
   if (before.subflowId !== after.subflowId) fields.push("subflow");
+  if (before.sourceStepId !== after.sourceStepId) fields.push("source");
+  if (!same(before.script, after.script)) fields.push("script");
   return fields;
 }
 
@@ -683,6 +798,8 @@ function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] 
   if (!same(before.skills, after.skills)) fields.push("skills");
   if (!same(before.workspace, after.workspace)) fields.push("workspace");
   if (!same(before.origin, after.origin)) fields.push("origin");
+  // Absent and "full" both run a full agent, so only a real change of mode is one.
+  if (isTextOnlyTeamFlowAgent(before) !== isTextOnlyTeamFlowAgent(after)) fields.push("execution");
   return fields;
 }
 

@@ -1,11 +1,12 @@
-import type {
-  TeamFlow,
-  TeamFlowAgent,
-  TeamFlowEdge,
-  TeamFlowNode,
-  TeamFlowPosition,
-  TeamFlowProgress,
-  TeamFlowStepProgress,
+import {
+  isTextOnlyTeamFlowAgent,
+  type TeamFlow,
+  type TeamFlowAgent,
+  type TeamFlowEdge,
+  type TeamFlowNode,
+  type TeamFlowPosition,
+  type TeamFlowProgress,
+  type TeamFlowStepProgress,
 } from "@t3tools/contracts";
 import { teamFlowScope } from "@t3tools/shared/teamFlowRuntime";
 import { useGT } from "gt-react";
@@ -494,7 +495,10 @@ export function TeamFlowCanvas({
 
   const nodeSubtitle = (node: TeamFlowNode) => {
     const agent = node.agentId === undefined ? undefined : agents.get(node.agentId);
-    if (agent !== undefined) return `${agent.name} · ${describe(agent)}`;
+    if (agent !== undefined)
+      return isTextOnlyTeamFlowAgent(agent)
+        ? `${agent.name} · ${describe(agent)} · ${gt({ context: "how a team agent works" })`Text only`}`
+        : `${agent.name} · ${describe(agent)}`;
     switch (node.kind) {
       case "start":
         return "";
@@ -506,6 +510,8 @@ export function TeamFlowCanvas({
         );
       case "output":
         return gt`Result`;
+      case "script":
+        return node.script?.path ?? gt`No file chosen`;
       default:
         return gt`No agent`;
     }

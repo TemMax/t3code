@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  isTextOnlyTeamFlowAgent,
   ProviderDriverKind,
   type EnvironmentId,
   type ModelSelection,
@@ -19,6 +20,17 @@ export const TEAM_FLOW_EDITOR_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
   ProviderDriverKind.make("claudeAgent"),
   ProviderDriverKind.make("codex"),
 ];
+
+/**
+ * Whether the environment keeps and runs text-only agents, scripts and source steps. An older
+ * server would drop them on save, so the editor neither offers nor saves them there.
+ */
+export function useTeamFlowExecutionSupported(environmentId: EnvironmentId): boolean {
+  return (
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .teamFlowExecution === true
+  );
+}
 
 /** Names models as the pickers do and tells which of a graph's models can't run here now. */
 export function useTeamFlowModels(environmentId: EnvironmentId) {
@@ -42,6 +54,16 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
       unavailable: agentTeamModelProblem(selection, entries, options, "usable") !== null,
     };
   };
+  /** Whether the model's provider can answer without tools, as a text-only agent must. */
+  const textCapable = (selection: ModelSelection) => {
+    const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
+    return entry !== undefined && TEAM_FLOW_EDITOR_DRIVERS.includes(entry.driverKind);
+  };
+  /** Text-only agents on a provider that can't answer without tools, which publishing refuses. */
+  const textUnsupportedAgents = (graph: TeamFlow) =>
+    graph.agents.filter(
+      (agent) => isTextOnlyTeamFlowAgent(agent) && !textCapable(agent.modelSelection),
+    );
   /** Agents whose model this environment can't run, which publishing refuses. */
   const unavailableAgents = (graph: TeamFlow) =>
     graph.agents.filter((agent) => describe(agent.modelSelection).unavailable);
@@ -62,5 +84,14 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     }
     return null;
   };
-  return { describe, unavailableAgents, defaultModel, editorModel, matchHint, entries };
+  return {
+    describe,
+    unavailableAgents,
+    textCapable,
+    textUnsupportedAgents,
+    defaultModel,
+    editorModel,
+    matchHint,
+    entries,
+  };
 }
