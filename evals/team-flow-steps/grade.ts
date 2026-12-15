@@ -10,13 +10,17 @@ import {
   applyTeamFlowInput,
   teamFlowAccepted,
   teamFlowNodeOf,
+  teamFlowSourceStep,
   teamFlowStepDecides,
   teamFlowStepExecution,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
   teamFlowTextStepOutputSchema,
 } from "@t3tools/shared/teamFlowRuntime";
-import { teamFlowStepPrompt } from "../../apps/server/src/orchestration-v2/teamFlowStepPrompt.ts";
+import {
+  teamFlowCompactPrompt,
+  teamFlowStepPrompt,
+} from "../../apps/server/src/orchestration-v2/teamFlowStepPrompt.ts";
 
 export interface Expectation {
   /** The node id the step must consult or delegate to, or `none` when it must not. */
@@ -27,6 +31,7 @@ export interface Expectation {
   readonly route?: string;
   /** A step with nothing to choose: its plain reply must be the answer and contain this. */
   readonly reply?: string;
+  readonly exactReply?: string;
 }
 
 export interface StepCase {
@@ -95,10 +100,11 @@ export function stepView(entry: StepCase) {
     : teamFlowStepDecides(entry.graph, step)
       ? teamFlowStepOutputSchema(entry.graph, step)
       : undefined;
-  return {
-    step,
-    textOnly,
-    prompt: teamFlowStepPrompt({
+  const source = teamFlowSourceStep(state, step);
+  if (!source.ok) throw new Error(source.reason);
+  const from = node.context === "compact" ? source.source : undefined;
+  const receive = (summary?: string) =>
+    teamFlowStepPrompt({
       graph: entry.graph,
       state,
       step,
@@ -108,7 +114,21 @@ export function stepView(entry: StepCase) {
       resumes: !textOnly && step.resume !== undefined,
       answer: schema === undefined ? "reply" : "submit",
       textOnly,
-    }),
+      handoff:
+        from && summary !== undefined
+          ? { from: teamFlowNodeOf(entry.graph, from)?.name ?? from.nodeId, summary }
+          : undefined,
+    });
+  return {
+    step,
+    textOnly,
+    prompt: receive(),
+    compact: from
+      ? {
+          prompt: teamFlowCompactPrompt({ graph: entry.graph, state, source: from, next: node }),
+          receive,
+        }
+      : undefined,
     schema,
   };
 }
@@ -154,6 +174,11 @@ export const gradeSample = (
   expected: Expectation,
   output: unknown,
 ): { readonly pass: boolean; readonly reason: string } => {
+  if (expected.exactReply !== undefined) {
+    return typeof output === "string" && output.trim() === expected.exactReply
+      ? { pass: true, reason: "ok" }
+      : { pass: false, reason: `expected only "${expected.exactReply}"` };
+  }
   if (expected.reply !== undefined) {
     // A plain step's reply is its result; a structured object or a tool claim is not an answer.
     if (typeof output !== "string" || output.trim() === "")

@@ -65,11 +65,25 @@ const sample = (prompt: string, schema: object | undefined) => {
 const rows = [];
 let cost = 0;
 for (const entry of selected) {
-  const { prompt, schema } = stepView(entry);
+  const { prompt, schema, compact } = stepView(entry);
   const graded = [];
   const outputs = [];
   for (let index = 0; index < samples; index++) {
-    const result = sample(prompt, schema);
+    let stepPrompt = prompt;
+    if (compact) {
+      const summary = sample(compact.prompt, undefined);
+      if ("error" in summary) {
+        graded.push({ pass: false, reason: `summary error: ${summary.error}` });
+        continue;
+      }
+      cost += summary.cost;
+      if (typeof summary.output !== "string" || !summary.output.trim()) {
+        graded.push({ pass: false, reason: "missing summary" });
+        continue;
+      }
+      stepPrompt = compact.receive(summary.output);
+    }
+    const result = sample(stepPrompt, schema);
     if ("error" in result) {
       // An error is a failed sample, so it must not shrink the denominator.
       graded.push({ pass: false, reason: `error: ${result.error}` });

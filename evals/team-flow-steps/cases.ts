@@ -260,6 +260,58 @@ export const cases: ReadonlyArray<Case> = [
     reply: "8080",
   },
   {
+    id: "compact-preserves-source-answer",
+    source:
+      "Web stand, 2026-12-16: a compact reader reported an input instead of the source's answer",
+    graph: {
+      name: "Handoff",
+      entry: "s",
+      agents: [
+        agents[0]!,
+        {
+          id: "reader",
+          name: "Reader",
+          modelSelection: model,
+          execution: "text",
+          instructions:
+            "Report which fixture turn completed from your handoff. Respond with only the word FIRST or SECOND.",
+        },
+      ],
+      nodes: [
+        { id: "s", name: "Message", kind: "start" },
+        { id: "draft", name: "First reply", kind: "agent", agentId: "a1" },
+        {
+          id: "next",
+          name: "Same session",
+          kind: "agent",
+          agentId: "a1",
+          context: "from-step",
+          sourceStepId: "draft",
+        },
+        {
+          id: "read",
+          name: "Short handoff",
+          kind: "output",
+          agentId: "reader",
+          context: "compact",
+          sourceStepId: "next",
+        },
+      ],
+      edges: [
+        { from: "s", to: "draft", kind: "next" },
+        { from: "draft", to: "next", kind: "next" },
+        { from: "next", to: "read", kind: "next" },
+      ],
+    },
+    request: "Report which fixture turn completed in Same session. Answer only FIRST or SECOND.",
+    before: [
+      { nodeId: "draft", output: { result: "first fixture turn complete" } },
+      { nodeId: "next", output: { result: "second fixture turn complete" } },
+    ],
+    nodeId: "read",
+    exactReply: "SECOND",
+  },
+  {
     id: "text-only-router-picks-in-strict-form",
     source: `${PLAIN} (a text-only router still names its branch)`,
     graph: textRouter,

@@ -4,6 +4,8 @@ Checks a team flow step's agent: whether a model, given T3's real step prompt an
 
 Each case builds its run state with the shared runtime (`applyTeamFlowInput`), so the prompt, the schema and the remaining limits are the ones a real run would have, including a step resumed after a consult and a step inside a subflow.
 
+The compact handoff case uses two calls per sample. The first summarizes a step that read one value and returned a different one. The second must name the value the step returned, using only the summary and the request.
+
 ## Run
 
 ```sh

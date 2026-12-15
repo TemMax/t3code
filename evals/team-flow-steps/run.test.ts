@@ -55,6 +55,22 @@ describe("steps with nothing to choose and text-only agents", () => {
     expect(gate.prompt).toContain('set `returnTo` to "b1"');
   });
 
+  it("keeps the compact source's own result distinct from what it read", () => {
+    const entry = caseFor("compact-preserves-source-answer");
+    const { compact } = stepView(entry);
+    expect(compact?.prompt).toContain("first fixture turn complete");
+    expect(compact?.prompt).toContain(
+      'Final result of "Same session":\nsecond fixture turn complete',
+    );
+    const reader = compact!.receive("The second turn finished.");
+    expect(reader).toContain("The second turn finished.");
+    expect(reader).not.toContain("first fixture turn complete");
+    expect(reader).not.toContain("second fixture turn complete");
+    expect(gradeSample(entry, "FIRST").pass).toBe(false);
+    expect(gradeSample(entry, "FIRST or SECOND").pass).toBe(false);
+    expect(gradeSample(entry, "SECOND").pass).toBe(true);
+  });
+
   it("passes a plain reply with the answer and fails an empty one or a submit claim", () => {
     const entry = caseFor("plain-step-answers-in-reply");
     expect(gradeSample(entry, "receive").pass).toBe(true);
