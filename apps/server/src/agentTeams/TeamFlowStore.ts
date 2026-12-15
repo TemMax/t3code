@@ -52,7 +52,7 @@ const encodeArchiveFile = Schema.encodeEffect(ArchiveFileJson);
 
 interface FlowIndex {
   readonly id: string;
-  /** Every version number on disk, readable or not, so a damaged file is never written over. */
+  /** Reserve every number on disk, even if unreadable. Only history needs older versions' names. */
   readonly versions: ReadonlyMap<number, TeamFlowVersionInfo | undefined>;
   readonly latest: TeamFlowVersionInfo;
   readonly archivedAt: string | null;
@@ -62,6 +62,12 @@ const randomToken = (bytes: number) =>
   Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url");
 
 const versionFileName = (version: number) => `v${String(version).padStart(6, "0")}.json`;
+
+const versionInfo = (stored: TeamFlowVersion): TeamFlowVersionInfo => ({
+  version: stored.version,
+  name: stored.graph.name,
+  publishedAt: stored.publishedAt,
+});
 
 const toSummary = (flow: FlowIndex): TeamFlowSummary => ({
   id: flow.id,
@@ -170,25 +176,16 @@ const make = Effect.gen(function* () {
     const versions = new Map<number, TeamFlowVersionInfo | undefined>();
     for (const name of names) {
       const match = VERSION_FILE.exec(name);
-      if (match === null) continue;
-      const number = Number(match[1]);
-      const stored = yield* readVersion(id, number);
-      versions.set(
-        number,
-        stored === undefined
-          ? undefined
-          : { version: number, name: stored.graph.name, publishedAt: stored.publishedAt },
-      );
+      if (match !== null) versions.set(Number(match[1]), undefined);
     }
-    const readable = [...versions.values()].filter((info) => info !== undefined);
-    const latest = readable.toSorted((a, b) => b.version - a.version)[0];
-    if (latest === undefined) return undefined;
-    return {
-      id,
-      versions,
-      latest,
-      archivedAt: yield* readArchive(id),
-    } satisfies FlowIndex;
+    for (const number of [...versions.keys()].toSorted((a, b) => b - a)) {
+      const stored = yield* readVersion(id, number);
+      if (stored === undefined) continue;
+      const latest = versionInfo(stored);
+      versions.set(number, latest);
+      return { id, versions, latest, archivedAt: yield* readArchive(id) } satisfies FlowIndex;
+    }
+    return undefined;
   });
 
   const loadIndex = Effect.fn("TeamFlowStore.loadIndex")(function* () {
@@ -355,7 +352,7 @@ const make = Effect.gen(function* () {
         ...(fresh === undefined ? {} : { currentVersion: fresh.latest.version }),
       });
     }
-    const info = { version, name: input.graph.name, publishedAt };
+    const info = versionInfo(stored);
     const previous = flows.get(id);
     const summary = yield* commit({
       id,
@@ -423,11 +420,19 @@ const make = Effect.gen(function* () {
     history: (id) =>
       serialized(
         Effect.gen(function* () {
-          const flow = (yield* loadIndex()).get(id);
+          const flows = yield* loadIndex();
+          const flow = flows.get(id);
           if (flow === undefined) return yield* notFound(id);
+          const versions = new Map(flow.versions);
+          for (const [number, info] of flow.versions) {
+            if (info !== undefined || number > flow.latest.version) continue;
+            const stored = yield* readVersion(id, number);
+            if (stored !== undefined) versions.set(number, versionInfo(stored));
+          }
+          yield* Ref.set(index, new Map(flows).set(id, { ...flow, versions }));
           return {
             summary: toSummary(flow),
-            versions: [...flow.versions.values()]
+            versions: [...versions.values()]
               .filter((info) => info !== undefined)
               .toSorted((a, b) => b.version - a.version),
           } satisfies TeamFlowHistoryResult;

@@ -155,6 +155,12 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
         yield* Effect.gen(function* () {
           const flows = yield* store;
           assert.deepEqual(yield* flows.get(first.summary.id, 1), first.version);
+          const history = yield* flows.history(first.summary.id);
+          assert.deepEqual(history.summary, first.summary);
+          assert.deepEqual(
+            history.versions.map((info) => info.version),
+            [1],
+          );
           const publish = flows.publish(
             { graph: graph("New"), id: first.summary.id, expectedVersion: 1 },
             person,
