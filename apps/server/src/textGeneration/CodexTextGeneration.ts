@@ -504,6 +504,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
                 'approval_policy="never"',
               ]
             : []),
+          // Codex still loads global AGENTS.md from the same home that holds its sign-in.
+          ...(operation === "generateTeamFlowText"
+            ? [
+                "--config",
+                "project_doc_max_bytes=0",
+                "--config",
+                'developer_instructions=""',
+                "--config",
+                "features.memories=false",
+              ]
+            : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           ...(schemaPath === undefined ? [] : ["--output-schema", schemaPath]),
           // Events carry the turn's usage; only team flow replies read them.

@@ -426,7 +426,7 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
         ),
         cliVersion: "0.174.0",
         requireArg:
-          '--config web_search="disabled" --config approval_policy="never" --json --output-last-message',
+          '--config web_search="disabled" --config approval_policy="never" --config project_doc_max_bytes=0 --config developer_instructions="" --config features.memories=false --json --output-last-message',
         forbidArg: "--output-schema",
         forbidReasoningEffort: true,
         stdinMustContain: "Summarize the findings.",

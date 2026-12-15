@@ -443,6 +443,46 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
   const streamedRun = (...messages: ReadonlyArray<string>) =>
     [JSON.stringify({ type: "system", subtype: "init" }), ...messages].join("\n");
 
+  it.effect(
+    "keeps the Claude account route but excludes personal instructions from team text",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-team-text-" });
+        yield* fs.writeFileString(
+          path.join(home, "settings.json"),
+          JSON.stringify({
+            language: "Spanish",
+            outputStyle: "Personal",
+            env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+            modelOverrides: { alias: "endpoint-model" },
+          }),
+        );
+        const settingsLog = path.join(home, "received.json");
+        yield* withFakeClaudeEnv(
+          {
+            output: streamedRun(
+              JSON.stringify({ type: "result", result: "Done.", is_error: false }),
+            ),
+            argsMustContain: "--setting-sources  --disable-slash-commands",
+            argsMustNotContain: "provider.example",
+            settingsLog,
+            claudeConfig: { homePath: home },
+          },
+          (textGeneration) => teamFlowText(textGeneration),
+        );
+        const settings = JSON.parse(yield* fs.readFileString(settingsLog));
+        expect(settings).toMatchObject({
+          env: { ANTHROPIC_BASE_URL: "https://provider.example" },
+          modelOverrides: { alias: "endpoint-model" },
+          disableAllHooks: true,
+        });
+        expect(settings).not.toHaveProperty("language");
+        expect(settings).not.toHaveProperty("outputStyle");
+      }),
+  );
+
   it.effect("answers a team step in plain text with tools off and counts each response once", () =>
     withFakeClaudeEnv(
       {

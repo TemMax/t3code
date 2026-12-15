@@ -129,6 +129,8 @@ Select an agent's step and choose under **How it works** in the side panel.
 - **Full agent** (default) works in the project with its tools and skills, within its permissions.
 - **Text only** works from the information passed to the step, without access to the project, tools, skills or thread history. It requires a Claude or Codex model on the server. Switching an agent to text only removes its skills, and it stops working in its own worktree. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
 
+Text-only calls and **Compact** summaries run in an empty folder. Claude skips your personal `CLAUDE.md` and style settings. Codex can still include the global `AGENTS.md` or `AGENTS.override.md` from its sign-in folder. Those instructions can affect the answer and count toward input tokens.
+
 A step with no decision to make can finish with its reply. It doesn't need an extra tool call to submit the result. A router must still select a valid branch. A reply that only describes the branch fails the step.
 
 ### Run a project script
