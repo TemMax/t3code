@@ -339,7 +339,7 @@ function makeSteps(real?: RealThreads) {
               }
             : input.thread === undefined
               ? yield* real.fresh(input)
-              : yield* real.production.start(input).pipe(Effect.orDie);
+              : yield* real.production.start(input);
         started.push({ input, turn, answer: Deferred.makeUnsafe<TeamFlowStepResult>() });
         return turn;
       }),
@@ -1341,6 +1341,11 @@ describe("team flows", () => {
           assert.lengthOf(h.steps.started, 3, "the text-only step started no thread");
           const more = h.steps.started[2]!;
           assert.equal(more.input.thread, draft.turn.threadId);
+          // Both siblings read the draft's turn before either queued its continuation.
+          const stale = yield* Effect.flip(
+            h.steps.service.start({ ...more.input, key: more.input.key + "-sibling" }),
+          );
+          assert.include(stale.reason, "session changed");
           const draftRuns = yield* h.runs(draft.turn.threadId);
           assert.deepEqual(
             draftRuns.map((candidate) => candidate.id),

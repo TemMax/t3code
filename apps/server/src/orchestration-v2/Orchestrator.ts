@@ -480,9 +480,16 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  readonly expectedLatestRunId?: RunId;
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
-  | RunInterruptCommand;
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | RunInterruptCommand
+  | MessageDispatchCommand;
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
@@ -1900,13 +1907,17 @@ function queuedRunCancellationEvents(
   return events;
 }
 
+function latestByOrdinal(runs: ReadonlyArray<OrchestrationV2Run>) {
+  return runs.reduce<OrchestrationV2Run | undefined>(
+    (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+    undefined,
+  );
+}
+
 function latestStartedRun(runs: ReadonlyArray<OrchestrationV2Run>): OrchestrationV2Run | undefined {
-  return runs
-    .filter((run) => run.status !== "queued" && !cancelledBeforeStart(run))
-    .reduce<OrchestrationV2Run | undefined>(
-      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-      undefined,
-    );
+  return latestByOrdinal(
+    runs.filter((run) => run.status !== "queued" && !cancelledBeforeStart(run)),
+  );
 }
 
 function latestStableRun(
@@ -6270,10 +6281,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         command.expectedLatestRunId !== undefined &&
-        projection.runs.reduce<OrchestrationV2Run | undefined>(
-          (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-          undefined,
-        )?.id !== command.expectedLatestRunId
+        latestByOrdinal(projection.runs)?.id !== command.expectedLatestRunId
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9272,7 +9280,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    command: MessageDispatchCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
@@ -9306,6 +9314,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    // A sibling may have queued work after a step read its source. Compare under the thread
+    // lock, after receipt replay, including turns which have not started yet.
+    if (
+      command.expectedLatestRunId !== undefined &&
+      latestByOrdinal(projection.runs)?.id !== command.expectedLatestRunId
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The session changed before the step could continue.",
+      });
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (

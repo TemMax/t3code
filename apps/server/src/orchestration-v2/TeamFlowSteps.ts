@@ -52,6 +52,7 @@ export interface TeamFlowStepStart {
   readonly origin: Omit<OrchestrationV2WorkflowOrigin, "environmentId">;
   /** Go on in this thread instead of starting one. */
   readonly thread: ThreadId | undefined;
+  readonly expectedLatestRunId?: RunId;
   readonly title: string;
   readonly prompt: string;
   /** Absent for a step with nothing to choose: its plain reply is its result. */
@@ -178,11 +179,24 @@ const make = Effect.gen(function* () {
             attachments: [],
             modelSelection: input.modelSelection,
             mode: "queue",
+            ...(input.expectedLatestRunId === undefined
+              ? {}
+              : { expectedLatestRunId: input.expectedLatestRunId }),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
             createdBy: "system",
             creationSource: "server",
           })
-          .pipe(Effect.mapError(failed("Could not send to the step's thread")));
+          .pipe(
+            Effect.mapError((cause) =>
+              input.expectedLatestRunId !== undefined &&
+              cause._tag === "OrchestratorCommandRejectedError"
+                ? new TeamFlowStepError({
+                    reason:
+                      "The session changed before this step could continue. Choose a fresh session or a different source step.",
+                  })
+                : failed("Could not send to the step's thread")(cause),
+            ),
+          );
         return { threadId: input.thread, turnId: sent.run.id };
       }
       const launched = yield* launches

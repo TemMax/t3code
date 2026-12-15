@@ -393,7 +393,7 @@ const make = Effect.gen(function* () {
         ok: false as const,
         reason: `Step "${node.name}" goes on in the session of "${sourceName}", which has done other work since, so it is not the session this step goes on from. Change the step's context, then send the message again.`,
       };
-    return { ok: true as const, threadId };
+    return { ok: true as const, threadId, expectedLatestRunId: latest.value };
   });
 
   const workspaceFor = (
@@ -658,12 +658,14 @@ const make = Effect.gen(function* () {
       return yield* launchText(run, state, graph, thread, step, node, agent);
 
     let continueIn = threadFor(state, step, node, agent);
+    let expectedLatestRunId: RunId | undefined;
     let handoff: { readonly from: string; readonly summary: string } | undefined;
     const fromSource = continueIn === undefined && step.callerKey === undefined;
     if (fromSource && node.context === "from-step") {
       const session = yield* fromStepThread(state, step, node);
       if (!session.ok) return yield* fail(run, state, session.reason);
       continueIn = session.threadId;
+      expectedLatestRunId = session.expectedLatestRunId;
     }
     if (fromSource && node.context === "compact") {
       const found = teamFlowSourceStep(state, step);
@@ -715,6 +717,7 @@ const make = Effect.gen(function* () {
           step: teamFlowStepOrigin(run.threadId, agent.id),
         },
         thread: continueIn,
+        ...(expectedLatestRunId === undefined ? {} : { expectedLatestRunId }),
         title: `${graph.name}: ${node.name}`,
         prompt: teamFlowStepPrompt({
           graph,

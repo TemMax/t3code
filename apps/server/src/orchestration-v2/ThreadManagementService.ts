@@ -179,6 +179,7 @@ export interface ThreadManagementSendInput {
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly mode: ThreadManagementSendMode;
+  readonly expectedLatestRunId?: RunId;
   /** Start a new provider session; the orchestrator queues it instead of steering. */
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
@@ -1044,6 +1045,9 @@ const make = Effect.gen(function* () {
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
+      ...(input.expectedLatestRunId === undefined
+        ? {}
+        : { expectedLatestRunId: input.expectedLatestRunId }),
       ...(input.groupQuestion === true ? { groupQuestion: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
