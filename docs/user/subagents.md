@@ -149,7 +149,7 @@ A thread uses the version you picked. When a new version is available, choose **
 
 If someone else publishes while you edit, T3 Code keeps your draft and tells you about the new version. Review it before publishing again.
 
-**Archive the team** hides it from the list of new choices. Threads that have already picked a version can keep using it. **Restore the team** brings it back.
+**Archive the team** hides it from the list of new choices. Threads that have already picked a version can keep using it. **Restore the team** brings it back. You can have up to 100 active team graphs per environment. Archive one to make room for a new or restored team.
 
 **Export to a file** saves the graph to share. The file includes agent instructions but leaves out accounts and machine settings. Check the instructions for private information before sharing the file. **Import** opens it as a new draft. Nothing runs. Confirm the suggested models and choose a replacement for any that are unavailable here.
 

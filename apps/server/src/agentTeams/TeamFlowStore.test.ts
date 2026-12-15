@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  MAX_TEAM_FLOWS,
   ProviderInstanceId,
   TeamFlow,
   WS_METHODS,
@@ -244,6 +245,13 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
         yield* Effect.gen(function* () {
           const flows = yield* store;
           assert.isNotNull((yield* flows.list)[0]?.archivedAt);
+          let current = id;
+          for (let i = 0; i < MAX_TEAM_FLOWS; i += 1) {
+            current = (yield* flows.publish({ graph: graph(`Team ${i}`) }, person)).summary.id;
+          }
+          assert.equal(yield* reason(flows.publish({ graph: graph("Extra") }, person)), "full");
+          assert.equal(yield* reason(flows.restore(id, person)), "full");
+          yield* flows.archive(current, person);
           const restored = yield* flows.restore(id, person);
           assert.isNull(restored.archivedAt);
           const next = yield* flows.publish(

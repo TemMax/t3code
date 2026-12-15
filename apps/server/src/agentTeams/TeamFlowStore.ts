@@ -58,6 +58,20 @@ interface FlowIndex {
   readonly archivedAt: string | null;
 }
 
+function requireSpace(flows: ReadonlyMap<string, FlowIndex>) {
+  let active = 0;
+  for (const flow of flows.values()) {
+    if (flow.archivedAt === null && ++active >= MAX_TEAM_FLOWS)
+      return Effect.fail(
+        new TeamFlowError({
+          reason: "full",
+          detail: `You can have ${MAX_TEAM_FLOWS} active teams. Archive one to make room.`,
+        }),
+      );
+  }
+  return Effect.void;
+}
+
 const randomToken = (bytes: number) =>
   Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url");
 
@@ -290,8 +304,7 @@ const make = Effect.gen(function* () {
     let id = input.id;
     let version = 1;
     if (id === undefined) {
-      if (flows.size >= MAX_TEAM_FLOWS)
-        return yield* new TeamFlowError({ reason: "full", detail: "The team library is full." });
+      yield* requireSpace(flows);
       // A named team saved by hand under a pick's id keeps it, so the new id avoids it.
       do id = randomToken(12);
       while (flows.has(id) || legacyIds.has(teamFlowPick(id, 1)));
@@ -369,9 +382,11 @@ const make = Effect.gen(function* () {
     archived: boolean,
   ) {
     yield* requireEditor(writer);
-    const flow = (yield* loadIndex()).get(id);
+    const flows = yield* loadIndex();
+    const flow = flows.get(id);
     if (flow === undefined) return yield* notFound(id);
     if ((flow.archivedAt !== null) === archived) return toSummary(flow);
+    if (!archived) yield* requireSpace(flows);
     const archivedAt = archived ? DateTime.formatIso(yield* DateTime.now) : null;
     const contents = yield* encodeArchiveFile({ format: 1, archivedAt }).pipe(
       Effect.mapError(storageError),
