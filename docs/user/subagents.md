@@ -29,6 +29,7 @@ Pick an option next to the model. Your choice applies to this thread starting wi
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
+- **A team graph** runs the steps you drew in the order you chose. See [Team graphs](#team-graphs).
 
 Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. Work already in progress keeps its team. Your teams and thread selections are saved for when you turn the feature back on.
 
@@ -91,3 +92,88 @@ The lead follows the skill's workflow and uses the team's roles, models and perm
 On web and desktop, expand **Agent team** in thread details to see the latest task and earlier work still running. Open a step to see the model, attempts, and the member's report. The lead supplies any waves, dependencies and reasons as it hands out work. T3 Code doesn't schedule steps from these labels or check the report for you.
 
 Token counts cover the member's own input and output when the provider supplied complete data for the task. They exclude provider-native helpers and compaction. A missing count means the usage is unknown.
+
+## Team graphs
+
+A team graph lets you choose which agent does each step, what runs in parallel, where the work branches, and when it waits for you. T3 Code follows the published graph. A router can choose among the branches you defined.
+
+Team graphs use the same **Enable agent teams** switch, which is off by default. They appear only when the environment's server supports them. Update an older server to see them.
+
+### Create a team graph
+
+On web or desktop, open **Settings → Agent teams**. Your graphs are listed under **Saved teams**.
+
+1. Choose **New team** and a starting point.
+   - **Starter team** answers questions in chat. For code changes, it builds first, then tests and reviews in parallel.
+   - **From scratch** is one agent that works on the message and answers.
+   - **Copy a named team** creates an independent graph from a team you already use. The original stays as it is.
+2. Check the model for each agent and change any you want before publishing.
+3. Edit the graph on the canvas. Drag steps, connect them, and select a step or connection to change it in the side panel. **Simulate** shows which path the team takes with choices you make. No model runs and nothing is sent.
+4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Reloading or closing the window loses unpublished changes.
+
+For each agent step, write its task and choose the context it receives.
+
+- **The thread** includes recent messages from completed turns in this chat.
+- **A fresh session** starts with only the request and earlier results. Use it for an independent review.
+- **Its last session in this run** continues where the same agent last worked.
+- **Only chosen results** gives the step only the results you list. If one of those steps didn't run, for example because a router took another branch, the run stops and says which input is missing.
+
+Choose how the steps work together.
+
+- **Next** hands the result on. Several from one step run in parallel, and a step waits for all that ran.
+- A **Router** step picks exactly one branch by its label.
+- **Send back** returns the work to an earlier step, up to its limit per run. Everything after that step runs again.
+- **Consult** lets a step ask another agent for advice, up to its limit, and then carry on itself.
+- **Delegate** hands part of the task to another agent and returns its result to the step that asked.
+- An **Approval** step waits for your decision.
+- Use **Subflow** to run the same set of steps in several places. The parent step waits for the subflow to finish.
+
+An agent can run several steps. Editing it changes every step it runs. To change one step only, choose **Own copy for this step**. You can also copy or link an agent from another saved team. A linked agent changes only when you choose **Update to v…**.
+
+### Ask the editor to change the graph
+
+In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step first to ask about that step only.
+
+When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, its proposal is dropped and you ask again.
+
+- The editor runs on the model you choose under **Editor model**. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
+- A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.
+- Applying a proposal never publishes it.
+- Drafting is unavailable when your organization manages agent teams.
+
+### Versions
+
+Each publish adds a version and keeps the ones before it. **Versions** shows them. Open an older version to view it, use it as the draft, or start a new team from it.
+
+A thread uses the version you picked. Work that started or is waiting in the queue keeps that version, even after you publish a newer one. Pick the newer version for your next message to use it.
+
+If someone else publishes while you edit, T3 Code keeps your draft and tells you about the new version. Review it before publishing again.
+
+**Archive the team** hides it from the list of new choices. Threads that have already picked a version can keep using it. **Restore the team** brings it back.
+
+**Export to a file** saves the graph to share. The file includes agent instructions but leaves out accounts and machine settings. Check the instructions for private information before sharing the file. **Import** opens it as a new draft. Nothing runs. Confirm the suggested models and choose a replacement for any that are unavailable here.
+
+### Run a team graph
+
+Pick the graph in the team menu next to the model, then send your message. Steps run in threads of their own, in the thread's workspace, or in their own worktree for an agent set to **Its own worktree**. No step gets more access than the thread, whatever the agent is set to.
+
+If a model or version is unavailable, the team is disabled while your message waits, or a model option exceeds your permissions, the run stops and the thread explains why. Each step inherits the thread’s permission limits.
+
+Follow each step, its attempts and its result in the thread.
+
+- **Pause** finishes the steps already running and starts no new ones. **Resume** goes on.
+- A failed step pauses the run. Retry it, or stop the run.
+- When a send-back limit is used up, the run pauses. Resuming goes on without sending the work back again.
+- **Stop** ends the run and its steps. A stopped run can't be resumed. Send a new message to start again.
+- At an approval step, approve to go on, or decline. Your note goes with your decision. A decline stops the run, unless the step sends work back, which happens up to its limit.
+
+Only a person signed in to T3 Code can approve, decline or control a run. An agent, a guest or another tool cannot.
+
+A message you send during a run waits for its own turn. When the run ends, the thread shows the final step's result as the answer.
+
+### Limits and compatibility
+
+- Your named teams keep working as before, even one with the same name as a graph.
+- One run starts at most 128 agent turns, and goes on through at most five server restarts.
+- People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
+- On phones you can pick a team, follow its progress and approve or decline steps. Create and edit graphs on web or desktop.
