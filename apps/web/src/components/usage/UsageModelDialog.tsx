@@ -81,6 +81,7 @@ export function UsageModelDialog({
           <div className="flex items-center gap-2">
             <ProviderInstanceIcon
               driverKind={presentation.driverKind}
+              acpRegistryAgentId={model.provider === "kimi" ? "kimi-code" : undefined}
               displayName={presentation.label}
               iconClassName="size-5"
             />

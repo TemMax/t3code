@@ -4,6 +4,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isKimiLimitPool,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -33,6 +34,7 @@ import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
@@ -44,6 +46,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  kimiUsageBreakdown,
   formatDuration,
   formatResetsIn,
   resetCreditChoices,
@@ -156,6 +159,7 @@ function SegmentPopover({
   const m = useMessages();
   const remaining = remainingPercent(window);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
+  const breakdown = kimiUsageBreakdown(window, m);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsIn = formatResetsIn(window, now, m, "in");
   const where =
@@ -211,6 +215,7 @@ function SegmentPopover({
         >
           {displayed}%
         </Row>
+        {breakdown ? <div className="text-muted-foreground tabular-nums">{breakdown}</div> : null}
         {window.resetsAt ? (
           <Row label={gt({ context: "when the usage window resets" })`Resets`}>
             {formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)}
@@ -761,8 +766,11 @@ function PoolSection({
   readonly now: number;
   readonly links: readonly ExternalUsageLink[];
 }) {
-  const color = barColor(pool.driver);
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const kimi = isKimiLimitPool(pool);
+  const color = kimi ? PROVIDER_PRESENTATION.kimi.color : barColor(pool.driver);
+  const label = kimi
+    ? PROVIDER_PRESENTATION.kimi.label
+    : (providerClients.get(pool.driver)?.label ?? String(pool.driver));
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (
@@ -771,6 +779,7 @@ function PoolSection({
         <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
           <ProviderInstanceIcon
             driverKind={pool.driver}
+            acpRegistryAgentId={kimi ? "kimi-code" : undefined}
             displayName={label}
             indicatorBackground="var(--background)"
             className="size-5"
@@ -792,7 +801,7 @@ function PoolSection({
             color={color}
             now={now}
             label={details?.label}
-            description={details?.description}
+            description={details?.description ?? kimiUsageBreakdown(window, m)}
           />
         );
       })}

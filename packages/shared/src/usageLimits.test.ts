@@ -973,6 +973,44 @@ describe("pooled account columns", () => {
     expect(accounts).toEqual(snapshot);
   });
 
+  it("paces Kimi's monthly window and pools Kimi Code's share only when every account reports it", () => {
+    const monthly = {
+      id: "kimi_monthTotal",
+      kind: "monthly",
+      label: "Monthly",
+      windowDurationMins: 43_200,
+      resetsAt: "2026-09-18T12:00:00.000Z",
+    } as const;
+    const kimi = (key: string, usedPercent: number, kimiCodeUsedPercent?: number) => ({
+      ...account(key, [
+        {
+          ...monthly,
+          usedPercent,
+          ...(kimiCodeUsedPercent === undefined ? {} : { kimiCodeUsedPercent }),
+        },
+      ]),
+      driver: ProviderDriverKind.make("acpRegistry"),
+    });
+    const pooled = (...accounts: LimitAccount[]) =>
+      collectLimitPools(accounts, now)[0]!.windows[0]!;
+
+    expect.soft(pooled(kimi("a", 40, 8))).toMatchObject({
+      pace: "under",
+      paceRemainingPercent: 50,
+      kimiCodeUsedPercent: 8,
+    });
+    const unclocked = kimi("a", 40, 8);
+    const [unclockedWindow] = unclocked.limits.windows;
+    const { resetsAt: _resetsAt, ...withoutReset } = unclockedWindow!;
+    expect
+      .soft(pooled({ ...unclocked, limits: { ...unclocked.limits, windows: [withoutReset] } }))
+      .toMatchObject({ pace: null, paceRemainingPercent: null });
+    expect
+      .soft(pooled(kimi("a", 40, 8), kimi("b", 60, 16)))
+      .toMatchObject({ usedPercent: 50, pace: "on", kimiCodeUsedPercent: 12 });
+    expect(pooled(kimi("a", 40, 8), kimi("b", 60)).kimiCodeUsedPercent).toBeUndefined();
+  });
+
   it.each([false, true])("groups Antigravity model families (unnamed: %s)", (unnamed) => {
     const firstId = unnamed ? "alpha" : "gemini";
     const firstLabel = unnamed ? "Antigravity" : "Gemini Models";

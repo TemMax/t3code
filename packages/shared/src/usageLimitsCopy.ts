@@ -11,8 +11,10 @@ import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
+  type LimitPoolWindow,
   type LimitPresentations,
   providersWithLimits,
+  remainingPercent,
   type ResetCreditChoice,
   resetCountdown,
   unshownFailedHubAccounts,
@@ -21,6 +23,17 @@ import {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+export function kimiUsageBreakdown(
+  window: ServerProviderUsageWindow | LimitPoolWindow,
+  resolve: M = mFallback,
+) {
+  if (window.kind !== "monthly" || window.kimiCodeUsedPercent === undefined) return undefined;
+  const used =
+    100 - ("remainingPercent" in window ? window.remainingPercent : remainingPercent(window));
+  const code = Math.min(used, Math.round(window.kimiCodeUsedPercent));
+  return resolve(msg`Used · Kimi Code ${{ code }}% · Other services ${{ other: used - code }}%`);
+}
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
   Record<string, { readonly label: string | Msg; readonly description: string }>

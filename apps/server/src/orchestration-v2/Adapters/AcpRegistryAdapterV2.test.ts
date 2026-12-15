@@ -1504,6 +1504,10 @@ describe("AcpRegistryAdapterV2", () => {
         yield* sessionMcpServers({ agentId: "github-copilot-cli" }, { T3_ACP_MCP_HTTP: "1" }),
         { new: http("Bearer opened-token"), load: http("Bearer rotated-token") },
       );
+      assert.deepEqual(
+        yield* sessionMcpServers({ agentId: "kimi-code" }, { T3_ACP_MCP_HTTP: "1" }),
+        { new: proxyHttp("Bearer opened-token"), load: proxyHttp("Bearer rotated-token") },
+      );
       const acp = [{ type: "acp", name: "t3-code", serverId: "t3-code" }];
       assert.deepEqual(
         yield* sessionMcpServers(

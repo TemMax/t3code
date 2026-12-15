@@ -9,6 +9,12 @@ T3 Code negotiates ACP v2 preview when supported and falls back to ACP v1 automa
 - **From the ACP Registry**: Open **Settings → Providers → Add provider → Show more**, search for an agent compatible with your server, click **Add**, and complete sign-in. Registry agents are third-party code—review an agent's source and license before adding it.
 - **Local ACP command**: Under **Show more → Local ACP command**, enter the executable path/name, literal arguments (one per row—no shell expansion; e.g., `dsh` with `--profile` and `acp`), and a display name.
 
+## Kimi Code
+
+Add **Kimi Code** from the registry or use the local executable `kimi` with the argument `acp`. If Kimi stores sessions outside `~/.kimi-code`, set `KIMI_CODE_HOME` in the provider's environment on the server.
+
+With the agent team set to **Auto**, ask Kimi to use its **Agent** tool, for example “Use a subagent to review the tests.” Open **Agents** in the thread to inspect the task and its result. T3 Code reads the child’s activity from Kimi's local session files. A wrapper that keeps them on another machine can limit what you see.
+
 ## Installation and updates
 
 Registry agents run on your T3 Code server (including when accessed remotely) and install under `<t3-home>/tools/<agent-id>/<version>/` with SHA-256 verification when provided. T3 Code checks for Registry updates in the background and installs them on the next provider refresh. Set **Executable override** to use your own local binary instead.

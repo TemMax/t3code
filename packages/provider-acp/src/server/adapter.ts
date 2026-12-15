@@ -653,13 +653,22 @@ export interface AcpAdapterV2Flavor {
   /**
    * Subagents the agent goes on running after its prompt, with no update when one ends. Asked
    * when the prompt ends and whenever a reply ends, including mid-prompt and in a steered prompt
-   * that stays open; the native task ids it returns hold the turn open and the rest become idle.
+   * that stays open. Return a task id while running, an explicit outcome when known, or omit it for idle.
    */
   readonly subagentsOutlivingPrompt?: (input: {
     readonly sessionId: string;
     readonly nativeTaskIds: ReadonlyArray<string>;
     readonly childSessionIds?: ReadonlyMap<string, string>;
-  }) => Effect.Effect<ReadonlyArray<string>>;
+  }) => Effect.Effect<
+    ReadonlyArray<
+      | string
+      | {
+          readonly nativeTaskId: string;
+          readonly status: "completed" | "failed" | "cancelled";
+          readonly result: string | null;
+        }
+    >
+  >;
   /** Tool calls that can wake, park, or kill an outliving subagent (e.g. Antigravity swarm tools). */
   readonly toolMayChangeOutlivingSubagents?: (toolCall: AcpToolCallState) => boolean;
   /**
@@ -769,6 +778,7 @@ export interface AcpAdapterV2Flavor {
   ) => AcpSubagentSessionEvent | undefined;
   readonly extractSubagentUpdate?: (
     toolCall: AcpToolCallState,
+    sessionId?: string,
   ) => AcpAdapterV2SubagentUpdate | undefined;
   readonly isProvisionalSubagentTool?: (toolCall: AcpToolCallState) => boolean;
   readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
@@ -843,6 +853,15 @@ export interface AcpAdapterV2Flavor {
    * leaves usage semantics open, so this stays unset until proven live.
    */
   readonly reportsPerTurnPromptUsage?: boolean;
+  /**
+   * Per-turn counters the agent records outside ACP, read once as each turn ends: every
+   * call returns what was recorded since the session's previous call, so prompts that fail
+   * over RPC and replies the agent starts on its own count too.
+   */
+  readonly readTurnUsage?: (
+    sessionId: string,
+    status: "completed" | "interrupted" | "failed" | "cancelled",
+  ) => Effect.Effect<EffectAcpSchema.Usage | undefined>;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
@@ -3024,10 +3043,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let rootForegroundWork: "running" | "idle" | undefined;
         const agentRequests = new Set<object>();
         const nativeChildren = new Map<string, AcpNativeChildSession>();
-        const extractSubagentUpdate = (tool: AcpToolCallState) =>
+        const extractSubagentUpdate = (tool: AcpToolCallState, sessionId?: string) =>
           flavor.isProvisionalSubagentTool !== undefined && !followsAgentWorkState
             ? undefined
-            : flavor.extractSubagentUpdate?.(tool);
+            : flavor.extractSubagentUpdate?.(tool, sessionId);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
         // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
@@ -5791,7 +5810,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const event of parseSessionUpdateEvent(notification).events) {
             if (event._tag !== "ToolCallUpdated") continue;
             const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-            const subagentUpdate = extractSubagentUpdate(toolCall);
+            const subagentUpdate = extractSubagentUpdate(toolCall, notification.sessionId);
             if (subagentUpdate === undefined) {
               yield* projectSubagentTool(
                 subagent,
@@ -6340,13 +6359,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 childSessionIds.set(taskId, subagent.childSessionId);
               }
             }
-            const atWork = new Set(
-              yield* flavor.subagentsOutlivingPrompt({
-                sessionId: context.nativeThreadId,
-                nativeTaskIds: [...candidates.keys()],
-                ...(childSessionIds.size === 0 ? {} : { childSessionIds }),
-              }),
-            );
+            const reports = yield* flavor.subagentsOutlivingPrompt({
+              sessionId: context.nativeThreadId,
+              nativeTaskIds: [...candidates.keys()],
+              ...(childSessionIds.size === 0 ? {} : { childSessionIds }),
+            });
+            const atWork = new Map<string, (typeof reports)[number]>();
+            for (const report of reports) {
+              atWork.set(typeof report === "string" ? report : report.nativeTaskId, report);
+            }
             for (const [taskId, candidate] of candidates) {
               if (!(yield* isTurnActive)) return;
               const { subagent } = candidate;
@@ -6357,19 +6378,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 continue;
               }
               if (canIdleSubagent(taskId, subagent)) {
-                if (atWork.has(taskId)) continue;
+                const report = atWork.get(taskId);
+                if (typeof report === "string") continue;
                 yield* emitSubagent(context, {
                   nativeTaskId: taskId,
                   prompt: subagent.task.prompt,
                   title: subagent.task.title,
                   model: subagent.task.model,
-                  status: "idle",
+                  status: report?.status ?? "idle",
                   childSessionId: subagent.childSessionId,
-                  result: null,
+                  result: report?.result ?? null,
                 });
                 continue;
               }
-              if (subagent.task.status === "idle" && atWork.has(taskId)) {
+              if (subagent.task.status === "idle" && typeof atWork.get(taskId) === "string") {
                 yield* stopSubagentTranscriptFollower(subagent);
                 if (!(yield* isTurnActive)) return;
                 if (
@@ -6647,7 +6669,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // Monitor TaskOutput resembles subagent hydration; do not invent a subagent.
           const subagentUpdate = hydratedRegisteredMonitor
             ? undefined
-            : extractSubagentUpdate(toolCall);
+            : extractSubagentUpdate(toolCall, context.nativeThreadId);
           if (subagentUpdate !== undefined) {
             const existingSubagent =
               context.subagents.get(subagentUpdate.nativeTaskId) ??
@@ -8106,7 +8128,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               for (const event of parseSessionUpdateEvent(notification).events) {
                 if (event._tag !== "ToolCallUpdated") continue;
                 const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-                const subagentUpdate = extractSubagentUpdate(toolCall);
+                const subagentUpdate = extractSubagentUpdate(toolCall, notification.sessionId);
                 if (subagentUpdate === undefined) continue;
                 if (!acpSubagentStatusIsTerminal(subagentUpdate.status)) {
                   continue;
@@ -9106,7 +9128,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             for (const event of parseSessionUpdateEvent(notification).events) {
               if (event._tag !== "ToolCallUpdated") continue;
               const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-              const subagentUpdate = extractSubagentUpdate(toolCall);
+              const subagentUpdate = extractSubagentUpdate(toolCall, notification.sessionId);
               if (
                 subagentUpdate === undefined ||
                 !acpSubagentStatusIsTerminal(subagentUpdate.status)
@@ -10776,8 +10798,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ...(status === "running" || status === "pending"
             ? {}
             : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
+                // Only flavors with per-turn counters (declared or read at finalize)
+                // capture usage, so other agents stay unavailable here.
                 turnTokenUsage: acpPerTurnPromptUsage(
                   context.promptUsage,
                   context.subagents.size > 0,
@@ -11031,6 +11053,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
+          const recordedUsage =
+            flavor.readTurnUsage === undefined
+              ? undefined
+              : yield* flavor.readTurnUsage(context.nativeThreadId, settledStatus);
+          if (recordedUsage !== undefined) {
+            context.promptUsage = addAcpUsage(context.promptUsage, recordedUsage);
+          }
           const settledTurn = providerTurnPayload(context, settledStatus, now);
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined

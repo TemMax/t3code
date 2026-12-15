@@ -695,18 +695,24 @@ export const make = Effect.gen(function* () {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
+    const reader = driver.usage;
     return yield* Effect.forEach(
-      entries.filter(
-        ([, instance]) =>
-          resolveProviderInstanceEnabled(instance) &&
-          (access === "allowed"
-            ? instance.usageAccess === "allowed"
-            : instance.usageAccess === undefined),
-      ),
-      Effect.fnUntraced(function* ([id, instance]) {
+      entries.flatMap(([id, instance]) => {
+        if (!resolveProviderInstanceEnabled(instance)) return [];
+        if (instance.usageAccess !== (access === "allowed" ? "allowed" : undefined)) return [];
+        const config = Option.getOrUndefined(decodeConfig(instance.config ?? {}));
+        if (
+          reader?.kind === "transcripts" &&
+          reader.supportsInstance &&
+          (config === undefined || !reader.supportsInstance(config))
+        )
+          return [];
+        return [{ id, instance, config }];
+      }),
+      Effect.fnUntraced(function* ({ id, instance, config }) {
         const instanceConfig: ProviderUsageInstance<Config> = {
           instanceId: ProviderInstanceId.make(id),
-          config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
+          config,
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
             hostEnvironment,
@@ -916,6 +922,7 @@ export const make = Effect.gen(function* () {
     "XDG_DATA_HOME",
     "ANTIGRAVITY_DATA_DIR",
     "MUSE_HOME",
+    "KIMI_CODE_HOME",
   ]);
 
   const persistedSummarySettings = (settings: ServerSettingsValue) => ({
@@ -970,6 +977,9 @@ export const make = Effect.gen(function* () {
             ? grokInstanceEnabled(instance)
             : resolveProviderInstanceEnabled(instance),
           instance.usageAccess ?? null,
+          instance.driver === "acpRegistry"
+            ? hashCacheDiscriminator(JSON.stringify(instance.config ?? {}))
+            : null,
           typeof instanceConfig?.["setupMode"] === "string" ? instanceConfig["setupMode"] : null,
           typeof instanceConfig?.["homePath"] === "string" ? instanceConfig["homePath"] : null,
           typeof instanceConfig?.["binaryPath"] === "string" ? instanceConfig["binaryPath"] : null,

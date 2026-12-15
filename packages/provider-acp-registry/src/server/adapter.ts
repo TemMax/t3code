@@ -8,6 +8,12 @@ import {
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
+import {
+  extractKimiSubagentUpdate,
+  makeKimiSubagents,
+  normalizeKimiToolCall,
+} from "./kimiSubagents.ts";
+import { kimiCodeHome } from "./kimiUsage.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import { extractAcpSubagentSessionEvent } from "./subagentSessions.ts";
@@ -20,7 +26,7 @@ import {
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
-import { AcpRegistrySettings } from "../settings.ts";
+import { AcpRegistrySettings, isKimiCode } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -225,10 +231,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     registryAgentId === "github-copilot-cli" ||
     (options.settings.source === "local" &&
       /^copilot(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? ""));
-  const isKimi =
-    registryAgentId === "kimi-code" ||
-    (options.settings.source === "local" &&
-      /^kimi(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? ""));
+  const isKimi = isKimiCode(options.settings);
   const isClaude =
     registryAgentId === "claude-acp" ||
     (options.settings.source === "local" &&
@@ -263,15 +266,16 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         },
       }
     : options;
-  const watchKimiPromptOutcome = isKimi
-    ? yield* makeKimiPromptOutcomeWatch(options.environment.KIMI_CODE_HOME)
+  const kimi = isKimi ? yield* makeKimiSubagents() : undefined;
+  const kimiSessionLog = kimi
+    ? yield* makeKimiPromptOutcomeWatch(yield* kimiCodeHome(options.environment), kimi.startPrompt)
     : undefined;
   const copilotRouting = isCopilot ? makeCopilotSubagentRouting() : undefined;
   // Copilot CLI 1.0.105 rejects stdio MCP servers from the client, and Command Code cannot
   // start the stdio bridge on Windows (it spawns MCP commands through cmd.exe, which splits
-  // the unquoted "T3 Code (Beta).exe" path). Both take T3's MCP endpoint over ACP HTTP.
+  // the unquoted "T3 Code (Beta).exe" path). Kimi needs the tools ready for its first prompt.
   const useHttpMcpServers =
-    copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
+    isKimi || copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
     // Cancelling a Copilot prompt also kills the background agents it started.
@@ -280,7 +284,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           ...AcpProviderCapabilitiesV2,
           turns: { ...AcpProviderCapabilitiesV2.turns, supportsSteeringByInterruptRestart: false },
         }
-      : AcpProviderCapabilitiesV2,
+      : isKimi
+        ? {
+            ...AcpProviderCapabilitiesV2,
+            subagents: {
+              ...AcpProviderCapabilitiesV2.subagents,
+              supportsSubagents: true,
+              emitsSubagentLifecycle: true,
+            },
+            approvals: {
+              ...AcpProviderCapabilitiesV2.approvals,
+              approvalsCanOriginateFromSubagents: true,
+            },
+          }
+        : AcpProviderCapabilitiesV2,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     // Claude Code has native ToolSearch; Copilot uses dynamic tools/list_changed; other ACP agents defer via tool_search/tool_call.
@@ -295,14 +312,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         : isOpenCode
           ? { extractElicitationForm: extractOpenCodeElicitationForm }
           : {}),
-    // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
+    // GLM reports per-turn counters in PromptResponse. Kimi records them in the session log.
     ...(isGlm ? { reportsPerTurnPromptUsage: true } : {}),
-    ...(watchKimiPromptOutcome === undefined
+    ...(kimiSessionLog === undefined || kimi === undefined
       ? {}
       : {
+          normalizeToolCall: normalizeKimiToolCall,
+          extractSubagentUpdate: extractKimiSubagentUpdate,
+          readSubagentTranscript: kimi.readSubagentTranscript,
+          subagentsOutlivingPrompt: kimi.subagentsOutlivingPrompt,
+          subagentsIdleOnTurnCompletion: true,
+          replyEndsWithUsageUpdate: true,
           watchPromptOutcome: (sessionId: string) =>
             Effect.map(
-              watchKimiPromptOutcome(sessionId),
+              kimiSessionLog.watch(sessionId),
               (check) => (result: EffectAcpSchema.PromptResponse) =>
                 Effect.map(check(result), (failure) =>
                   failure === undefined
@@ -310,6 +333,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                     : { failure, threadDisposition: "reusable" as const },
                 ),
             ),
+          readTurnUsage: (sessionId: string, status: string) =>
+            kimiSessionLog.readTurnUsage(sessionId, status === "completed"),
         }),
     ...(isVibe ? { registerExtensions: registerMistralVibeAcpExtensions } : {}),
     // Both take effect only when the agent negotiates ACP v2.
@@ -326,9 +351,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     // Hermes is not in the public registry and may run through a wrapper, so only its
     // initialize reply identifies it. agy does the same and is known by its command.
     enablePostSettleContinuation: (initializeResult) =>
-      isAntigravityCli || isHermes(initializeResult),
+      isKimi || isAntigravityCli || isHermes(initializeResult),
     deferFinalizeForBackgroundWork: (initializeResult) =>
-      isAntigravityCli || isHermes(initializeResult),
+      isKimi || isAntigravityCli || isHermes(initializeResult),
     ...(isDevin
       ? {
           clientCapabilitiesMeta: {

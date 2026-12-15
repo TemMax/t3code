@@ -68,3 +68,15 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
   },
 );
 export type AcpRegistrySettings = typeof AcpRegistrySettings.Type;
+
+export function isKimiCode(settings: AcpRegistrySettings): boolean {
+  if (settings.source === "registry") return settings.agentId === "kimi-code";
+  const command = settings.commandPath.split(/[\\/]/u).pop() ?? "";
+  if (/^kimi(?:\.exe|\.cmd)?$/iu.test(command)) return true;
+  return (
+    /^(?:node|npx)(?:\.exe|\.cmd)?$/iu.test(command) &&
+    settings.commandArgs.some((arg) =>
+      /(?:^|[\\/])@moonshot-ai[\\/]kimi-code(?:@[^\\/]+|[\\/]dist[\\/]main\.mjs)?$/u.test(arg),
+    )
+  );
+}

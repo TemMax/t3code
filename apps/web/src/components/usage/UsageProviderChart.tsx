@@ -264,6 +264,7 @@ function UsageChartTooltip({
             <span className="flex items-center gap-1.5 text-muted-foreground">
               <ProviderInstanceIcon
                 driverKind={driverKind}
+                acpRegistryAgentId={provider === "kimi" ? "kimi-code" : undefined}
                 displayName={providerLabel}
                 iconClassName="size-3"
               />

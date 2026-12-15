@@ -1,7 +1,7 @@
 import { usageLimitsShowUsedAtom } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, officialAcpRegistryIconUrlForAgentId } from "@t3tools/contracts";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -9,6 +9,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isKimiLimitPool,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -19,6 +20,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  kimiUsageBreakdown,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { type ReactNode, use, useId, useState } from "react";
@@ -38,7 +40,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
-import { usageProviderKind, useProviderColors } from "./usageProviders";
+import { PROVIDER_LABEL, usageProviderKind, useProviderColors } from "./usageProviders";
 
 const PACE_LABEL = {
   ahead: msg("Ahead of pace"),
@@ -604,8 +606,13 @@ export function UsageLimitsSection({
       {pools.map((pool) => {
         const windows = displayLimitWindows(pool);
         const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-        const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
-        const account = single && accountName(single, m);
+        const kimi = isKimiLimitPool(pool);
+        const provider = kimi
+          ? PROVIDER_LABEL.kimi
+          : (providerClients.get(pool.driver)?.label ?? pool.driver);
+        const account =
+          single &&
+          (kimi && !single.displayName && !single.email ? provider : accountName(single, m));
         const count = single?.limits.resetCredits?.availableCount ?? 0;
         const credits =
           count > 0
@@ -616,7 +623,11 @@ export function UsageLimitsSection({
           .join(", ");
         const heading = (
           <View className="min-w-0 grow shrink flex-row items-center gap-2">
-            <ProviderIcon provider={pool.driver} size={20} />
+            <ProviderIcon
+              provider={pool.driver}
+              iconUrl={kimi ? officialAcpRegistryIconUrlForAgentId("kimi-code") : undefined}
+              size={20}
+            />
             <View className="min-w-0 flex-1">
               <Text className="text-base font-t3-medium text-foreground">{provider}</Text>
               {account && account !== provider ? (
@@ -649,7 +660,7 @@ export function UsageLimitsSection({
               <PoolWindowRow
                 key={`${window.kind}:${window.id}`}
                 pool={window}
-                color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                color={colors[kimi ? "kimi" : (usageProviderKind(pool.driver) ?? "codex")]}
                 now={now}
                 environmentIds={
                   selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
@@ -657,7 +668,7 @@ export function UsageLimitsSection({
                 heading={inlineHeading ? heading : null}
                 accountLabel={accountLabel}
                 label={details?.label}
-                description={details?.description}
+                description={details?.description ?? kimiUsageBreakdown(window, m)}
                 wide={wide}
               />
             ))}
@@ -747,6 +758,8 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
   const [revealed, setRevealed] = useState(false);
   const gt = useGT();
+  const m = useMessages();
+  const breakdown = window && kimiUsageBreakdown(window, m);
   return (
     <SettingsScreen title={gt({ context: "screen title" })`Account`}>
       <ScrollView
@@ -800,6 +813,9 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   </T>
                 )}
               </Text>
+              {breakdown ? (
+                <Text className="text-sm text-foreground-muted">{breakdown}</Text>
+              ) : null}
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>

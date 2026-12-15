@@ -10796,6 +10796,7 @@
   ],
   "c0866aaf188ceac1": ["heute ", ["hour"]],
   "0104ebdbc1ec7df1": ["gestern ", ["hour"]],
+  "8de3afe87e3ac780": ["Verbraucht · Kimi Code ", ["code"], "% · Andere Dienste ", ["other"], "%"],
   "d940d01c67aba38b": "Gesamt",
   "94edf69eaf5edc87": "Gesamte Nutzung deines Tarifs in diesem Abrechnungszeitraum.",
   "9de99270831274a7": "Cursor-Modelle",
