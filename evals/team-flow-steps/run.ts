@@ -25,16 +25,18 @@ if (!Number.isInteger(samples) || samples < 1) throw new Error("--samples must b
 const selected = values.case ? cases.filter((entry) => values.case?.includes(entry.id)) : cases;
 const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-team-flow-steps-"));
 
-/** One tool-free turn with the step's real prompt and output schema; the structured output. */
-const sample = (prompt: string, schema: object) => {
+/**
+ * One tool-free turn with the step's real prompt and output schema: the structured output, or
+ * the plain reply of a step that asks for no output.
+ */
+const sample = (prompt: string, schema: object | undefined) => {
   const run = NodeChildProcess.spawnSync(
     "claude",
     [
       "-p",
       "--output-format",
       "json",
-      "--json-schema",
-      JSON.stringify(schema),
+      ...(schema === undefined ? [] : ["--json-schema", JSON.stringify(schema)]),
       "--model",
       model,
       "--tools",
@@ -51,9 +53,13 @@ const sample = (prompt: string, schema: object) => {
   if (run.status !== 0) return { error: run.stderr.trim() || `exit ${run.status}` };
   const envelope = JSON.parse(run.stdout) as {
     structured_output?: unknown;
+    result?: unknown;
     total_cost_usd?: number;
   };
-  return { output: envelope.structured_output, cost: envelope.total_cost_usd ?? 0 };
+  return {
+    output: schema === undefined ? envelope.result : envelope.structured_output,
+    cost: envelope.total_cost_usd ?? 0,
+  };
 };
 
 const rows = [];

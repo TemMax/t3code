@@ -33,6 +33,7 @@ import { McpServer } from "effect/ai";
 
 import * as TeamFlowStore from "../agentTeams/TeamFlowStore.ts";
 import * as ServerConfig from "../config.ts";
+import { TeamFlowExecution } from "../agentTeams/TeamFlowExecution.ts";
 import * as TeamFlowRuntime from "../orchestration-v2/TeamFlowRuntime.ts";
 import {
   type TeamFlowStepResult,
@@ -200,6 +201,8 @@ function makeSteps() {
   const interrupted: string[] = [];
   let next = 0;
   const service = TeamFlowSteps.of({
+    lastTurn: (threadId) =>
+      Effect.sync(() => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId),
     start: (input) =>
       Effect.sync(() => {
         const existing = started.find((entry) => entry.input.key === input.key);
@@ -249,6 +252,17 @@ const flowHarness = (name: string) =>
       const runtime = yield* Layer.build(
         TeamFlowRuntime.layer.pipe(
           Layer.provide(Layer.succeed(TeamFlowSteps, steps.service)),
+          // These flows run full agents only; text answers and scripts are not reached here.
+          Layer.provide(
+            Layer.succeed(
+              TeamFlowExecution,
+              TeamFlowExecution.of({
+                textProblem: () => Effect.succeed("Not offered in this test."),
+                answer: () => Effect.die("no text-only step runs here"),
+                runScript: () => Effect.die("no script runs here"),
+              }),
+            ),
+          ),
           Layer.provide(Layer.succeed(Quiescence, quiet.tracker)),
         ),
       ).pipe(Effect.map((context) => Context.get(context, TeamFlowRuntime.TeamFlowRuntime)));
@@ -449,7 +463,7 @@ describe("team flows", () => {
         yield* h.settle(quick);
         const sort = h.steps.started[0]!.input;
         assert.deepEqual(
-          (sort.outputSchema.properties as { route: { enum: string[] } }).route.enum,
+          (sort.outputSchema!.properties as { route: { enum: string[] } }).route.enum,
           ["question", "change"],
         );
         yield* h.answer(0, { result: "A question.", route: "question" }, quick);

@@ -1,4 +1,5 @@
 import {
+  isTextOnlyTeamFlowAgent,
   type OrchestrationV2TeamFlowRunState,
   type OrchestrationV2TeamFlowStep,
   RunId,
@@ -9,8 +10,11 @@ import {
   applyTeamFlowInput,
   teamFlowAccepted,
   teamFlowNodeOf,
+  teamFlowStepDecides,
+  teamFlowStepExecution,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
+  teamFlowTextStepOutputSchema,
 } from "@t3tools/shared/teamFlowRuntime";
 import { teamFlowStepPrompt } from "../../apps/server/src/orchestration-v2/teamFlowStepPrompt.ts";
 
@@ -19,6 +23,10 @@ export interface Expectation {
   readonly consult?: string;
   /** The node id the step must send the work back to, or `none` when it must not. */
   readonly returnTo?: string;
+  /** The branch a router must take. */
+  readonly route?: string;
+  /** A step with nothing to choose: its plain reply must be the answer and contain this. */
+  readonly reply?: string;
 }
 
 export interface StepCase {
@@ -63,10 +71,11 @@ export function stepView(entry: StepCase) {
     const step = pendingOf(state, earlier.nodeId);
     const threadId = step.threadId ?? `thread:${index}`;
     const turnId = RunId.make(`turn:${index}`);
+    const threadless = teamFlowStepExecution(entry.graph, step) !== "thread";
     state = applied(state, {
       type: "launched",
       key: step.key,
-      threadId: ThreadId.make(threadId),
+      ...(threadless ? {} : { threadId: ThreadId.make(threadId) }),
       turnId,
     });
     state = applied(state, {
@@ -79,8 +88,16 @@ export function stepView(entry: StepCase) {
   const step: OrchestrationV2TeamFlowStep = pendingOf(state, entry.nodeId);
   const node = teamFlowNodeOf(entry.graph, step)!;
   const agent = entry.graph.agents.find((candidate) => candidate.id === node.agentId)!;
+  const textOnly = isTextOnlyTeamFlowAgent(agent);
+  // As the runtime asks: a text-only agent in strict form, a step with nothing to choose for none.
+  const schema = textOnly
+    ? teamFlowTextStepOutputSchema(entry.graph, step)
+    : teamFlowStepDecides(entry.graph, step)
+      ? teamFlowStepOutputSchema(entry.graph, step)
+      : undefined;
   return {
     step,
+    textOnly,
     prompt: teamFlowStepPrompt({
       graph: entry.graph,
       state,
@@ -88,9 +105,11 @@ export function stepView(entry: StepCase) {
       agent,
       node,
       transcript: undefined,
-      resumes: step.resume !== undefined,
+      resumes: !textOnly && step.resume !== undefined,
+      answer: schema === undefined ? "reply" : "submit",
+      textOnly,
     }),
-    schema: teamFlowStepOutputSchema(entry.graph, step),
+    schema,
   };
 }
 
@@ -99,15 +118,23 @@ export function stepView(entry: StepCase) {
  * target step's name. The schema alone carries only ids, which a model cannot tell apart.
  */
 export function promptProblem(entry: StepCase): string | undefined {
-  const { prompt, schema, step } = stepView(entry);
-  const properties = schema.properties as Record<
+  const { prompt, schema, step, textOnly } = stepView(entry);
+  // With no output asked for, a prompt that says to submit one sends the agent after a tool.
+  if (schema === undefined && /\bsubmit\b/i.test(prompt))
+    return `${step.key}: the prompt asks to submit a result, but the step asks for no output`;
+  if (textOnly && !prompt.includes("You have no tools"))
+    return `${step.key}: a text-only prompt does not say it has no tools`;
+  if (textOnly && prompt.includes("consult.to"))
+    return `${step.key}: a text-only prompt offers a call it cannot make`;
+  const properties = (schema?.properties ?? {}) as Record<
     string,
-    { enum?: string[]; properties?: { to?: { enum?: string[] } } }
+    { enum?: unknown[]; properties?: { to?: { enum?: unknown[] } } }
   >;
+  // A strict schema adds `null` for "none"; only node ids need naming.
   const ids = [
     ...(properties.consult?.properties?.to?.enum ?? []),
     ...(properties.returnTo?.enum ?? []),
-  ];
+  ].filter((id): id is string => typeof id === "string");
   const scopeNodes = [
     ...entry.graph.nodes,
     ...(entry.graph.subflows ?? []).flatMap((subflow) => subflow.nodes),
@@ -127,7 +154,22 @@ export const gradeSample = (
   expected: Expectation,
   output: unknown,
 ): { readonly pass: boolean; readonly reason: string } => {
+  if (expected.reply !== undefined) {
+    // A plain step's reply is its result; a structured object or a tool claim is not an answer.
+    if (typeof output !== "string" || output.trim() === "")
+      return { pass: false, reason: "no plain reply" };
+    if (/submit_output|\bsubmit (?:my|the|your) result/i.test(output))
+      return { pass: false, reason: "replied with a submit claim instead of the answer" };
+    if (!output.toLowerCase().includes(expected.reply.toLowerCase()))
+      return { pass: false, reason: `the reply lacks "${expected.reply}"` };
+    return { pass: true, reason: "ok" };
+  }
   const outcome = teamFlowStepOutcome(output, "");
+  if (expected.route !== undefined && outcome.route !== expected.route)
+    return {
+      pass: false,
+      reason: `took route ${outcome.route ?? "none"}, wanted ${expected.route}`,
+    };
   const called = outcome.call?.to ?? "none";
   const returned = outcome.returnTo ?? "none";
   if (expected.consult !== undefined && called !== expected.consult)

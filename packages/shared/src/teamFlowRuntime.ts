@@ -200,6 +200,58 @@ export function teamFlowStepOutputSchema(
   return { type: "object", properties, required, additionalProperties: false };
 }
 
+/**
+ * Whether a step's turn has a choice to submit: a branch, a send-back or a call. Otherwise it is
+ * asked for no output at all, and its plain reply is its result.
+ */
+export function teamFlowStepDecides(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "callsRefused">,
+): boolean {
+  const schema = teamFlowStepOutputSchema(graph, step);
+  return Object.keys(schema.properties as Record<string, unknown>).length > 1;
+}
+
+/**
+ * A text-only step's reply schema in the strict form native structured output takes: every field
+ * required, an optional one nullable, and no calls, which a text-only agent cannot make.
+ * Undefined for a step with nothing to decide, which answers in plain text.
+ */
+export function teamFlowTextStepOutputSchema(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "callsRefused">,
+): Record<string, unknown> | undefined {
+  if (!teamFlowStepDecides(graph, step)) return undefined;
+  const schema = teamFlowStepOutputSchema(graph, step);
+  const { consult: _consult, ...properties } = schema.properties as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const required = schema.required as string[];
+  const strict = Object.fromEntries(
+    Object.entries(properties).map(([name, property]) =>
+      required.includes(name)
+        ? [name, property]
+        : [
+            name,
+            {
+              ...property,
+              type: ["string", "null"],
+              ...(Array.isArray(property.enum) ? { enum: [...property.enum, null] } : {}),
+              description: `${String(property.description ?? "")} Otherwise null.`.trim(),
+            },
+          ],
+    ),
+  );
+  if (Object.keys(strict).length < 2) return undefined;
+  return {
+    type: "object",
+    properties: strict,
+    required: Object.keys(strict),
+    additionalProperties: false,
+  };
+}
+
 /** What a finished turn submitted, read against the step's schema. A missing result is the reply. */
 export function teamFlowStepOutcome(
   output: unknown,
@@ -904,8 +956,13 @@ class Run {
     if (scope === undefined || node === undefined)
       return this.fail(`Step ${step.key} left the graph.`);
     // Each finished turn adds its own usage once; a new object, so earlier states keep theirs.
-    const usage = addTeamFlowUsage(step.usage, outcome.usage);
-    if (usage !== undefined) step.usage = usage;
+    // A turn that reported nothing makes every later total partial, whichever turn it was.
+    if (step.usage === undefined && outcome.usage === undefined) step.usageUnknown = true;
+    else
+      step.usage = addTeamFlowUsage(
+        step.usage ?? (step.usageUnknown === true ? { partial: true } : undefined),
+        outcome.usage,
+      );
     if (!outcome.ok) {
       return this.hold(
         step,
@@ -934,6 +991,10 @@ class Run {
         caller.resume = clip(`${node.name} answered:\n\n${result}`, TEXT_MAX);
       }
       return;
+    }
+    if (outcome.call !== undefined && teamFlowStepExecution(this.graph, step) !== "thread") {
+      // Only a full agent's turn can wait for an answer; a call from any other is never taken.
+      return this.hold(step, "failed", `"${node.name}" cannot ask another agent.`);
     }
     if (outcome.call !== undefined && step.callsRefused !== true) {
       const call = outcome.call;
@@ -1206,6 +1267,7 @@ export function applyTeamFlowInput(
         turnId: input.turnId,
         startedAt: step.startedAt ?? now,
       });
+      if (input.usage !== undefined) step.usage = addTeamFlowUsage(step.usage, input.usage);
       delete step.resume;
       const node = teamFlowNodeOf(graph, step);
       if (input.threadId !== undefined && node?.agentId !== undefined) {

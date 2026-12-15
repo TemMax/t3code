@@ -1,5 +1,6 @@
 // A team flow step's turn is an ordinary thread turn that was asked for a result.
 import {
+  addTeamFlowUsage,
   AGENT_TEAM_SOLO,
   CommandId,
   MessageId,
@@ -9,7 +10,9 @@ import {
   type ProjectId,
   type RunId,
   type RuntimeMode,
+  type TeamFlowUsage,
   ThreadId,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -51,7 +54,8 @@ export interface TeamFlowStepStart {
   readonly thread: ThreadId | undefined;
   readonly title: string;
   readonly prompt: string;
-  readonly outputSchema: Readonly<Record<string, Schema.Json>>;
+  /** Absent for a step with nothing to choose: its plain reply is its result. */
+  readonly outputSchema: Readonly<Record<string, Schema.Json>> | undefined;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly workspace: OrchestrationV2ThreadLaunchWorkspaceStrategy;
@@ -63,6 +67,41 @@ export interface TeamFlowStepResult {
   readonly reply: string;
   readonly output?: unknown;
   readonly tokens?: number;
+  /** What the turn used, failed and stopped turns included; absent when nothing was reported. */
+  readonly usage?: TeamFlowUsage;
+}
+
+/**
+ * A turn's main-agent usage as a team flow counts it. A counter the provider left out stays
+ * unknown, and a total that leaves out part of the work is marked partial.
+ */
+function teamFlowTurnUsage(
+  usages: ReadonlyArray<TurnTokenUsage | undefined>,
+): TeamFlowUsage | undefined {
+  let total: TeamFlowUsage | undefined;
+  let missing = false;
+  for (const usage of usages) {
+    if (usage === undefined) {
+      missing = true;
+      continue;
+    }
+    const counted: TeamFlowUsage = {
+      ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+      ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+      ...(usage.cachedInputTokens === undefined
+        ? {}
+        : { cachedInputTokens: usage.cachedInputTokens }),
+      ...(usage.cacheCreationTokens === undefined
+        ? {}
+        : { cacheCreationTokens: usage.cacheCreationTokens }),
+      ...(usage.requests === undefined ? {} : { requests: usage.requests }),
+      ...(usage.usageStatus !== "complete" || usage.hasSubagents || usage.otherUsage !== undefined
+        ? { partial: true }
+        : {}),
+    };
+    total = addTeamFlowUsage(total, counted);
+  }
+  return total === undefined || !missing ? total : { ...total, partial: true };
 }
 
 /** Where team flow steps run. The server runs them as threads; tests script them. */
@@ -80,6 +119,8 @@ export class TeamFlowSteps extends Context.Service<
     readonly interrupt: (
       turn: TeamFlowStepTurn & { readonly reason: string },
     ) => Effect.Effect<void, TeamFlowStepError>;
+    /** The thread's latest turn, or undefined when the thread is gone or has none. */
+    readonly lastTurn: (threadId: ThreadId) => Effect.Effect<RunId | undefined, TeamFlowStepError>;
   }
 >()("t3/orchestration-v2/TeamFlowSteps") {}
 
@@ -134,7 +175,7 @@ const make = Effect.gen(function* () {
             attachments: [],
             modelSelection: input.modelSelection,
             mode: "queue",
-            outputSchema: input.outputSchema,
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
             createdBy: "system",
             creationSource: "server",
           })
@@ -158,7 +199,7 @@ const make = Effect.gen(function* () {
             messageId,
             text: input.prompt,
             attachments: [],
-            outputSchema: input.outputSchema,
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           },
           createdBy: "system",
           creationSource: "server",
@@ -188,8 +229,21 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not wait for the step's turn")));
         const run = waited.run;
         if (waited.timedOut || run === null) continue;
+        const attempts = run.activeAttemptId === null ? [] : [run.activeAttemptId];
         if (run.status !== "completed") {
-          return { ending: run.status === "failed" ? "failed" : "stopped", reply: "" };
+          const { providerTurns } = yield* threads
+            .getThreadRecords(turn.threadId, ["providerTurns"], {
+              providerTurnAttemptIds: attempts,
+            })
+            .pipe(Effect.orElseSucceed(() => ({ providerTurns: [] })));
+          const usage = teamFlowTurnUsage(
+            providerTurns.map((providerTurn) => providerTurn.turnTokenUsage),
+          );
+          return {
+            ending: run.status === "failed" ? "failed" : "stopped",
+            reply: "",
+            ...(usage === undefined ? {} : { usage }),
+          };
         }
         const records = yield* threads
           .getThreadRecords(turn.threadId, ["messages", "turnItems", "providerTurns"], {
@@ -197,7 +251,7 @@ const make = Effect.gen(function* () {
             messageRunIds: [run.id],
             turnItemRunId: run.id,
             turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+            providerTurnAttemptIds: attempts,
           })
           .pipe(Effect.mapError(failed("Could not read the step's reply")));
         const tokens = records.providerTurns.reduce(
@@ -207,14 +261,30 @@ const make = Effect.gen(function* () {
             (providerTurn.turnTokenUsage?.outputTokens ?? 0),
           0,
         );
+        const usage = teamFlowTurnUsage(
+          records.providerTurns.map((providerTurn) => providerTurn.turnTokenUsage),
+        );
         return {
           ending: "completed",
           reply: subagentResultForRun(records, run).text,
           ...(run.output === undefined ? {} : { output: run.output.value }),
           ...(tokens > 0 ? { tokens } : {}),
+          ...(usage === undefined ? {} : { usage }),
         };
       }
     }),
+    lastTurn: Effect.fn("TeamFlowSteps.lastTurn")(
+      function* (threadId) {
+        const shell = yield* threads.getThreadShell(threadId);
+        if (shell === null || shell.deletedAt !== null) return undefined;
+        const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+        let latest: (typeof runs)[number] | undefined;
+        for (const run of runs)
+          if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
+        return latest?.id;
+      },
+      Effect.mapError(failed("Could not read the step's thread")),
+    ),
     interrupt: Effect.fn("TeamFlowSteps.interrupt")(function* (turn) {
       const shell = yield* threads
         .getThreadShell(turn.threadId)

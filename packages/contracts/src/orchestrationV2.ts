@@ -1078,6 +1078,8 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   tokens: Schema.optional(NonNegativeInt),
   /** Every turn of this attempt added up, failed ones included. */
   usage: Schema.optional(TeamFlowUsage),
+  /** A turn of this attempt reported no usage, so any total of it is partial. */
+  usageUnknown: Schema.optional(Schema.Boolean),
   error: TeamFlowStepProgress.fields.error,
 });
 export type OrchestrationV2TeamFlowStep = typeof OrchestrationV2TeamFlowStep.Type;
@@ -1151,6 +1153,8 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     key: TeamFlowStepKey,
     threadId: Schema.optional(ThreadId),
     turnId: RunId,
+    /** Model work done for the step before its turn: a compact step's summary of its source. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
   Schema.Struct({
     type: Schema.Literal("finished"),

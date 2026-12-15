@@ -12,13 +12,17 @@ import {
   type OrchestrationV2TeamFlowInput,
   type OrchestrationV2TeamFlowRunState,
   type OrchestrationV2TeamFlowStep,
+  type OrchestrationV2TeamFlowStepOutcome,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type RunId,
+  RunId,
   type ServerProvider,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowNode,
+  type TeamFlowUsage,
   type ThreadId,
+  addTeamFlowUsage,
+  isTextOnlyTeamFlowAgent,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -27,20 +31,27 @@ import {
   teamFlowHasWorkToRecover,
   teamFlowNeedsBegin,
   teamFlowNodeOf,
+  teamFlowSourceStep,
+  teamFlowStepDecides,
   teamFlowStepExecution,
+  teamFlowStepInputs,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
+  teamFlowTextStepOutputSchema,
 } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
-import type * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { TeamFlowExecution } from "../agentTeams/TeamFlowExecution.ts";
 import * as TeamFlowStore from "../agentTeams/TeamFlowStore.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -51,7 +62,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { TeamFlowSteps } from "./TeamFlowSteps.ts";
 import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "./teamFlowRuns.ts";
-import { teamFlowStepPrompt } from "./teamFlowStepPrompt.ts";
+import { teamFlowCompactPrompt, teamFlowStepPrompt } from "./teamFlowStepPrompt.ts";
 
 export class TeamFlowRuntime extends Context.Service<
   TeamFlowRuntime,
@@ -74,6 +85,55 @@ const isActive = (run: Pick<OrchestrationV2Run, "status">) =>
 
 const clipEnd = (text: string, max: number) =>
   text.length <= max ? text : `…${text.slice(text.length - max + 1)}`;
+
+type Outcome = OrchestrationV2TeamFlowStepOutcome;
+
+/** A script does no model work: its usage is known, and zero. */
+const SCRIPT_USAGE: TeamFlowUsage = { inputTokens: 0, outputTokens: 0, requests: 0 };
+
+/** The key of a step attempt's work in this process. */
+const workKey = (
+  run: Pick<OrchestrationV2Run, "id">,
+  step: Pick<OrchestrationV2TeamFlowStep, "key">,
+) => `${run.id}|${step.key}`;
+
+const submittedResult = (output: unknown) =>
+  typeof output === "object" &&
+  output !== null &&
+  typeof (output as { result?: unknown }).result === "string"
+    ? (output as { result: string }).result.trim()
+    : "";
+
+/** An answer that says nothing and chooses nothing is not a finished step. */
+const answered = (outcome: Outcome): Outcome =>
+  outcome.ok &&
+  outcome.result.trim() === "" &&
+  outcome.call === undefined &&
+  outcome.route === undefined &&
+  outcome.returnTo === undefined
+    ? {
+        ok: false,
+        error: "The step ended without an answer.",
+        ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
+      }
+    : outcome;
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * A text-only answer read as the step's outcome: plain text is the result as it is; a structured
+ * reply is read against the step's schema. A call is never taken from it: a text-only agent has
+ * no session to wait in.
+ */
+const textOutcome = (text: string, structured: boolean): Outcome => {
+  if (!structured) return answered({ ok: true, result: text.trim() });
+  const parsed = decodeJson(text);
+  if (Option.isNone(parsed))
+    return { ok: false, error: "The text-only answer was not in the form its step asks for." };
+  const { call: _call, ...outcome } = teamFlowStepOutcome(parsed.value, "");
+  return answered(outcome);
+};
 
 /** The agent ids a graph's steps run, subflows included. */
 const agentIdsOf = (graph: TeamFlow) =>
@@ -113,8 +173,17 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const steps = yield* TeamFlowSteps;
+  const execution = yield* TeamFlowExecution;
   const locks = yield* KeyedLock.make<RunId>();
   const watchers = yield* FiberSet.make<void, never>();
+  // A script or text answer under way in this process, by its step attempt.
+  const executing = yield* FiberMap.make<string, void, never>();
+  // A compact step's summary, written before its turn starts.
+  const handoffs = new Map<
+    string,
+    { readonly from: string; readonly summary: string; readonly usage: TeamFlowUsage }
+  >();
+  const preparing = new Set<string>();
   const quiescence = yield* Quiescence;
   const watched = new Set<string>();
   const retryingStops = new Set<RunId>();
@@ -180,6 +249,11 @@ const make = Effect.gen(function* () {
     }
     const graph = pinned.value.graph;
     const providers = yield* providerRegistry.getProviders;
+    const compactAgents = new Set(
+      [...graph.nodes, ...(graph.subflows ?? []).flatMap((subflow) => subflow.nodes)].flatMap(
+        (node) => (node.context === "compact" && node.agentId !== undefined ? [node.agentId] : []),
+      ),
+    );
     for (const agentId of agentIdsOf(graph)) {
       const agent = graph.agents.find((candidate) => candidate.id === agentId);
       if (agent === undefined) {
@@ -199,6 +273,16 @@ const make = Effect.gen(function* () {
       );
       if (problem !== undefined) {
         return { ok: false as const, reason: `${problem} The flow did not run.` };
+      }
+      // A text-only agent and a compact handoff need a tool-free answer: never a full turn instead.
+      if (isTextOnlyTeamFlowAgent(agent) || compactAgents.has(agent.id)) {
+        const textProblem = yield* execution.textProblem(agent.modelSelection, thread.projectId);
+        if (textProblem !== undefined) {
+          return {
+            ok: false as const,
+            reason: `Agent "${agent.name}" ${isTextOnlyTeamFlowAgent(agent) ? "is text-only" : "goes on from a summary"}, which needs a tool-free answer: ${textProblem} The flow did not run.`,
+          };
+        }
       }
       const member: AgentTeamMember = {
         role: "general",
@@ -276,6 +360,47 @@ const make = Effect.gen(function* () {
     return undefined;
   };
 
+  /**
+   * The session a `from-step` step goes on in: its source's thread, while nothing but the source
+   * and this step's own earlier attempts has run in it. Work that went on there since would hand
+   * the step a session it was not built from.
+   */
+  const fromStepThread = Effect.fn("TeamFlowRuntime.fromStepThread")(function* (
+    state: OrchestrationV2TeamFlowRunState,
+    step: OrchestrationV2TeamFlowStep,
+    node: TeamFlowNode,
+  ) {
+    const found = teamFlowSourceStep(state, step);
+    if (!found.ok) return { ok: false as const, reason: found.reason };
+    const source = found.source;
+    const threadId = source?.threadId;
+    if (source === undefined || threadId === undefined || source.turnId === undefined)
+      return { ok: false as const, reason: `Step "${node.name}" has no session to go on in.` };
+    const sourceName = (state.graph && teamFlowNodeOf(state.graph, source)?.name) ?? source.nodeId;
+    const own = new Set<string>([source.turnId]);
+    for (const attempt of state.steps)
+      if (
+        attempt.nodeId === step.nodeId &&
+        attempt.callerKey === undefined &&
+        attempt.threadId === threadId &&
+        attempt.turnId !== undefined &&
+        attempt.scope.join("/") === step.scope.join("/")
+      )
+        own.add(attempt.turnId);
+    const latest = yield* steps.lastTurn(threadId).pipe(Effect.option);
+    if (Option.isNone(latest) || latest.value === undefined)
+      return {
+        ok: false as const,
+        reason: `Step "${node.name}" goes on in the session of "${sourceName}", which no longer exists.`,
+      };
+    if (!own.has(latest.value))
+      return {
+        ok: false as const,
+        reason: `Step "${node.name}" goes on in the session of "${sourceName}", which has done other work since, so it is not the session this step goes on from. Change the step's context, then send the message again.`,
+      };
+    return { ok: true as const, threadId };
+  });
+
   const workspaceFor = (
     thread: OrchestrationV2AppThread,
     agent: TeamFlowAgent,
@@ -294,6 +419,7 @@ const make = Effect.gen(function* () {
 
   const watch = Effect.fn("TeamFlowRuntime.watch")(function* (
     run: OrchestrationV2Run,
+    graph: TeamFlow,
     step: OrchestrationV2TeamFlowStep,
   ) {
     const threadId = step.threadId;
@@ -302,20 +428,28 @@ const make = Effect.gen(function* () {
     const id = `${run.id}|${step.key}|${turnId}`;
     if (watched.has(id)) return;
     watched.add(id);
+    // The schema the turn was started with: a step without a choice gave none.
+    const decides = teamFlowStepDecides(graph, step);
     yield* FiberSet.run(
       watchers,
       quiescence.waiting(steps.result({ threadId, turnId })).pipe(
-        Effect.map((result) =>
-          result.ending === "completed"
-            ? {
-                ...teamFlowStepOutcome(result.output, result.reply),
-                ...(result.tokens === undefined ? {} : { tokens: result.tokens }),
-              }
-            : result.ending === "failed"
-              ? { ok: false as const, error: "The step's turn failed." }
-              : { ok: false as const, error: "The step's turn was stopped.", stopped: true },
-        ),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.reason })),
+        Effect.map((result): Outcome => {
+          const usage = result.usage === undefined ? {} : { usage: result.usage };
+          if (result.ending === "failed")
+            return { ok: false, error: "The step's turn failed.", ...usage };
+          if (result.ending === "stopped")
+            return { ok: false, error: "The step's turn was stopped.", stopped: true, ...usage };
+          const outcome = decides
+            ? teamFlowStepOutcome(result.output, result.reply)
+            : // Its reply is the answer; only an empty one falls back to a submitted result.
+              { ok: true as const, result: result.reply.trim() || submittedResult(result.output) };
+          return answered({
+            ...outcome,
+            ...(result.tokens === undefined ? {} : { tokens: result.tokens }),
+            ...usage,
+          });
+        }),
+        Effect.catch((error) => Effect.succeed<Outcome>({ ok: false, error: error.reason })),
         Effect.flatMap((outcome) =>
           apply(run, `team-flow:${run.id}:finished:${step.key}:${turnId}`, {
             type: "finished",
@@ -335,11 +469,48 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const stop = Effect.fn("TeamFlowRuntime.stop")(function* (step: OrchestrationV2TeamFlowStep) {
+  /**
+   * Runs a step's threadless work in a fiber of its own, outside the run's lock, and hands back
+   * what it returns. Stop interrupts it by the step's key; a restart ends it for good.
+   */
+  const execute = (
+    run: OrchestrationV2Run,
+    step: OrchestrationV2TeamFlowStep,
+    turnId: RunId,
+    work: Effect.Effect<Outcome>,
+  ) =>
+    FiberMap.run(
+      executing,
+      workKey(run, step),
+      quiescence.waiting(work).pipe(
+        Effect.flatMap((outcome) =>
+          apply(run, `team-flow:${run.id}:finished:${step.key}:${turnId}`, {
+            type: "finished",
+            key: step.key,
+            turnId,
+            outcome,
+          }),
+        ),
+        Effect.andThen(
+          FiberSet.run(watchers, reconcile(run.threadId, run.id).pipe(quiescence.busy)),
+        ),
+        Effect.asVoid,
+        quiescence.busy,
+      ),
+      { onlyIfMissing: true },
+    );
+
+  const stop = Effect.fn("TeamFlowRuntime.stop")(function* (
+    run: OrchestrationV2Run,
+    step: OrchestrationV2TeamFlowStep,
+  ) {
     if (step.turnId === undefined) return false;
-    // Script and text-only work has no thread to interrupt; whatever still runs it in this
-    // process must be interrupted before this point, and after a restart nothing does.
-    if (step.threadId === undefined) return true;
+    // A script or text answer has no thread: its fiber here is all there is to stop. After a
+    // restart nothing runs it.
+    if (step.threadId === undefined) {
+      yield* FiberMap.remove(executing, workKey(run, step));
+      return true;
+    }
     return yield* steps
       .interrupt({
         threadId: step.threadId,
@@ -357,6 +528,170 @@ const make = Effect.gen(function* () {
       );
   });
 
+  /** Writes a compact step's summary of its source, outside the run's lock, then launches it. */
+  const summarize = Effect.fn("TeamFlowRuntime.summarize")(function* (
+    run: OrchestrationV2Run,
+    state: OrchestrationV2TeamFlowRunState,
+    graph: TeamFlow,
+    thread: OrchestrationV2AppThread,
+    step: OrchestrationV2TeamFlowStep,
+    node: TeamFlowNode,
+    agent: TeamFlowAgent,
+    source: OrchestrationV2TeamFlowStep,
+  ) {
+    const key = workKey(run, step);
+    if (preparing.has(key)) return;
+    preparing.add(key);
+    const from = teamFlowNodeOf(graph, source)?.name ?? source.nodeId;
+    yield* FiberMap.run(
+      executing,
+      `${key}|summary`,
+      quiescence
+        .waiting(
+          execution.answer({
+            projectId: thread.projectId,
+            modelSelection: agent.modelSelection,
+            prompt: teamFlowCompactPrompt({ graph, state, source, next: node }),
+          }),
+        )
+        .pipe(
+          Effect.flatMap((summary) =>
+            Effect.sync(() => {
+              handoffs.set(key, {
+                from,
+                summary: summary.text,
+                usage: summary.usage ?? { partial: true },
+              });
+            }),
+          ),
+          Effect.catch((error) =>
+            fail(
+              run,
+              state,
+              `Step "${node.name}" could not summarize "${from}": ${error.reason}`,
+            ).pipe(Effect.asVoid),
+          ),
+          Effect.ensuring(Effect.sync(() => preparing.delete(key))),
+          Effect.andThen(
+            FiberSet.run(watchers, reconcile(run.threadId, run.id).pipe(quiescence.busy)),
+          ),
+          Effect.asVoid,
+          quiescence.busy,
+        ),
+      { onlyIfMissing: true },
+    );
+  });
+
+  /** Records a threadless launch before its work starts, so a restart never runs it again. */
+  const recordLaunch = (run: OrchestrationV2Run, step: OrchestrationV2TeamFlowStep) => {
+    const turnId = RunId.make(`team-flow-work:${run.id}:${step.key}`);
+    return apply(run, `team-flow:${run.id}:launched:${step.key}:${turnId}`, {
+      type: "launched",
+      key: step.key,
+      turnId,
+    }).pipe(Effect.map((recorded) => (recorded ? turnId : undefined)));
+  };
+
+  const launchScript = Effect.fn("TeamFlowRuntime.launchScript")(function* (
+    run: OrchestrationV2Run,
+    state: OrchestrationV2TeamFlowRunState,
+    thread: OrchestrationV2AppThread,
+    step: OrchestrationV2TeamFlowStep,
+    node: TeamFlowNode,
+  ) {
+    const script = node.script;
+    if (script === undefined)
+      return yield* fail(run, state, `Script step "${node.name}" names no file to run.`);
+    const inputs = teamFlowStepInputs(state, step);
+    if (!inputs.ok) return yield* fail(run, state, inputs.reason);
+    // Run data reaches the script as JSON on stdin only; the path and arguments are the graph's.
+    const stdin = yield* encodeJson({
+      request: state.request ?? "",
+      inputs: inputs.inputs.map(({ name, result }) => ({ name, result })),
+    }).pipe(Effect.orDie);
+    const turnId = yield* recordLaunch(run, step);
+    if (turnId === undefined) return;
+    yield* execute(
+      run,
+      step,
+      turnId,
+      execution.runScript({ thread, script, stdin }).pipe(
+        Effect.map((result): Outcome => ({ ok: true, result, usage: SCRIPT_USAGE })),
+        Effect.catch((error) =>
+          Effect.succeed<Outcome>({ ok: false, error: error.reason, usage: SCRIPT_USAGE }),
+        ),
+      ),
+    );
+  });
+
+  const launchText = Effect.fn("TeamFlowRuntime.launchText")(function* (
+    run: OrchestrationV2Run,
+    state: OrchestrationV2TeamFlowRunState,
+    graph: TeamFlow,
+    thread: OrchestrationV2AppThread,
+    step: OrchestrationV2TeamFlowStep,
+    node: TeamFlowNode,
+    agent: TeamFlowAgent,
+  ) {
+    const found = teamFlowSourceStep(state, step);
+    if (!found.ok) return yield* fail(run, state, found.reason);
+    const source = node.context === "compact" ? found.source : undefined;
+    const schema = teamFlowTextStepOutputSchema(graph, step) as
+      | Readonly<Record<string, Schema.Json>>
+      | undefined;
+    const promptFor = (handoff: { readonly from: string; readonly summary: string } | undefined) =>
+      teamFlowStepPrompt({
+        graph,
+        state,
+        step,
+        agent,
+        node,
+        transcript: undefined,
+        resumes: false,
+        answer: schema === undefined ? "reply" : "submit",
+        textOnly: true,
+        handoff,
+      });
+    const turnId = yield* recordLaunch(run, step);
+    if (turnId === undefined) return;
+    const ask = (prompt: string, outputSchema?: Readonly<Record<string, Schema.Json>>) =>
+      execution.answer({
+        projectId: thread.projectId,
+        modelSelection: agent.modelSelection,
+        prompt,
+        outputSchema,
+      });
+    const work = Effect.gen(function* () {
+      let spent: TeamFlowUsage | undefined;
+      let handoff: { readonly from: string; readonly summary: string } | undefined;
+      if (source !== undefined) {
+        const from = teamFlowNodeOf(graph, source)?.name ?? source.nodeId;
+        const summary = yield* ask(
+          teamFlowCompactPrompt({ graph, state, source, next: node }),
+        ).pipe(Effect.result);
+        if (summary._tag === "Failure")
+          return {
+            ok: false as const,
+            error: `Could not summarize "${from}": ${summary.failure.reason}`,
+          };
+        spent = summary.success.usage ?? { partial: true };
+        handoff = { from, summary: summary.success.text };
+      }
+      const reply = yield* ask(promptFor(handoff), schema).pipe(Effect.result);
+      if (reply._tag === "Failure")
+        return {
+          ok: false as const,
+          error: reply.failure.reason,
+          ...(spent === undefined ? {} : { usage: spent }),
+        };
+      const usage =
+        spent === undefined ? reply.success.usage : addTeamFlowUsage(spent, reply.success.usage);
+      const outcome = textOutcome(reply.success.text, schema !== undefined);
+      return usage === undefined ? outcome : { ...outcome, usage };
+    });
+    yield* execute(run, step, turnId, work);
+  });
+
   const launch = Effect.fn("TeamFlowRuntime.launch")(function* (
     run: OrchestrationV2Run,
     state: OrchestrationV2TeamFlowRunState,
@@ -365,35 +700,48 @@ const make = Effect.gen(function* () {
     step: OrchestrationV2TeamFlowStep,
   ) {
     const node = teamFlowNodeOf(graph, step);
-    const execution = teamFlowStepExecution(graph, step);
-    // Never run a text-only agent, a script or a source context as an ordinary agent turn.
-    if (execution === "script" || execution === "text") {
-      return yield* fail(
-        run,
-        state,
-        `Step "${node?.name ?? step.nodeId}" runs ${execution === "script" ? "a script" : "a text-only agent"}, which this server cannot run.`,
-      );
-    }
-    if (node?.context === "compact" || node?.context === "from-step") {
-      return yield* fail(
-        run,
-        state,
-        `Step "${node.name}" goes on from an earlier step, which this server cannot run.`,
-      );
-    }
-    const agent = graph.agents.find((candidate) => candidate.id === node?.agentId);
-    if (node === undefined || agent === undefined || execution !== "thread") {
+    const executionKind = teamFlowStepExecution(graph, step);
+    if (node === undefined || executionKind === undefined) {
       return yield* fail(run, state, `Step ${step.key} has no agent to run it.`);
     }
     const current = yield* settings.getSettings.pipe(Effect.orDie);
     if (!current.enableAgentTeams) {
       return yield* fail(run, state, "Agent teams were turned off while this team flow ran.");
     }
-    const continueIn = threadFor(state, step, node, agent);
+    if (executionKind === "script") return yield* launchScript(run, state, thread, step, node);
+    const agent = graph.agents.find((candidate) => candidate.id === node.agentId);
+    if (agent === undefined) {
+      return yield* fail(run, state, `Step ${step.key} has no agent to run it.`);
+    }
+    if (executionKind === "text")
+      return yield* launchText(run, state, graph, thread, step, node, agent);
+
+    let continueIn = threadFor(state, step, node, agent);
+    let launchUsage: TeamFlowUsage | undefined;
+    let handoff: { readonly from: string; readonly summary: string } | undefined;
+    const fromSource = continueIn === undefined && step.callerKey === undefined;
+    if (fromSource && node.context === "from-step") {
+      const session = yield* fromStepThread(state, step, node);
+      if (!session.ok) return yield* fail(run, state, session.reason);
+      continueIn = session.threadId;
+    }
+    if (fromSource && node.context === "compact") {
+      const found = teamFlowSourceStep(state, step);
+      if (!found.ok) return yield* fail(run, state, found.reason);
+      const source = found.source;
+      if (source === undefined)
+        return yield* fail(run, state, `Step "${node.name}" names no step to go on from.`);
+      const prepared = handoffs.get(workKey(run, step));
+      if (prepared === undefined)
+        return yield* summarize(run, state, graph, thread, step, node, agent, source);
+      handoff = { from: prepared.from, summary: prepared.summary };
+      launchUsage = prepared.usage;
+    }
     const transcript =
       node.context === "thread" && continueIn === undefined && step.callerKey === undefined
         ? yield* transcriptOf(run)
         : undefined;
+    const decides = teamFlowStepDecides(graph, step);
     const started = yield* steps
       .start({
         key: `${run.id}|${step.key}|${step.turnId ?? "first"}`,
@@ -413,10 +761,13 @@ const make = Effect.gen(function* () {
           node,
           transcript,
           resumes: continueIn !== undefined && continueIn === step.threadId,
+          answer: decides ? "submit" : "reply",
+          handoff,
         }),
-        outputSchema: teamFlowStepOutputSchema(graph, step) as Readonly<
-          Record<string, Schema.Json>
-        >,
+        // A step with nothing to choose submits nothing: its reply is its result.
+        outputSchema: decides
+          ? (teamFlowStepOutputSchema(graph, step) as Readonly<Record<string, Schema.Json>>)
+          : undefined,
         modelSelection: agent.modelSelection,
         runtimeMode: narrowerRuntimeMode(
           agent.runtimeMode ?? thread.runtimeMode,
@@ -438,14 +789,17 @@ const make = Effect.gen(function* () {
       key: step.key,
       threadId: turn.threadId,
       turnId: turn.turnId,
+      ...(launchUsage === undefined ? {} : { usage: launchUsage }),
     });
+    handoffs.delete(workKey(run, step));
     // The run moved on while the turn started, so nothing will read what it returns.
     if (!recorded) {
       const latest = yield* projections.getRun(run.threadId, run.id).pipe(Effect.orDie);
       const kept = latest?.teamFlowRun?.steps.some(
         (candidate) => candidate.key === step.key && candidate.turnId === turn.turnId,
       );
-      if (kept !== true) yield* stop({ ...step, threadId: turn.threadId, turnId: turn.turnId });
+      if (kept !== true)
+        yield* stop(run, { ...step, threadId: turn.threadId, turnId: turn.turnId });
     }
   });
 
@@ -461,7 +815,8 @@ const make = Effect.gen(function* () {
       if (state.pendingStops !== undefined) {
         const stopped: string[] = [];
         for (const step of state.steps) {
-          if (state.pendingStops.includes(step.key) && (yield* stop(step))) stopped.push(step.key);
+          if (state.pendingStops.includes(step.key) && (yield* stop(run, step)))
+            stopped.push(step.key);
         }
         const recorded =
           stopped.length > 0 &&
@@ -489,6 +844,8 @@ const make = Effect.gen(function* () {
       }
       const ended =
         state.status === "completed" || state.status === "failed" || state.status === "cancelled";
+      if (ended)
+        for (const key of handoffs.keys()) if (key.startsWith(`${run.id}|`)) handoffs.delete(key);
       if (!isActive(run)) {
         if (!ended) {
           yield* apply(run, `team-flow:${run.id}:settle`, { type: "settle" });
@@ -509,7 +866,8 @@ const make = Effect.gen(function* () {
           : fail(run, state, prepared.reason);
         continue;
       }
-      for (const step of teamFlowStepsRunning(state)) yield* watch(run, step);
+      if (state.graph !== undefined)
+        for (const step of teamFlowStepsRunning(state)) yield* watch(run, state.graph, step);
       // Check for pause and stop between batches, before issuing more starts.
       const pending = teamFlowStepsToLaunch(state).slice(0, LAUNCH_CONCURRENCY);
       const graph = state.graph;
@@ -577,7 +935,9 @@ const make = Effect.gen(function* () {
     },
   );
 
-  yield* Effect.addFinalizer(() => FiberSet.clear(watchers));
+  yield* Effect.addFinalizer(() =>
+    Effect.andThen(FiberMap.clear(executing), FiberSet.clear(watchers)),
+  );
   return TeamFlowRuntime.of({ start, reconcile, resume });
 });
 

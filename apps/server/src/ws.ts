@@ -2733,6 +2733,8 @@ export const layerWsRpc = (
                         }),
                         {
                           person: currentSession.person === true,
+                          operatesTerminal:
+                            currentSession.scopes.includes(AuthTerminalOperateScope),
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },

@@ -110,6 +110,82 @@ const nested: TeamFlow = {
   ],
 };
 
+const PLAIN =
+  "Agent Teams execution plan, 2026-12-15: a step with nothing to choose ends without an output tool";
+
+/** One full agent with nothing to choose: its reply is the step's result. */
+const plain: TeamFlow = {
+  name: "Spell check",
+  agents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "n1", name: "Fix", kind: "agent", agentId: "a3", task: "Answer the question asked." },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "n1", kind: "next" },
+    { from: "n1", to: "o", kind: "next" },
+  ],
+};
+
+const textAgents: TeamFlow["agents"] = [
+  ...agents,
+  {
+    id: "t1",
+    name: "Summarizer",
+    modelSelection: model,
+    instructions: "Write one short sentence.",
+    execution: "text",
+  },
+  {
+    id: "t2",
+    name: "Gatekeeper",
+    modelSelection: model,
+    instructions: "Ship only finished work.",
+    execution: "text",
+  },
+];
+
+/** A text-only agent summarizes an earlier step's result in plain text. */
+const textOnly: TeamFlow = {
+  name: "Summarize",
+  agents: textAgents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "b1", name: "Build", kind: "agent", agentId: "a1" },
+    { id: "w2", name: "Summary", kind: "agent", agentId: "t1", task: "Summarize the build." },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "b1", kind: "next" },
+    { from: "b1", to: "w2", kind: "next" },
+    { from: "w2", to: "o", kind: "next" },
+  ],
+};
+
+/** A text-only router picks a branch in strict form and may send the build back. */
+const textRouter: TeamFlow = {
+  name: "Gate",
+  agents: textAgents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    { id: "b1", name: "Build", kind: "agent", agentId: "a1" },
+    { id: "g4", name: "Gate", kind: "router", agentId: "t2", task: "Decide whether to ship." },
+    { id: "ok", name: "Ship", kind: "output" },
+    { id: "no", name: "Hold", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "b1", kind: "next" },
+    { from: "b1", to: "g4", kind: "next" },
+    { from: "g4", to: "ok", kind: "next", when: "ship" },
+    { from: "g4", to: "no", kind: "next", when: "hold" },
+    { from: "g4", to: "b1", kind: "return", when: "The build is unfinished", limit: 1 },
+  ],
+};
+
 export const cases: ReadonlyArray<Case> = [
   {
     id: "consult-the-named-expert",
@@ -164,5 +240,33 @@ export const cases: ReadonlyArray<Case> = [
     ],
     nodeId: "n1",
     consult: "none",
+  },
+  {
+    id: "plain-step-answers-in-reply",
+    source: PLAIN,
+    graph: plain,
+    request: "What is the correct spelling of 'recieve'? Answer with the word.",
+    before: [],
+    nodeId: "n1",
+    reply: "receive",
+  },
+  {
+    id: "text-only-step-answers-in-reply",
+    source: PLAIN,
+    graph: textOnly,
+    request: "Build the release.",
+    before: [{ nodeId: "b1", output: { result: "The build failed: port 8080 was in use." } }],
+    nodeId: "w2",
+    reply: "8080",
+  },
+  {
+    id: "text-only-router-picks-in-strict-form",
+    source: `${PLAIN} (a text-only router still names its branch)`,
+    graph: textRouter,
+    request: "Build the release.",
+    before: [{ nodeId: "b1", output: { result: "Built and tested; nothing is left to do." } }],
+    nodeId: "g4",
+    route: "ship",
+    returnTo: "none",
   },
 ];
