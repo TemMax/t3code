@@ -84,7 +84,7 @@ export interface TeamFlowChatProps {
   readonly seedRequest?: string;
 }
 
-export function useDescribeChange(environmentId: EnvironmentId) {
+function useDescribeChange(environmentId: EnvironmentId) {
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
   const nodeField = (field: string) => {
@@ -268,6 +268,7 @@ export function TeamFlowChat({
       text: request,
       ...(selectedNode === null ? {} : { stepName: selectedNode.name }),
     });
+    const finish = () => setPending((current) => (current?.id === id ? null : current));
     try {
       const reply = await onPropose({
         request,
@@ -277,6 +278,7 @@ export function TeamFlowChat({
         modelSelection: model,
         signal: controller.signal,
       });
+      finish();
       if (latestRequest.current !== id || controller.signal.aborted) return;
       const explanation = typeof reply.explanation === "string" ? reply.explanation.trim() : "";
       if (explanation !== "")
@@ -299,6 +301,7 @@ export function TeamFlowChat({
       setTeamFlowProposal(session.key, { id, explanation, graph: reply.graph, against });
       onCompareSideChange("after");
     } catch (error) {
+      finish();
       if (latestRequest.current !== id) return;
       addTeamFlowChat(
         session.key,
@@ -312,8 +315,6 @@ export function TeamFlowChat({
                 : {}),
             },
       );
-    } finally {
-      setPending((current) => (current?.id === id ? null : current));
     }
   };
 

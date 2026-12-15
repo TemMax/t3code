@@ -885,13 +885,13 @@ describe("Team studio", () => {
   it("hides team graphs from a server that doesn't keep them", async () => {
     await using _app = await installStudio();
     await expect.element(page.getByRole("heading", { name: "Saved teams" })).toBeVisible();
-    expect(page.getByRole("heading", { name: "Team graphs" }).elements()).toEqual([]);
+    expect(page.getByRole("button", { name: "Import", exact: true }).elements()).toEqual([]);
   });
 
   it("changes a model for one step or for every step of its agent, then publishes a version", async () => {
     expect(validateTeamFlow(studioTeam)).toEqual([]);
     await using _app = await installStudio({ versions: [published] });
-    await expect.element(page.getByRole("heading", { name: "Team graphs" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Import", exact: true })).toBeVisible();
     await expect.element(page.getByText("v1 · published", { exact: false })).toBeVisible();
     await openCrew();
     // Without the assistant the chat says so instead of pretending to answer.
@@ -970,7 +970,7 @@ describe("Team studio", () => {
     // modal closes first so it doesn't cover it.
     await app.router.navigate({ to: "/" });
     await expect
-      .element(page.getByRole("heading", { name: "Team graphs" }))
+      .element(page.getByRole("button", { name: "Import", exact: true }))
       .not.toBeInTheDocument();
     await using _studio = await render(
       <AppAtomRegistryProvider>

@@ -65,7 +65,12 @@ export function AgentTeamsSettingsPanel({
         id="agent-teams"
         title={gt`Agent teams`}
         description={
-          supported ? (
+          supported && environment?.serverConfig?.environment.capabilities.teamFlows === true ? (
+            <T>
+              Choose a team next to the model in chat. Set the steps yourself or let the lead
+              decide.
+            </T>
+          ) : supported ? (
             <T>
               Pick a team next to the model in any thread. The lead then hands work to its members.
             </T>
@@ -170,178 +175,199 @@ function SavedTeamsSection({
     };
   };
 
-  return (
+  const supportsFlows = capabilities?.teamFlows === true;
+  const templateChoices = supportsStrategies ? (
     <>
-      <SettingsSection
-        title={gt`Saved teams`}
-        headerAction={
-          empty ? null : (
-            <ManagedControl reason={lockedReason}>
-              <span className="inline-flex items-center gap-1.5">
-                {supportsStrategies ? (
-                  <Menu>
-                    <MenuTrigger
-                      render={<Button size="sm" variant="ghost" disabled={!canEdit || atLimit} />}
-                    >
-                      <T context="ready-made agent teams to start from">Templates</T>
-                      <ChevronDownIcon aria-hidden />
-                    </MenuTrigger>
-                    <MenuPopup align="end">
-                      {AGENT_TEAM_TEMPLATES.map((template) => (
-                        <MenuItem
-                          key={template.id}
-                          onClick={() => dialog.createFromTemplate(template)}
-                        >
-                          <span className="max-w-64 min-w-0">
-                            <span className="block">{m(template.name)}</span>
-                            <span className="block text-xs text-muted-foreground">
-                              {m(template.description)}
-                            </span>
-                          </span>
-                        </MenuItem>
-                      ))}
-                    </MenuPopup>
-                  </Menu>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canEdit || atLimit}
-                  onClick={dialog.create}
-                >
-                  <PlusIcon aria-hidden />
-                  <T>New team</T>
-                </Button>
-              </span>
-            </ManagedControl>
-          )
-        }
-      >
-        {readOnlyReason === undefined ? null : (
-          <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
-            {readOnlyReason}
-          </p>
-        )}
-        {atLimit ? (
-          <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
-            <T>This environment already has the most teams it can keep. Delete one first.</T>
-          </p>
-        ) : null}
-        {!loaded ? (
+      {" "}
+      {AGENT_TEAM_TEMPLATES.map((template) => (
+        <MenuItem
+          key={template.id}
+          disabled={atLimit}
+          onClick={() => dialog.createFromTemplate(template)}
+        >
+          <span className="max-w-64 min-w-0">
+            <span className="block">{m(template.name)}</span>
+            <span className="block text-xs text-muted-foreground">{m(template.description)}</span>
+          </span>
+        </MenuItem>
+      ))}
+    </>
+  ) : null;
+  const teamRows = (
+    <>
+      {readOnlyReason === undefined ? null : (
+        <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
+          {readOnlyReason}
+        </p>
+      )}
+      {atLimit ? (
+        <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
+          <T>This environment already has the most teams it can keep. Delete one first.</T>
+        </p>
+      ) : null}
+      {!loaded ? (
+        <SettingsRow
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Spinner size="sm" tone="muted" />
+              <T>Loading agent teams…</T>
+            </span>
+          }
+          role="status"
+          aria-busy="true"
+        />
+      ) : teams.length === 0 && !supportsFlows ? (
+        <>
           <SettingsRow
-            title={
-              <span className="inline-flex items-center gap-2">
-                <Spinner size="sm" tone="muted" />
-                <T>Loading agent teams…</T>
-              </span>
+            title={<T>No agent teams yet</T>}
+            description={
+              <T>
+                Give your agent named helpers, each with a role, a model and instructions of its
+                own.
+              </T>
             }
-            role="status"
-            aria-busy="true"
           />
-        ) : teams.length === 0 ? (
-          <>
+          {(supportsStrategies ? AGENT_TEAM_TEMPLATES : []).map((template) => (
             <SettingsRow
-              title={<T>No agent teams yet</T>}
-              description={
-                <T>
-                  Give your agent named helpers, each with a role, a model and instructions of its
-                  own.
-                </T>
-              }
-            />
-            {(supportsStrategies ? AGENT_TEAM_TEMPLATES : []).map((template) => (
-              <SettingsRow
-                key={template.id}
-                title={m(template.name)}
-                description={m(template.description)}
-                control={
-                  <ManagedControl reason={lockedReason}>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!canEdit}
-                      aria-label={gt`Use template: ${{ name: m(template.name) }}`}
-                      onClick={() => dialog.createFromTemplate(template)}
-                    >
-                      <T>Use template</T>
-                    </Button>
-                  </ManagedControl>
-                }
-              />
-            ))}
-            <SettingsRow
-              title={<T>From scratch</T>}
-              description={<T>Choose the roles and models yourself.</T>}
+              key={template.id}
+              title={m(template.name)}
+              description={m(template.description)}
               control={
                 <ManagedControl reason={lockedReason}>
-                  <Button size="sm" variant="outline" disabled={!canEdit} onClick={dialog.create}>
-                    <PlusIcon aria-hidden />
-                    <T>New team</T>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canEdit}
+                    aria-label={gt`Use template: ${{ name: m(template.name) }}`}
+                    onClick={() => dialog.createFromTemplate(template)}
+                  >
+                    <T>Use template</T>
                   </Button>
                 </ManagedControl>
               }
             />
-          </>
-        ) : (
-          teams.map((team) => (
-            <SettingsRow
-              key={team.id}
-              title={team.name}
-              description={<LeadSummary team={team} describeModel={describeModel} />}
-              control={
-                <ManagedControl reason={lockedReason}>
-                  <span className="inline-flex items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!canEdit}
-                      aria-label={gt`Edit ${{ team: team.name }}`}
-                      onClick={() => dialog.edit(team)}
-                    >
-                      <T context="verb, opens the editor">Edit</T>
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      aria-label={gt`Delete ${{ team: team.name }}`}
-                      onClick={() => setDeleting(team)}
-                    >
-                      <Trash2Icon aria-hidden />
-                    </Button>
-                  </span>
-                </ManagedControl>
-              }
-            >
-              <ul className="flex flex-wrap gap-1.5 pb-3">
-                {supportsStrategies && team.strategySkill !== undefined ? (
-                  <li className="inline-flex max-w-full">
-                    <Badge variant="outline" className="max-w-full">
-                      <span className="truncate">{gt`Skill: ${{ name: team.strategySkill }}`}</span>
-                    </Badge>
-                  </li>
-                ) : null}
-                {team.members.map((member) => (
-                  <MemberBadge
-                    key={member.role}
-                    member={member}
-                    model={describeModel(member.modelSelection, "usable")}
-                  />
-                ))}
-              </ul>
-            </SettingsRow>
-          ))
-        )}
-      </SettingsSection>
-      {capabilities?.teamFlows === true ? (
+          ))}
+          <SettingsRow
+            title={<T>From scratch</T>}
+            description={<T>Choose the roles and models yourself.</T>}
+            control={
+              <ManagedControl reason={lockedReason}>
+                <Button size="sm" variant="outline" disabled={!canEdit} onClick={dialog.create}>
+                  <PlusIcon aria-hidden />
+                  <T>New team</T>
+                </Button>
+              </ManagedControl>
+            }
+          />
+        </>
+      ) : (
+        teams.map((team) => (
+          <SettingsRow
+            key={team.id}
+            title={team.name}
+            description={<LeadSummary team={team} describeModel={describeModel} />}
+            control={
+              <ManagedControl reason={lockedReason}>
+                <span className="inline-flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canEdit}
+                    aria-label={gt`Edit ${{ team: team.name }}`}
+                    onClick={() => dialog.edit(team)}
+                  >
+                    <T context="verb, opens the editor">Edit</T>
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={!canEdit}
+                    aria-label={gt`Delete ${{ team: team.name }}`}
+                    onClick={() => setDeleting(team)}
+                  >
+                    <Trash2Icon aria-hidden />
+                  </Button>
+                </span>
+              </ManagedControl>
+            }
+          >
+            <ul className="flex flex-wrap gap-1.5 pb-3">
+              {supportsStrategies && team.strategySkill !== undefined ? (
+                <li className="inline-flex max-w-full">
+                  <Badge variant="outline" className="max-w-full">
+                    <span className="truncate">{gt`Skill: ${{ name: team.strategySkill }}`}</span>
+                  </Badge>
+                </li>
+              ) : null}
+              {team.members.map((member) => (
+                <MemberBadge
+                  key={member.role}
+                  member={member}
+                  model={describeModel(member.modelSelection, "usable")}
+                />
+              ))}
+            </ul>
+          </SettingsRow>
+        ))
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {supportsFlows ? (
         <TeamFlowLibrarySection
           environmentId={environmentId}
           canEdit={canEdit}
           lockedReason={lockedReason}
           namedTeams={teams}
           {...(onProposeTeamFlow === undefined ? {} : { onPropose: onProposeTeamFlow })}
-        />
-      ) : null}
+          roleChoices={
+            <>
+              {templateChoices}
+              <MenuItem disabled={atLimit} onClick={dialog.create}>
+                <T>Choose the roles and models yourself.</T>
+              </MenuItem>
+            </>
+          }
+        >
+          {teamRows}
+        </TeamFlowLibrarySection>
+      ) : (
+        <SettingsSection
+          title={gt`Saved teams`}
+          headerAction={
+            empty ? null : (
+              <ManagedControl reason={lockedReason}>
+                <span className="inline-flex items-center gap-1.5">
+                  {supportsStrategies ? (
+                    <Menu>
+                      <MenuTrigger
+                        render={<Button size="sm" variant="ghost" disabled={!canEdit || atLimit} />}
+                      >
+                        <T context="ready-made agent teams to start from">Templates</T>
+                        <ChevronDownIcon aria-hidden />
+                      </MenuTrigger>
+                      <MenuPopup align="end">{templateChoices}</MenuPopup>
+                    </Menu>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canEdit || atLimit}
+                    onClick={dialog.create}
+                  >
+                    <PlusIcon aria-hidden />
+                    <T>New team</T>
+                  </Button>
+                </span>
+              </ManagedControl>
+            )
+          }
+        >
+          {teamRows}
+        </SettingsSection>
+      )}
       {dialog.dialog}
       <DeleteAgentTeamDialog
         environmentId={environmentId}

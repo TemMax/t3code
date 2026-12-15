@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ArchiveRestoreIcon, ChevronDownIcon, PlusIcon, UploadIcon } from "lucide-react";
-import { lazy, Suspense, useContext, useId, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useContext, useId, useRef, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -72,7 +72,7 @@ const decodeFile = Schema.decodeUnknownExit(TeamFlowFile);
  * Opens a published team's latest version in the studio, keeping a draft already in progress.
  * Resolves to false when the version couldn't be read.
  */
-export async function openPublishedTeamFlow(
+async function openPublishedTeamFlow(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   flow: Pick<TeamFlowSummary, "id" | "version">,
@@ -97,6 +97,8 @@ export interface TeamFlowLibrarySectionProps {
   readonly canEdit: boolean;
   readonly lockedReason: string | undefined;
   readonly namedTeams: ReadonlyArray<AgentTeam>;
+  readonly roleChoices: ReactNode;
+  readonly children: ReactNode;
   /** The editor assistant, wired by the caller; the studio works without it. */
   readonly onPropose?: TeamFlowProposeHandler;
 }
@@ -106,12 +108,14 @@ type Creating =
   | { readonly kind: "blank" }
   | { readonly kind: "named"; readonly team: AgentTeam };
 
-/** Settings → Agent teams → Team graphs: the environment's versioned graphs and their studio. */
+/** One library for saved teams, drafts and versioned graphs. */
 export function TeamFlowLibrarySection({
   environmentId,
   canEdit,
   lockedReason,
   namedTeams,
+  roleChoices,
+  children,
   onPropose,
 }: TeamFlowLibrarySectionProps) {
   const gt = useGT();
@@ -149,7 +153,7 @@ export function TeamFlowLibrarySection({
         <Menu>
           <MenuTrigger render={<Button size="sm" variant="outline" disabled={!writable} />}>
             <PlusIcon aria-hidden />
-            <T>New team graph</T>
+            <T>New team</T>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">
@@ -160,7 +164,7 @@ export function TeamFlowLibrarySection({
                 </span>
                 <span className="block text-xs text-muted-foreground">
                   <T>
-                    A lead routes the message; a developer builds, tests and review check it in
+                    Answer questions in chat. For code changes, build first, then test and review in
                     parallel.
                   </T>
                 </span>
@@ -191,6 +195,13 @@ export function TeamFlowLibrarySection({
                 </MenuGroup>
               </>
             )}
+            <MenuSeparator />
+            <MenuGroup>
+              <MenuGroupLabel>
+                <T>By role</T>
+              </MenuGroupLabel>
+              {roleChoices}
+            </MenuGroup>
           </MenuPopup>
         </Menu>
       </span>
@@ -199,16 +210,7 @@ export function TeamFlowLibrarySection({
 
   return (
     <>
-      <SettingsSection
-        title={gt`Team graphs`}
-        description={
-          <T>
-            A graph fixes who works on a message, in which order, and when you decide. Each publish
-            is a new version; threads keep the version they picked.
-          </T>
-        }
-        headerAction={newMenu}
-      >
+      <SettingsSection title={gt`Saved teams`} headerAction={newMenu}>
         {catalog === undefined ? (
           <SettingsRow
             title={
@@ -220,11 +222,26 @@ export function TeamFlowLibrarySection({
             role="status"
             aria-busy="true"
           />
-        ) : catalog.length === 0 && unpublished.length === 0 ? (
+        ) : catalog.length === 0 && unpublished.length === 0 && namedTeams.length === 0 ? (
           <SettingsRow
-            title={<T>No team graphs yet</T>}
+            title={<T>Starter team</T>}
             description={
-              <T>Start from the starter team, from scratch, or a copy of a named team.</T>
+              <T>
+                Answer questions in chat. For code changes, build first, then test and review in
+                parallel.
+              </T>
+            }
+            control={
+              <ManagedControl reason={lockedReason}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!writable}
+                  onClick={() => setCreating({ kind: "starter" })}
+                >
+                  <T>Use template</T>
+                </Button>
+              </ManagedControl>
             }
           />
         ) : null}
@@ -312,6 +329,7 @@ export function TeamFlowLibrarySection({
             />
           );
         })}
+        {children}
       </SettingsSection>
 
       {creating === null ? null : (
@@ -555,7 +573,7 @@ function NewTeamFlowDialog({
 }
 
 /** Reads a team file without running anything in it; each agent's model is chosen again here. */
-export function TeamFlowImportDialog({
+function TeamFlowImportDialog({
   environmentId,
   onClose,
 }: {

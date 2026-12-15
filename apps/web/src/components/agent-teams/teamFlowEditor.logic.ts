@@ -24,7 +24,7 @@ export function scopeOf(graph: TeamFlow, subflowId: string | null): TeamFlowScop
   return graph.subflows?.find((subflow) => subflow.id === subflowId);
 }
 
-export function withScope(
+function withScope(
   graph: TeamFlow,
   subflowId: string | null,
   update: (scope: TeamFlowScope) => TeamFlowScope,
@@ -56,7 +56,7 @@ function usedKeys(graph: TeamFlow): ReadonlySet<string> {
 }
 
 /** A key from `base` that the graph doesn't use yet: `review`, `review2`, `review3`… */
-export function freshKey(graph: TeamFlow, base: string): string {
+function freshKey(graph: TeamFlow, base: string): string {
   const cleaned = base
     .normalize("NFKD")
     .replace(/[^A-Za-z0-9_-]+/g, "")
@@ -91,10 +91,10 @@ export function agentUses(graph: TeamFlow, agentId: string): ReadonlyArray<Agent
   return uses;
 }
 
-export const NODE_WIDTH = 216;
-export const NODE_HEIGHT = 64;
-export const START_WIDTH = 148;
-export const START_HEIGHT = 40;
+const NODE_WIDTH = 216;
+const NODE_HEIGHT = 64;
+const START_WIDTH = 148;
+const START_HEIGHT = 40;
 const LAYER_GAP = 132;
 const COLUMN_GAP = 252;
 
@@ -340,7 +340,7 @@ export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: st
   });
 }
 
-export const sameEdge = (a: TeamFlowEdge, b: TeamFlowEdge) =>
+const sameEdge = (a: TeamFlowEdge, b: TeamFlowEdge) =>
   a.from === b.from && a.to === b.to && a.kind === b.kind;
 
 const BOUNDED: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult", "delegate"]);
@@ -453,13 +453,6 @@ export function detachAgent(
     graph: updateNode(added.graph, subflowId, nodeId, { agentId: added.agentId }),
     agentId: added.agentId,
   };
-}
-
-/** Agents no step runs, which the roster drops so a removed step leaves nothing behind. */
-export function unusedAgentIds(graph: TeamFlow): ReadonlyArray<string> {
-  return graph.agents
-    .filter((agent) => agentUses(graph, agent.id).length === 0)
-    .map((agent) => agent.id);
 }
 
 export function removeAgent(graph: TeamFlow, agentId: string): TeamFlow {

@@ -189,11 +189,6 @@ export function markTeamFlowPublished(key: string, version: TeamFlowVersion): vo
   }
 }
 
-/** The newer version someone else published becomes what this draft replaces. */
-export function rebaseTeamFlowDraft(key: string, base: TeamFlowVersion): void {
-  update(key, (session) => ({ ...session, base }));
-}
-
 /** Replaces the draft with another graph as one undoable edit: a restored version or a file. */
 export function replaceTeamFlowDraft(key: string, graph: TeamFlow): void {
   editTeamFlowDraft(key, () => graph);
