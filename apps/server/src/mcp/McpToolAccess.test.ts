@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "../orchestration-v2/teamFlowRuns.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -26,6 +27,7 @@ import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
+const teamStepId = ThreadId.make("thread:team-step");
 const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
@@ -46,6 +48,18 @@ const shells = new Map([
     liveThreadShell(planThreadId, { runtimeMode: "approval-required", interactionMode: "plan" }),
   ],
   [fullAccessThreadId, liveThreadShell(fullAccessThreadId)],
+  [
+    teamStepId,
+    {
+      ...liveThreadShell(teamStepId),
+      workflowRun: {
+        environmentId: EnvironmentId.make("environment"),
+        runId: "run:team",
+        workflow: TEAM_FLOW_WORKFLOW,
+        step: teamFlowStepOrigin(fullAccessThreadId, "builder"),
+      },
+    },
+  ],
   [endedThreadId, liveThreadShell(endedThreadId, { activeRunId: null })],
   [backgroundThreadId, backgroundShell(backgroundThreadId, ProviderInstanceId.make("codex"))],
   [oldProviderThreadId, backgroundShell(oldProviderThreadId, ProviderInstanceId.make("claude"))],
@@ -316,6 +330,7 @@ it.effect.each([
   ["starts_threads", plan, {}, "approval-required/plan"],
   ["starts_threads", plan, { interactionMode: "default" }, "interaction_mode_escalation_denied"],
   ["starts_threads", fullAccess, { runtimeMode: "auto", interactionMode: "plan" }, "auto/plan"],
+  ["starts_threads", threadCaller(teamStepId), {}, "capability_denied"],
   ["starts_threads", ended, {}, "parent_not_active"],
 
   ["writes_environment", fullAccess, {}, "ran"],

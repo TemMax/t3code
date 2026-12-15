@@ -167,6 +167,7 @@ const make = Effect.gen(function* () {
   const watchers = yield* FiberSet.make<void, never>();
   const quiescence = yield* Quiescence;
   const watched = new Set<string>();
+  const retryingStops = new Set<RunId>();
 
   const apply = (
     run: Pick<OrchestrationV2Run, "id" | "threadId">,
@@ -492,13 +493,29 @@ const make = Effect.gen(function* () {
         for (const step of state.steps) {
           if (state.pendingStops.includes(step.key) && (yield* stop(step))) stopped.push(step.key);
         }
-        if (stopped.length > 0) {
-          yield* apply(run, `team-flow:${run.id}:stopped:${stopped[0]}`, {
+        const recorded =
+          stopped.length > 0 &&
+          (yield* apply(run, `team-flow:${run.id}:stopped:${stopped[0]}`, {
             type: "stopped",
             keys: stopped,
-          });
+          }));
+        if (!recorded || stopped.length !== state.pendingStops.length) {
+          // A cancelled run may never emit another event. Re-read it after releasing its lock.
+          if (!retryingStops.has(runId)) {
+            retryingStops.add(runId);
+            yield* FiberSet.run(
+              watchers,
+              quiescence.waiting(Effect.sleep("5 seconds")).pipe(
+                Effect.andThen(() => {
+                  retryingStops.delete(runId);
+                  return reconcile(threadId, runId);
+                }),
+                quiescence.busy,
+              ),
+            );
+          }
+          return;
         }
-        if (stopped.length !== state.pendingStops.length) return;
       }
       const ended =
         state.status === "completed" || state.status === "failed" || state.status === "cancelled";

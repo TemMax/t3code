@@ -25,6 +25,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -42,6 +43,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as TeamFlowRuntime from "./TeamFlowRuntime.ts";
 import {
+  TeamFlowStepError,
   type TeamFlowStepResult,
   type TeamFlowStepStart,
   TeamFlowSteps,
@@ -589,13 +591,25 @@ describe("TeamFlowRuntime", () => {
             return sent;
           }),
         );
-        const runtime = yield* buildRuntime(script, quiet);
+        let offline = true;
+        const service = TeamFlowSteps.of({
+          ...script.service,
+          interrupt: (turn) =>
+            offline
+              ? Effect.fail(new TeamFlowStepError({ reason: "Connection lost" }))
+              : script.service.interrupt(turn),
+        });
+        const runtime = yield* buildRuntime({ ...script, service }, quiet);
         yield* runtime.resume;
-        yield* runtime.resume;
+        assert.lengthOf((yield* readRun(threadId, runId)).teamFlowRun?.pendingStops ?? [], 2);
+        offline = false;
+        // No other events arrive to wake the runtime after connectivity returns.
+        yield* TestClock.adjust("10 seconds");
         yield* quiet.awaitIdle;
         const stopped = yield* readRun(threadId, runId);
         assert.equal(stopped.status, "interrupted");
         assert.isUndefined(stopped.teamFlowRun?.pendingStops);
+        yield* runtime.resume;
         assert.equal(stopped.teamFlow?.status, "cancelled");
         assert.sameMembers(
           script.interrupted.map((turn) => turn.turnId),
