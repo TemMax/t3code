@@ -611,8 +611,8 @@ export function TeamFlowChat({
                     return (
                       <li key={`${issue.code}:${issue.path}:${issue.message}`}>
                         {where === undefined
-                          ? explainIssue(issue.code)
-                          : gt`${{ step: where }}: ${{ problem: explainIssue(issue.code) }}`}
+                          ? explainIssue(issue)
+                          : gt`${{ step: where }}: ${{ problem: explainIssue(issue) }}`}
                       </li>
                     );
                   })}

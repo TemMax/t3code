@@ -10136,6 +10136,7 @@
   "cef1adda5b3fbf75": "Um roteador precisa de pelo menos dois ramos, cada um com seu próprio rótulo.",
   "862ea788faf80c00": "Esta conexão não é permitida entre estas etapas.",
   "be4101eae8e652f3": "Conexões de retorno, consulta e delegação precisam de um limite; conexões de próxima etapa não têm.",
+  "9ee9a6de1e619b95": "Duas etapas continuam a mesma sessão. Escolha outra etapa de origem ou inicie uma nova sessão.",
   "3a085c3809ec37cf": "O contexto da etapa e os resultados que ela lê não combinam.",
   "b85fc17f69c97f5d": "Esta etapa precisa de um agente, ou o tipo dela não pode ter um.",
   "04a346c209769c57": "Todo caminho termina em uma etapa de saída.",

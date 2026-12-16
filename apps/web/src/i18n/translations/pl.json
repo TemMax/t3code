@@ -11075,6 +11075,7 @@
   "cef1adda5b3fbf75": "Rozgałęzienie potrzebuje co najmniej dwóch gałęzi, każdej z własną etykietą.",
   "862ea788faf80c00": "To połączenie jest niedozwolone między tymi krokami.",
   "be4101eae8e652f3": "Połączenia powrotu, konsultacji i delegowania potrzebują limitu; połączenia dalej go nie mają.",
+  "9ee9a6de1e619b95": "Dwa kroki kontynuują tę samą sesję. Wybierz inny krok źródłowy lub rozpocznij nową sesję.",
   "3a085c3809ec37cf": "Kontekst kroku i wyniki, które czyta, do siebie nie pasują.",
   "b85fc17f69c97f5d": "Ten krok potrzebuje agenta albo jego rodzaj nie może go mieć.",
   "04a346c209769c57": "Każda ścieżka kończy się krokiem wyjścia.",

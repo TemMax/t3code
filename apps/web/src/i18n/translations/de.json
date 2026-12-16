@@ -10205,6 +10205,7 @@
   "cef1adda5b3fbf75": "Eine Verzweigung braucht mindestens zwei Zweige, jeder mit eigener Beschriftung.",
   "862ea788faf80c00": "Diese Verbindung ist zwischen diesen Schritten nicht erlaubt.",
   "be4101eae8e652f3": "Rück-, Rückfrage- und Delegationsverbindungen brauchen eine Grenze; normale Verbindungen haben keine.",
+  "9ee9a6de1e619b95": "Zwei Schritte setzen dieselbe Sitzung fort. Wähle einen anderen Ausgangsschritt oder starte eine neue Sitzung.",
   "3a085c3809ec37cf": "Der Kontext des Schritts und die Ergebnisse, die er liest, passen nicht zusammen.",
   "b85fc17f69c97f5d": "Dieser Schritt braucht einen Agenten, oder seine Art kann keinen haben.",
   "04a346c209769c57": "Jeder Pfad endet mit einem Ausgabeschritt.",

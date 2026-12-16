@@ -381,6 +381,20 @@ Arguments (0): []`);
     ).toEqual([]);
   });
 
+  it("allows a chain of continuations, but not two steps continuing the same turn", () => {
+    const chain = changeNode(execution(), "out", (node) => ({
+      ...node,
+      agentId: "dev",
+      context: "from-step",
+      sourceStepId: "more",
+    }));
+    expect(validateTeamFlow(chain)).toEqual([]);
+    const reused = changeNode(chain, "out", (node) => ({ ...node, sourceStepId: "draft" }));
+    expect(validateTeamFlow(reused)).toContainEqual(
+      expect.objectContaining({ code: "context", path: "nodes.out.sourceStepId" }),
+    );
+  });
+
   it("checks the same rules inside subflows, with sources from the subflow only", () => {
     const graph = execution();
     const nested: TeamFlow = {

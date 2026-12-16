@@ -10173,6 +10173,7 @@
   "cef1adda5b3fbf75": "Un aiguillage a besoin d’au moins deux branches, chacune avec son libellé.",
   "862ea788faf80c00": "Cette connexion n’est pas autorisée entre ces étapes.",
   "be4101eae8e652f3": "Les connexions de retour, de consultation et de délégation ont besoin d’une limite ; les connexions suivantes n’en ont pas.",
+  "9ee9a6de1e619b95": "Deux étapes reprennent la même session. Choisissez une autre étape de départ ou démarrez une nouvelle session.",
   "3a085c3809ec37cf": "Le contexte de l’étape et les résultats qu’elle lit ne concordent pas.",
   "b85fc17f69c97f5d": "Cette étape a besoin d’un agent, ou son type ne peut pas en avoir.",
   "04a346c209769c57": "Chaque chemin se termine par une étape de sortie.",

@@ -10116,6 +10116,7 @@
   "cef1adda5b3fbf75": "Una bifurcación necesita al menos dos ramas, cada una con su propia etiqueta.",
   "862ea788faf80c00": "Esta conexión no está permitida entre estos pasos.",
   "be4101eae8e652f3": "Las conexiones de retorno, consulta y delegación necesitan un límite; las de siguiente paso no lo tienen.",
+  "9ee9a6de1e619b95": "Dos pasos continúan la misma sesión. Elige otro paso de origen o inicia una sesión nueva.",
   "3a085c3809ec37cf": "El contexto del paso y los resultados que lee no encajan.",
   "b85fc17f69c97f5d": "Este paso necesita un agente, o su tipo no puede tenerlo.",
   "04a346c209769c57": "Cada camino termina en un paso de salida.",

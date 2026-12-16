@@ -1503,6 +1503,31 @@ describe("Team studio", () => {
         }),
       );
 
+      // Fix already continues Build. Answer can continue Fix, but not that same turn of Build.
+      await pickContext("Answer", "Continue from step");
+      expect(await sources("Answer")).toEqual(["Choose a step…", "Build", "Fix"]);
+      await page.getByRole("option", { name: "Build", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(
+          validateTeamFlow(draft()).some((issue) => issue.path === "nodes.output.sourceStepId"),
+        ).toBe(true),
+      );
+      await studio().getByRole("button", { name: "2 to fix" }).click();
+      const fixes = studio().getByRole("region", { name: "Problems to fix before publishing" });
+      await expect
+        .element(
+          fixes
+            .getByText(
+              "Two steps continue the same session. Choose a different source or start a fresh session.",
+            )
+            .first(),
+        )
+        .toBeVisible();
+      await fixes.getByRole("button", { name: /Answer/ }).click();
+      await sources("Answer");
+      await page.getByRole("option", { name: "Fix", exact: true }).click();
+      await vi.waitFor(() => expect(validateTeamFlow(draft())).toEqual([]));
+
       // Compact may start from any agent's earlier step.
       await pickContext("Answer", "Compact");
       expect(await sources("Answer")).toEqual(["Choose a step…", "Build", "Review", "Fix"]);

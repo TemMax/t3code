@@ -396,7 +396,7 @@ function TeamPanel({
                       onClick={() => onFocusIssue(issue)}
                     >
                       {where === undefined ? null : <span className="font-medium">{where}</span>}
-                      <span>{explainIssue(issue.code)}</span>
+                      <span>{explainIssue(issue)}</span>
                     </button>
                   </li>
                 );

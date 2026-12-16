@@ -9943,6 +9943,7 @@
   "cef1adda5b3fbf75": "A router needs at least two branches, each with its own label.",
   "862ea788faf80c00": "This connection isn't allowed between these steps.",
   "be4101eae8e652f3": "Return, consult and delegate connections need a limit; next connections have none.",
+  "9ee9a6de1e619b95": "Two steps continue the same session. Choose a different source or start a fresh session.",
   "3a085c3809ec37cf": "The step's context and the results it reads don't fit together.",
   "b85fc17f69c97f5d": "This step needs an agent, or its kind can't have one.",
   "04a346c209769c57": "Every path ends with an output step.",

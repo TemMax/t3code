@@ -390,6 +390,10 @@ export function teamFlowReliableInputs(
   scope: Pick<GraphScope, "nodes" | "edges">,
   nodeId: string,
 ): ReadonlySet<string> {
+  return teamFlowRoutes(scope, nodeId).earlier;
+}
+
+function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: string) {
   const kinds = new Map(scope.nodes.map((node) => [node.id, node.kind]));
   const after = new Map<string, string[]>();
   const before = new Map<string, string[]>();
@@ -440,8 +444,8 @@ export function teamFlowReliableInputs(
     earlier.add(id);
     stack.push(...(before.get(id) ?? []));
   }
-  const ran = ranWith(nodeId);
-  return new Set([...earlier].filter((id) => ran.has(id)));
+  const together = ranWith(nodeId);
+  return { earlier: new Set([...earlier].filter((id) => together.has(id))), together };
 }
 
 const AGENT_KINDS: ReadonlySet<TeamFlowNodeKind> = new Set(["agent", "router"]);
@@ -633,10 +637,11 @@ function validateScope(
   });
 
   for (const node of scope.nodes) {
-    const reliable =
+    const routes =
       (node.inputs?.length ?? 0) > 0 || node.sourceStepId !== undefined
-        ? teamFlowReliableInputs(scope, node.id)
-        : null;
+        ? teamFlowRoutes(scope, node.id)
+        : undefined;
+    const reliable = routes?.earlier;
     const sourceId = node.sourceStepId;
     if (sourceId !== undefined && node.context !== undefined && SOURCE_CONTEXTS.has(node.context)) {
       const source = nodes.get(sourceId);
@@ -660,6 +665,22 @@ function validateScope(
           issue("context", path, `Only "${source.name}"'s own agent can go on in its session.`);
         else if (isTextOnlyTeamFlowAgent(agents.get(source.agentId)))
           issue("context", path, "A text-only agent has no session to go on in.");
+        else {
+          // A turn can be continued only once. Mutually exclusive router branches never compete.
+          const other = scope.nodes.find(
+            (step) =>
+              step.id !== node.id &&
+              step.context === "from-step" &&
+              step.sourceStepId === sourceId &&
+              routes?.together.has(step.id),
+          );
+          if (other)
+            issue(
+              "context",
+              `${path}.sourceStepId`,
+              `"${other.name}" also continues "${source.name}". Choose a different source or start a fresh session.`,
+            );
+        }
       }
     }
     for (const input of node.inputs ?? []) {

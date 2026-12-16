@@ -10041,6 +10041,7 @@
   "cef1adda5b3fbf75": "En förgrening behöver minst två grenar, var och en med egen etikett.",
   "862ea788faf80c00": "Den här kopplingen är inte tillåten mellan de här stegen.",
   "be4101eae8e652f3": "Retur-, konsultations- och delegeringskopplingar behöver en gräns; nästa-kopplingar har ingen.",
+  "9ee9a6de1e619b95": "Två steg fortsätter samma session. Välj ett annat källsteg eller starta en ny session.",
   "3a085c3809ec37cf": "Stegets kontext och resultaten det läser passar inte ihop.",
   "b85fc17f69c97f5d": "Det här steget behöver en agent, eller så kan dess typ inte ha någon.",
   "04a346c209769c57": "Varje väg slutar med ett utdatasteg.",

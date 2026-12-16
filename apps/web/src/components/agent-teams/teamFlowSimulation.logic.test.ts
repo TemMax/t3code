@@ -168,6 +168,36 @@ describe("team simulation", () => {
     const both = simulateTeamFlow(parallel, EMPTY_SCENARIO, {}, now);
     expect(both.at(-1)).toMatchObject({ kind: "completed", nodeIds: ["end"] });
     expect(both.some((event) => event.kind === "run" && event.nodeIds.includes("j"))).toBe(true);
+
+    const reuse = (kind: "router" | "agent"): TeamFlow => {
+      const flow = joined(kind, ["fork"]);
+      return {
+        ...flow,
+        nodes: flow.nodes.map((node) =>
+          node.id === "x" || node.id === "y"
+            ? { ...node, context: "from-step", sourceStepId: "fork" }
+            : node,
+        ),
+      };
+    };
+    expect(validateTeamFlow(reuse("router"))).toEqual([]);
+    for (const fork of ["X", "Y"]) {
+      const events = simulateTeamFlow(
+        reuse("router"),
+        { ...EMPTY_SCENARIO, branches: { fork } },
+        {},
+        now,
+      );
+      expect(events.at(-1)?.kind).toBe("completed");
+    }
+    const conflict = reuse("agent");
+    expect(validateTeamFlow(conflict).map((issue) => issue.path)).toEqual([
+      "nodes.x.sourceStepId",
+      "nodes.y.sourceStepId",
+    ]);
+    const refused = simulateTeamFlow(conflict, EMPTY_SCENARIO, {}, now);
+    expect(refused.at(-1)?.progress.status).toBe("failed");
+    expect(refused.some((event) => event.kind === "run")).toBe(false);
   });
 
   it("asks again after a declined gate with a return, then approves or exhausts that attempt", () => {

@@ -686,7 +686,7 @@ function TeamFlowImportDialog({
       toastManager.add({
         type: "warning",
         title: gt`Imported with problems to fix`,
-        description: describeIssue(result.issues[0]!.code),
+        description: describeIssue(result.issues[0]!),
       });
   };
 
