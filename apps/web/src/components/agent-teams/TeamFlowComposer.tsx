@@ -123,22 +123,20 @@ export function TeamFlowComposer({
     setPreparing(true);
     setError(null);
     editor.current?.focus({ preventScroll: true });
-    try {
-      const prepared: EditorImage[] = [];
-      for (const file of files) {
-        const image = await prepareImage(file, budget).catch(() => null);
-        if (!image) {
-          setError(
-            gt`Couldn't attach ${{ name: file.name }}. Try a smaller image in PNG, JPEG, GIF or WebP format.`,
-          );
-          return;
-        }
-        prepared.push(image);
+    const prepared: EditorImage[] = [];
+    for (const file of files) {
+      const image = await prepareImage(file, budget).catch(() => null);
+      if (!image) {
+        setPreparing(false);
+        setError(
+          gt`Couldn't attach ${{ name: file.name }}. Try a smaller image in PNG, JPEG, GIF or WebP format.`,
+        );
+        return;
       }
-      setImages((current) => [...current, ...prepared]);
-    } finally {
-      setPreparing(false);
+      prepared.push(image);
     }
+    setImages((current) => [...current, ...prepared]);
+    setPreparing(false);
   };
 
   const submit = async () => {
