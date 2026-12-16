@@ -9780,6 +9780,7 @@
   "9dbfc1bdabd9f78b": "Resultat den läser",
   "7bbb94fb3802f212": "Skriptet får meddelandet och de här resultaten som JSON på standard in.",
   "179bc97bcec63b6a": ["Kunde inte öppna ", ["team"]],
+  "6a0b33abfd58c15c": "Skapa eller importera ett team",
   "c0d98e05235e6360": "Sparade team",
   "deb20897b740ed8a": [
     "Baserat på v",
@@ -9839,6 +9840,8 @@
   "fbaa7b7ec650322e": "En agent som arbetar med meddelandet och svarar.",
   "3dac934b683a11ff": "Kopiera ett namngivet team",
   "24d9b71088880539": "Efter roll",
+  "3f83aaa9ace5dc60": "Skapa en teamgraf",
+  "751f04d2a80ed920": "Utgå från en mall, börja från grunden eller importera ett befintligt team.",
   "c02865619ffbaf96": "Läser in teamgrafer…",
   "9f11159b6139fd1b": "Inte publicerad än. Bara du ser det här utkastet, i det här fönstret.",
   "150b0877492f78c6": "Utkast",

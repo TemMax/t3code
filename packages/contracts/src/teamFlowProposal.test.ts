@@ -23,6 +23,13 @@ describe("teamFlowRunEvidence", () => {
       status: "failed",
       steps: [
         {
+          key: "start#1",
+          nodeId: "start",
+          attempt: 1,
+          status: "completed",
+          summary: "Private user message.",
+        },
+        {
           key: "review#2",
           nodeId: "review",
           attempt: 2,
@@ -55,6 +62,7 @@ describe("teamFlowRunEvidence", () => {
       version: 2,
       status: "failed",
       steps: [
+        { nodeId: "start", attempt: 1, status: "completed" },
         {
           nodeId: "review",
           attempt: 2,

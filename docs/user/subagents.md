@@ -195,7 +195,7 @@ In the side panel's **Chat**, describe what you want in plain words, such as "ad
 
 When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, the proposal is marked out of date. Ask again using the new draft.
 
-- The editor runs on the model you choose under **Editor model**. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
+- The editor runs on the model you choose under **Editor model**. Each draft remembers your choice while this window stays open. It doesn't change the models assigned to the team's steps. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
 - A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.
 - Applying a proposal never publishes it.
 - Drafting is unavailable when your organization manages agent teams.
@@ -236,7 +236,7 @@ Open the run journal on the web or desktop, or expand the team on your phone. Yo
 
 A message you send during a run waits for its own turn, even when the team is waiting for your approval. Sending a message leaves that decision open. When the run finishes, the thread shows the final step's result as the answer.
 
-On web or desktop, choose **Review in the editor** on a finished run to ask the editor how the team could improve. It opens a separate draft based on that run's version. You decide which changes to apply and publish. Choose **Copy as a new team** to try a variation independently. The editor sees how each step ended, its timing and usage. It doesn't see what the steps said or what a script printed. To review another run, choose **Review in the editor** on that run.
+On web or desktop, choose **Review in the editor** on a finished run to ask the editor how the team could improve. It opens a separate draft based on that run's version. You decide which changes to apply and publish. Choose **Copy as a new team** to try a variation independently. The editor sees how each step ended, its timing and usage. The review leaves out the original message, step replies, script output and errors. You can include relevant details in your question. To review another run, choose **Review in the editor** on that run.
 
 ### Limits and compatibility
 

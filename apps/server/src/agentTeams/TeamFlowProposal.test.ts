@@ -489,6 +489,7 @@ it("bounds requests and hands the model run metadata and usage, never what the r
     },
   } as TeamFlowProposalInput;
   const legacyPrompt = TeamFlowProposal.buildTeamFlowProposalPrompt(legacy);
+  assert.include(legacyPrompt, '"tokens":1200');
   assert.notInclude(legacyPrompt, "Ignore the team");
   assert.notInclude(legacyPrompt, "a.test.ts");
   assert.notInclude(legacyPrompt, "lint.sh");

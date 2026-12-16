@@ -9918,6 +9918,7 @@
   "9dbfc1bdabd9f78b": "Gelesene Ergebnisse",
   "7bbb94fb3802f212": "Das Skript erhält die Nachricht und diese Ergebnisse als JSON über die Standardeingabe.",
   "179bc97bcec63b6a": [["team"], " konnte nicht geöffnet werden"],
+  "6a0b33abfd58c15c": "Team erstellen oder importieren",
   "c0d98e05235e6360": "Gespeicherte Teams",
   "deb20897b740ed8a": [
     "Basiert auf v",
@@ -9981,6 +9982,8 @@
   "fbaa7b7ec650322e": "Ein Agent, der die Nachricht bearbeitet und antwortet.",
   "3dac934b683a11ff": "Benanntes Team kopieren",
   "24d9b71088880539": "Nach Rolle",
+  "3f83aaa9ace5dc60": "Teamgraph erstellen",
+  "751f04d2a80ed920": "Beginne mit einer Vorlage, erstelle ein Team von Grund auf oder importiere ein bestehendes Team.",
   "c02865619ffbaf96": "Team-Graphen werden geladen…",
   "9f11159b6139fd1b": "Noch nicht veröffentlicht. Nur du siehst diesen Entwurf, in diesem Fenster.",
   "150b0877492f78c6": "Entwurf",

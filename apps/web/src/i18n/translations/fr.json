@@ -9900,6 +9900,7 @@
   "9dbfc1bdabd9f78b": "Résultats lus",
   "7bbb94fb3802f212": "Le script reçoit le message et ces résultats en JSON sur l’entrée standard.",
   "179bc97bcec63b6a": ["Impossible d’ouvrir ", ["team"]],
+  "6a0b33abfd58c15c": "Créer ou importer une équipe",
   "c0d98e05235e6360": "Équipes enregistrées",
   "deb20897b740ed8a": [
     "Basé sur v",
@@ -9963,6 +9964,8 @@
   "fbaa7b7ec650322e": "Un agent qui traite le message et répond.",
   "3dac934b683a11ff": "Copier une équipe nommée",
   "24d9b71088880539": "Par rôle",
+  "3f83aaa9ace5dc60": "Créer un graphe d’équipe",
+  "751f04d2a80ed920": "Utilisez un modèle, partez de zéro ou importez une équipe existante.",
   "c02865619ffbaf96": "Chargement des graphes d’équipe…",
   "9f11159b6139fd1b": "Pas encore publié. Vous seul voyez ce brouillon, dans cette fenêtre.",
   "150b0877492f78c6": "Brouillon",

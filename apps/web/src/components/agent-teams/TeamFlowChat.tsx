@@ -39,6 +39,7 @@ import {
   editTeamFlowDraft,
   getTeamFlowDraft,
   nextTeamFlowRequestId,
+  setTeamFlowEditorModel,
   setTeamFlowProposal,
   type TeamFlowChatEntry,
   type TeamFlowDraftSession,
@@ -276,7 +277,8 @@ export function TeamFlowChat({
   const models = useTeamFlowModels(environmentId);
   const describeChange = useDescribeChange(environmentId);
   const [text, setText] = useState(seedRequest ?? "");
-  const [model, setModel] = useState<ModelSelection | null>(() => models.editorModel());
+  const [initialModel] = useState(() => models.editorModel());
+  const model = session.editorModel ?? initialModel;
   const [pending, setPending] = useState<{
     readonly id: number;
     readonly controller: AbortController;
@@ -723,7 +725,7 @@ export function TeamFlowChat({
                 selection={model}
                 hiddenModels="unusable"
                 drivers={TEAM_FLOW_EDITOR_DRIVERS}
-                onChange={setModel}
+                onChange={(selection) => setTeamFlowEditorModel(session.key, selection)}
               />
             </div>
           ) : (

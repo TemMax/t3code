@@ -157,7 +157,7 @@ export function TeamFlowLibrarySection({
 
   const newMenu = (
     <ManagedControl reason={lockedReason}>
-      <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
         <Button size="sm" variant="ghost" disabled={!writable} onClick={() => setImporting(true)}>
           <UploadIcon aria-hidden />
           <T context="verb, reads a team from a file">Import</T>
@@ -222,7 +222,16 @@ export function TeamFlowLibrarySection({
 
   return (
     <>
-      <SettingsSection title={gt`Saved teams`} headerAction={newMenu}>
+      <SettingsSection title={gt`Create or import a team`}>
+        <SettingsRow
+          title={<T>Build a team graph</T>}
+          description={
+            <T>Start from a template, build from scratch, or import an existing team.</T>
+          }
+          control={newMenu}
+        />
+      </SettingsSection>
+      <SettingsSection title={gt`Saved teams`}>
         {catalog === undefined ? (
           <SettingsRow
             title={

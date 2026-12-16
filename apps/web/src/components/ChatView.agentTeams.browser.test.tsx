@@ -994,6 +994,9 @@ describe("Team studio", () => {
     await expect.element(page.getByRole("button", { name: "Import", exact: true })).toBeVisible();
     await expect.element(page.getByText("v1 · published", { exact: false })).toBeVisible();
     await openCrew();
+    await pickModel("Editor model: gpt-5.4", "GPT-5.5");
+    const editorModel = studio().getByRole("button", { name: "Editor model: gpt-5.5" });
+    await expect.element(editorModel).toBeVisible();
     // The environment answers for the assistant; this one has no model for it, and says so.
     await studio().getByLabelText("Request for the team editor").fill("Add a test step");
     await userEvent.keyboard("{Enter}");
@@ -1033,6 +1036,7 @@ describe("Team studio", () => {
 
     await openCrew();
     await expect.element(step("Fix")).toHaveAccessibleName(/GPT-5\.4/);
+    await expect.element(editorModel).toBeVisible();
     await studio().getByRole("button", { name: "Versions", exact: true }).click();
     await expect
       .element(studio().getByRole("region", { name: "Versions" }).getByText("Latest"))

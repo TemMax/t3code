@@ -2059,7 +2059,8 @@ function completedRunsTokenUsage(
     for (const { status, turnTokenUsage: usage } of turns) {
       if (
         status !== "completed" ||
-        usage?.usageStatus !== "complete" ||
+        usage === undefined ||
+        usage.usageStatus !== "complete" ||
         usage.localCommand === true
       )
         return undefined;

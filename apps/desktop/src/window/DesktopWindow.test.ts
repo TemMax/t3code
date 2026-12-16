@@ -713,13 +713,23 @@ describe("DesktopWindow", () => {
           yield* Effect.promise(() => armed.promise);
           vi.setSystemTime(1000 + QUIT_HOLD_DURATION_MS);
           beforeInput(event, { ...key, type: "keyDown", isAutoRepeat: true });
+          beforeInput(event, { ...key, type: "keyDown", isAutoRepeat: true });
+          assert.deepEqual(fakeWindow.setOpacity.mock.calls, [[0]]);
           beforeInput(event, { ...key, type: "keyUp", isAutoRepeat: false });
         } finally {
           vi.useRealTimers();
         }
         assert.isFalse(DesktopState.canDiscardTeamDrafts(state, "prompt"));
-        assert.deepEqual(fakeWindow.setOpacity.mock.calls, [[0], [1]]);
-        assert.deepEqual(fakeWindow.setFullScreen.mock.calls, [[false]]);
+        assert.deepEqual(
+          fakeWindow.setOpacity.mock.calls,
+          [[0], [1]],
+          "restore the cancelled window",
+        );
+        assert.deepEqual(
+          fakeWindow.setFullScreen.mock.calls,
+          [[false]],
+          "exit full screen before hiding",
+        );
         fakeWindow.isFullScreen.mockReturnValue(false);
         fakeWindow.windowListeners.get("leave-full-screen")!();
         assert.deepEqual(fakeWindow.setFullScreen.mock.calls, [[false], [true]]);
