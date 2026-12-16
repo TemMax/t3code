@@ -167,7 +167,9 @@ process.stdin.on("end", () => {
 });
 ```
 
-When a run starts, before any step works, T3 Code reads each script file in the thread's worktree or project folder and keeps its SHA-256. The file doesn't need to be committed. Each attempt asks you first, showing the exact file, that SHA-256 and the arguments. Approving runs it once, and only if the file still matches. If anyone changes or replaces the file during the run, including an agent in an earlier step, the step fails without running it. Restoring the original contents lets a retry run it; to run the new version, send the message again. A file that isn't there when the run starts can't run in that run, so a script can't be one an earlier step writes. The check covers the file itself, not what it loads or calls.
+Before the first step, T3 Code records the SHA-256 of each script file in the thread's worktree or project folder. Use a readable file of at most 16 MiB that already exists when the run starts. You can use an uncommitted file.
+
+Each attempt shows the path, SHA-256 and arguments. Only approve a file and dependencies you trust. T3 Code checks the file again before starting it. If the contents have changed, even during an earlier step, the script won't run. Restore the original contents and retry, or send the message again to approve a new version. The check covers only the entry file. Its interpreter, imports and other programs can change independently.
 
 A retry or a send-back that reaches it again asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
 

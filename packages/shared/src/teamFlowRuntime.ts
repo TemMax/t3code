@@ -698,7 +698,7 @@ class Run {
         const sha256 = teamFlowScriptDigest(this.state, script.path);
         if (this.state.scriptDigests !== undefined && sha256 === undefined) {
           this.fail(
-            `Script step "${node.name}" runs "${script.path}", which was not a file in the project when this run began, so it cannot run. Add it, then send the message again.`,
+            `Script step "${node.name}" could not verify "${script.path}" when this run began. Check that the file is readable, inside the project and at most 16 MiB, then send the message again.`,
           );
           return undefined;
         }

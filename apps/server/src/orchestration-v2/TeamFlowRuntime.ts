@@ -843,6 +843,20 @@ const make = Effect.gen(function* () {
           : fail(run, state, prepared.reason);
         continue;
       }
+      if (
+        !ended &&
+        state.scriptDigests === undefined &&
+        state.steps.some(
+          (step) => step.current && step.kind === "script" && step.status === "waiting-approval",
+        )
+      ) {
+        yield* fail(
+          run,
+          state,
+          "The pending script approval has no file digest. Send the message again to verify the file and request a new approval.",
+        );
+        continue;
+      }
       if (state.graph !== undefined)
         for (const step of teamFlowStepsRunning(state)) yield* watch(run, state.graph, step);
       // Check for pause and stop between batches, before issuing more starts.

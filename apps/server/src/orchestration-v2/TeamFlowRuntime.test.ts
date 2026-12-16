@@ -1515,6 +1515,21 @@ describe("TeamFlowRuntime", () => {
             assert.equal(ended.status, "interrupted");
             assert.isUndefined(ended.teamFlowRun?.pendingStops);
 
+            // A pre-upgrade approval has no original digest. Recovery must retire that request.
+            const legacy = yield* toApproval(runtime, "script-legacy");
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_remove(payload_json, '$.teamFlowRun.executionRun.state.scriptDigests')
+              WHERE run_id = ${legacy.runId}
+            `.pipe(Effect.orDie);
+            yield* runtime.resume;
+            yield* quiet.awaitIdle;
+            const expired = yield* readRun(legacy.threadId, legacy.runId);
+            assert.equal(expired.teamFlow?.status, "failed");
+            assert.include(expired.teamFlowRun?.failure ?? "", "Send the message again");
+            assert.lengthOf(script.ran, 1, "an old request cannot start a script");
+
             const crashed = yield* toApproval(runtime, "script-crash");
             yield* accept(crashed);
             yield* quiet.awaitIdle;
@@ -1793,7 +1808,7 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     assert.strictEqual(unpinned.state.status, "failed");
     assert.include(
       unpinned.state.failure ?? "",
-      "was not a file in the project when this run began",
+      'could not verify "scripts/lint.sh" when this run began',
     );
   });
 

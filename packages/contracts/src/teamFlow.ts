@@ -166,7 +166,7 @@ export const TeamFlowScriptSha256 = Schema.String.check(Schema.isPattern(/^[0-9a
 /**
  * The question a script attempt's approval asks, built only from the pinned path, file digest and
  * arguments. Each is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
- * A run from before digests were pinned asks without one; its script then refuses to run.
+ * Simulations and questions saved by older servers omit the digest.
  */
 export function teamFlowScriptApprovalQuestion(
   script: TeamFlowScript,
