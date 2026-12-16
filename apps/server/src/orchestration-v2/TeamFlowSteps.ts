@@ -123,8 +123,11 @@ export class TeamFlowSteps extends Context.Service<
     readonly interrupt: (
       turn: TeamFlowStepTurn & { readonly reason: string },
     ) => Effect.Effect<void, TeamFlowStepError>;
-    /** The thread's latest turn, or undefined when the thread is gone or has none. */
-    readonly lastTurn: (threadId: ThreadId) => Effect.Effect<RunId | undefined, TeamFlowStepError>;
+    /** The latest turn other than this exact launch, or undefined when the thread is gone or has none. */
+    readonly lastTurn: (
+      threadId: ThreadId,
+      launchKey: string,
+    ) => Effect.Effect<RunId | undefined, TeamFlowStepError>;
   }
 >()("t3/orchestration-v2/TeamFlowSteps") {}
 
@@ -291,13 +294,18 @@ const make = Effect.gen(function* () {
       }
     }),
     lastTurn: Effect.fn("TeamFlowSteps.lastTurn")(
-      function* (threadId) {
+      function* (threadId, launchKey) {
         const shell = yield* threads.getThreadShell(threadId);
         if (shell === null || shell.deletedAt !== null) return undefined;
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
         let latest: (typeof runs)[number] | undefined;
-        for (const run of runs)
+        // A crash can leave this send committed before its flow records the turn. Let dispatch
+        // replay that receipt. Without a receipt the locked latest-turn check still rejects it.
+        const messageId = yield* idOf(launchKey);
+        for (const run of runs) {
+          if (run.userMessageId === messageId) continue;
           if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
+        }
         return latest?.id;
       },
       Effect.mapError(failed("Could not read the step's thread")),

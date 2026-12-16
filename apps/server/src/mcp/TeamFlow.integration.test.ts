@@ -346,9 +346,9 @@ function makeSteps(real?: RealThreads) {
   const interrupted: string[] = [];
   let next = 0;
   const service = TeamFlowSteps.of({
-    lastTurn: (threadId) =>
+    lastTurn: (threadId, launchKey) =>
       real !== undefined
-        ? real.production.lastTurn(threadId)
+        ? real.production.lastTurn(threadId, launchKey)
         : Effect.sync(
             () => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId,
           ),
@@ -379,7 +379,7 @@ function makeSteps(real?: RealThreads) {
           yield* Deferred.succeed(entry.answer, { ending: "stopped", reply: "" });
       }),
   });
-  return { service, started, interrupted };
+  return { service, started, interrupted, production: real?.production };
 }
 
 /** What the fake tool-free generator was asked, and what it answers next. */
@@ -1536,6 +1536,52 @@ describe("team flows", () => {
           const done = yield* h.run(runId);
           assert.equal(done.status, "completed");
           assert.isUndefined(done.teamFlowRun?.scriptDigests, "the pins go when the run ends");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live(
+    "recovers its own queued continuation if the server stopped before recording the turn",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-replay", { execution: "real" });
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const version = yield* h.publish(resumed);
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const runId = yield* h.send("Draft the release.");
+          yield* h.settle(runId);
+          const draft = h.steps.started[0]!;
+          yield* Deferred.succeed(draft.answer, { ending: "completed", reply: "Drafted." });
+          yield* h.settle(runId);
+          yield* h.asPerson({
+            type: "runtime-request.respond",
+            commandId: h.commandId("go-on"),
+            threadId: h.lead,
+            requestId: teamFlowApprovalRequestId(runId, "gate#1"),
+            decision: "accept",
+          });
+          // The thread committed the command, but the flow has not recorded its turn id yet.
+          const queued = yield* h.steps.production!.start({
+            ...draft.input,
+            key: `${runId}|more#1|first`,
+            thread: draft.turn.threadId,
+            expectedLatestRunId: draft.turn.turnId,
+            prompt: "Go on.",
+          });
+          yield* h.settle(runId);
+          assert.deepEqual(
+            h.steps.started[1]?.turn,
+            queued,
+            "reused the receipt of the original send",
+          );
+          assert.lengthOf(yield* h.runs(draft.turn.threadId), 2);
+          yield* Deferred.succeed(h.steps.started[1]!.answer, {
+            ending: "completed",
+            reply: "Done.",
+          });
+          yield* h.settle(runId);
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "completed");
         }).pipe(Effect.provide(layer));
       }),
   );

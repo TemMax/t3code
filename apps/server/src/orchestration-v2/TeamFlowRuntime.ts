@@ -376,6 +376,7 @@ const make = Effect.gen(function* () {
     state: OrchestrationV2TeamFlowRunState,
     step: OrchestrationV2TeamFlowStep,
     node: TeamFlowNode,
+    launchKey: string,
   ) {
     const found = teamFlowSourceStep(state, step);
     if (!found.ok) return { ok: false as const, reason: found.reason };
@@ -394,7 +395,7 @@ const make = Effect.gen(function* () {
         attempt.scope.join("/") === step.scope.join("/")
       )
         own.add(attempt.turnId);
-    const latest = yield* steps.lastTurn(threadId).pipe(Effect.option);
+    const latest = yield* steps.lastTurn(threadId, launchKey).pipe(Effect.option);
     if (Option.isNone(latest) || latest.value === undefined)
       return {
         ok: false as const,
@@ -671,12 +672,13 @@ const make = Effect.gen(function* () {
     if (executionKind === "text")
       return yield* launchText(run, state, graph, thread, step, node, agent);
 
+    const launchKey = `${run.id}|${step.key}|${step.turnId ?? "first"}`;
     let continueIn = threadFor(state, step, node, agent);
     let expectedLatestRunId: RunId | undefined;
     let handoff: { readonly from: string; readonly summary: string } | undefined;
     const fromSource = continueIn === undefined && step.callerKey === undefined;
     if (fromSource && node.context === "from-step") {
-      const session = yield* fromStepThread(state, step, node);
+      const session = yield* fromStepThread(state, step, node, launchKey);
       if (!session.ok) return yield* fail(run, state, session.reason);
       continueIn = session.threadId;
       expectedLatestRunId = session.expectedLatestRunId;
@@ -723,7 +725,7 @@ const make = Effect.gen(function* () {
     const decides = teamFlowStepDecides(graph, step);
     const started = yield* steps
       .start({
-        key: `${run.id}|${step.key}|${step.turnId ?? "first"}`,
+        key: launchKey,
         projectId: thread.projectId,
         origin: {
           runId: run.id,
