@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  teamFlowPick,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -17,6 +23,7 @@ const state = vi.hoisted(() => ({
   alert: vi.fn<(title: string, message: string) => Promise<number>>(),
   teams: [] as ReadonlyArray<{ readonly id: string }>,
   granted: true,
+  teamFlows: true,
   enabled: null as unknown as Atom.Writable<boolean>,
   connected: null as unknown as Atom.Writable<boolean>,
   snapshot: null as unknown as Atom.Writable<{ readonly snapshotSequence: number } | null>,
@@ -117,7 +124,14 @@ vi.mock("./reviewComments.ts", () => ({
 vi.mock("./server.ts", () => {
   state.enabled = Atom.make(true).pipe(Atom.keepAlive);
   const configAtom = Atom.make((get) => ({
-    environment: { capabilities: { agentTeams: true } },
+    environment: {
+      capabilities: {
+        agentTeams: true,
+        get teamFlows() {
+          return state.teamFlows;
+        },
+      },
+    },
     settings: {
       enableAgentTeams: get(state.enabled),
       get agentTeams() {
@@ -198,6 +212,7 @@ beforeEach(() => {
   state.sent = [];
   state.teams = [{ id: "team-web" }];
   state.granted = true;
+  state.teamFlows = true;
   appAtomRegistry.set(state.enabled, true);
   appAtomRegistry.set(state.connected, false);
   appAtomRegistry.set(threadOutboxAtom, []);
@@ -385,4 +400,38 @@ it("frees a queued chat's thread from its deleted team once the chat goes with A
     ["turn", ref.threadId, "hello"],
     ["turn", ref.threadId, "again"],
   ]);
+});
+
+it("sends a message on its pinned version and moves to a newer one only for later messages", async () => {
+  const { first } = refs("version");
+  const pinned = teamFlowPick("review", 1);
+  const latest = teamFlowPick("review", 2);
+  const next = holdCommands();
+  selectThreadAgentTeam(first, pinned);
+  const saved = await next();
+  const sending = sendMessage({ ...first, text: "on v1" });
+  // Picked while that message is on its way: it reaches only the messages after it.
+  selectThreadAgentTeam(first, latest);
+  saved(accepted());
+  (await next())(accepted());
+  (await next())(accepted());
+  expect((await sending)?._tag).toBe("Success");
+  (await next())(accepted());
+
+  expect(steps()).toEqual([
+    ["team", first.threadId, pinned],
+    ["team", first.threadId, pinned],
+    ["turn", first.threadId, "on v1"],
+    ["team", first.threadId, latest],
+  ]);
+});
+
+it("sends no version pick to a server that would take it for a named team", async () => {
+  const { first } = refs("older-server");
+  state.teamFlows = false;
+  state.granted = false;
+  selectThreadAgentTeam(first, teamFlowPick("review", 1));
+  state.granted = true;
+  expect((await sendMessage({ ...first, text: "hello" }))?._tag).toBe("Failure");
+  expect(state.sent).toEqual([]);
 });

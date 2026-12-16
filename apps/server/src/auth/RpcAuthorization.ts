@@ -220,6 +220,10 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.promptStashPut]: AuthOrchestrationOperateScope,
   [WS_METHODS.promptStashTake]: AuthOrchestrationOperateScope,
   [WS_METHODS.promptStashRemove]: AuthOrchestrationOperateScope,
+  // A graph holds its agents' instructions, which settings readers already see for named teams.
+  [WS_METHODS.teamFlowsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.teamFlowsHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.teamFlowsGet]: AuthOrchestrationReadScope,
   [WS_METHODS.providerUploadFeedback]: AuthOrchestrationOperateScope,
   [WS_METHODS.mcpAppsCallTool]: AuthOrchestrationOperateScope,
   [WS_METHODS.mcpAppsToolInfo]: AuthOrchestrationReadScope,

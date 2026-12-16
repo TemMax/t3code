@@ -6141,6 +6141,10 @@ interface ActiveClaudeTurnContext {
   // Ledger growth of the steered segments; undefined once any segment's growth is unknown.
   steeredLedgerUsage: ClaudeLedgerUsage | undefined;
   readonly rootModels: Set<string>;
+  // Root API responses by message id: one response arrives as a frame per content block.
+  readonly rootResponseIds: Set<string>;
+  // A compaction's own model request has no root message, so the count would fall short.
+  compactedDuringTurn: boolean;
   readonly subagentsByTaskId: Map<string, ActiveClaudeSubagent>;
   readonly subagentsByToolUseId: Map<string, ActiveClaudeSubagent>;
   readonly promptUuid: string | null;
@@ -11444,6 +11448,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      ...(input.context.compactedDuringTurn
+                        ? {}
+                        : { requests: input.context.rootResponseIds.size }),
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -12998,6 +13005,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // CLI notices and API errors arrive as assistant messages from "<synthetic>".
               if (message.message.model && message.message.model !== "<synthetic>") {
                 context.rootModels.add(message.message.model);
+                if (typeof message.message.id === "string") {
+                  context.rootResponseIds.add(message.message.id);
+                }
                 context.executedModel = resolveClaudeReportedModelSlug(
                   modelCatalog,
                   message.message.model,
@@ -13091,6 +13101,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (message.subtype === "compact_boundary" ||
               (message.subtype === "status" && message.status === "compacting"))
           ) {
+            context.compactedDuringTurn = true;
             if (message.subtype === "status" && context.compaction?.status === "running") return;
             const now = yield* DateTime.now;
             const nativeItemId = message.uuid;
@@ -15964,6 +15975,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               steersClosed: false,
               steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
               rootModels: new Set(),
+              rootResponseIds: new Set(),
+              compactedDuringTurn: false,
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,

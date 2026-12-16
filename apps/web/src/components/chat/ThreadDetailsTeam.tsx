@@ -20,7 +20,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 
-import { AGENT_TEAM_ROLE_COPY, agentTeamsEnabled } from "../../agentTeams";
+import { AGENT_TEAM_ROLE_COPY, agentTeamsEnabled, teamFlowsEnabled } from "../../agentTeams";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import type { MessageResolver } from "../../i18n/messages";
 import { openSideThread } from "../../lib/sideChatPane";
@@ -33,17 +33,22 @@ import { AgentElapsed } from "./AgentElapsed";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
+  currentTeamFlowRun,
   deriveTeamActivity,
   isTeamStepActive,
   type TeamAssignment,
   type TeamStep,
   type TeamStepIteration,
 } from "./ThreadDetailsTeam.logic";
+import { ThreadDetailsTeamFlow } from "./ThreadDetailsTeamFlow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 
 type OpenSubagent = (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
 
-/** What the thread's agent team is doing, from the tasks its lead delegated. */
+/**
+ * What the thread's agent team is doing: a team flow run's graph and steps, or the tasks a lead
+ * delegated.
+ */
 export function ThreadDetailsTeam({
   environmentId,
   threadId,
@@ -62,6 +67,8 @@ export function ThreadDetailsTeam({
   const providers = useEnvironmentProviders().get(environmentId);
   const navigate = useNavigate();
   const activity = projection ? deriveTeamActivity(projection) : [];
+  const flowRun =
+    projection && teamFlowsEnabled(config) ? currentTeamFlowRun(projection.runs) : null;
   const openSubagent: OpenSubagent = (childThreadId, intent) => {
     openSideThread({
       threadRef: scopeThreadRef(environmentId, childThreadId),
@@ -71,16 +78,31 @@ export function ThreadDetailsTeam({
         void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
     });
   };
-  return activity.map((assignment) => (
-    <TeamAssignmentSection
-      key={`${environmentId}:${threadId}:${assignment.taskRunId}`}
-      assignment={assignment}
-      teamName={teams?.find((team) => team.id === assignment.teamId)?.name}
-      providers={providers}
-      compact={compact}
-      onOpen={openSubagent}
-    />
-  ));
+  return (
+    <>
+      {flowRun === null ? null : (
+        <ThreadDetailsTeamFlow
+          key={`${environmentId}:${threadId}:${flowRun.runId}`}
+          environmentId={environmentId}
+          threadId={threadId}
+          projectId={projection?.thread.projectId ?? null}
+          run={flowRun}
+          compact={compact}
+          onOpenStep={openSubagent}
+        />
+      )}
+      {activity.map((assignment) => (
+        <TeamAssignmentSection
+          key={`${environmentId}:${threadId}:${assignment.taskRunId}`}
+          assignment={assignment}
+          teamName={teams?.find((team) => team.id === assignment.teamId)?.name}
+          providers={providers}
+          compact={compact}
+          onOpen={openSubagent}
+        />
+      ))}
+    </>
+  );
 }
 
 function TeamAssignmentSection({

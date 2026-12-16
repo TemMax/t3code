@@ -29,8 +29,9 @@ Pick an option next to the model. Your choice applies to this thread starting wi
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **A team**: the agent leads, and delegates by role to the models you saved for the team.
+- **A team graph** runs the steps you drew in the order you chose. See [Team graphs](#team-graphs).
 
-Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. Work already in progress keeps its team. Your teams and thread selections are saved for when you turn the feature back on.
+Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. A named team finishes its current task. A team graph stops when it next tries to start an agent step. Your teams and thread selections are saved for when you turn the feature back on.
 
 ### Create your first team
 
@@ -91,3 +92,156 @@ The lead follows the skill's workflow and uses the team's roles, models and perm
 On web and desktop, expand **Agent team** in thread details to see the latest task and earlier work still running. Open a step to see the model, attempts, and the member's report. The lead supplies any waves, dependencies and reasons as it hands out work. T3 Code doesn't schedule steps from these labels or check the report for you.
 
 Token counts cover the member's own input and output when the provider supplied complete data for the task. They exclude provider-native helpers and compaction. A missing count means the usage is unknown.
+
+## Team graphs
+
+A team graph lets you choose which agent does each step, what runs in parallel, where the work branches, and when it waits for you. T3 Code follows the published graph. A router can choose among the branches you defined.
+
+Team graphs use the same **Enable agent teams** switch, which is off by default. They appear only when the environment's server supports them. Update an older server to see them.
+
+### Create a team graph
+
+On web or desktop, open **Settings → Agent teams**. Your graphs are listed under **Saved teams**.
+
+1. Choose **New team** and a starting point.
+   - **Starter team** answers questions in chat. For code changes, it builds first, then tests and reviews in parallel.
+   - **From scratch** is one agent that works on the message and answers.
+   - **Copy a named team** creates an independent graph from a team you already use. The original stays as it is.
+2. Check the model for each agent and change any you want before publishing.
+3. Edit the graph on the canvas. Drag steps, connect them, and select a step or connection to change it in the side panel. **Simulate** shows which path the team takes with choices you make. No model runs and nothing is sent.
+4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Unpublished changes live only in this window. On desktop, choose **Keep Editing** when prompted to keep the draft. Automatic updates wait until you publish or discard it.
+
+For each agent step, write its task and choose the context it receives.
+
+- **The thread** includes recent messages from completed turns in this chat.
+- **A fresh session** starts with only the request and earlier results. Use it for an independent review.
+- **Its last session in this run** continues where the same agent last worked.
+- **Only chosen results** gives the step the results you select. Choose steps that always finish before this one. For example, after parallel tests and review you can use both results. If a router can skip the tests, the editor asks you to remove that input before publishing.
+- **Compact** starts a fresh session from a summary of one earlier step's work. Pick that step under **Source step**. Any agent may have run it. The receiving model first summarizes the request, the source step's task and its inputs and result. This extra request runs without tools, the session history or the agents' private instructions.
+- **Continue from step** goes on in the session of an earlier step that the same full agent ran. Choose the most recent step in that session. For example, if Review continues Draft, then Publish should continue Review. Two branches of a router can both choose Draft because only one branch runs. If someone else uses the session before the step starts, the run stops and explains why.
+
+The source step must finish on every route before this one, like a chosen result.
+
+### Choose how an agent works
+
+Select an agent's step and choose under **How it works** in the side panel.
+
+- **Full agent** (default) works in the project with its tools and skills, within its permissions.
+- **Text only** works from the information passed to the step, without access to the project, tools, skills or thread history. It requires a Claude or Codex model on the server. Switching an agent to text only removes its skills, and it stops working in its own worktree. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
+
+Text-only calls and **Compact** summaries run in an empty folder. Claude skips your personal `CLAUDE.md` and style settings. Codex can still include the global `AGENTS.md` or `AGENTS.override.md` from its sign-in folder. Those instructions can affect the answer and count toward input tokens.
+
+A step with no decision to make can finish with its reply. It doesn't need an extra tool call to submit the result. A router must still select a valid branch. A reply that only describes the branch fails the step.
+
+### Run a project script
+
+A script step runs one executable file from the project and hands what it prints to the next step. No model runs. To add one, add a step and choose **Script: run a project file**.
+
+1. Put the file in the project and make it executable (`chmod +x`). The script runs under the server's operating system account, in the thread's worktree or project folder. Only use a script you would run yourself.
+2. Under **Project file**, enter its path relative to the project folder, such as `scripts/team/check-results.mjs`. It runs as a program, never through a shell.
+3. Add **Arguments** if it needs any. Each argument is passed exactly as written. For example, `$HOME` and `*` stay literal.
+4. Under **Results it reads**, check each earlier result the script needs. The script receives the message and only the checked results as JSON on standard input. Leave all boxes unchecked to send an empty `inputs` list.
+
+   ```json
+   {
+     "request": "Ship the importer.",
+     "inputs": [{ "name": "Draft", "result": "Drafted the importer." }]
+   }
+   ```
+
+Its standard output, at most 8,000 characters, becomes the step's result. The step fails if the output exceeds that limit or contains invalid UTF-8. A nonzero exit fails the step. A failure shows only how the script ended, never what it wrote to standard error. A script has a minute to finish and is then stopped. It gets a minimal environment, without your tokens or T3 Code's own credentials. A script step can't send work back.
+
+This example checks the selected results for `TODO`. Pass another word as the first argument to check for it instead. A match fails the step.
+
+```js
+#!/usr/bin/env node
+// scripts/team/check-results.mjs
+let data = "";
+process.stdin.on("data", (chunk) => (data += chunk));
+process.stdin.on("end", () => {
+  const { inputs } = JSON.parse(data);
+  const word = process.argv[2] ?? "TODO";
+  const flagged = inputs.filter(({ result }) => result.includes(word));
+  if (flagged.length > 0) process.exit(1);
+  console.log(`No ${word} in: ${inputs.map(({ name }) => name).join(", ")}.`);
+});
+```
+
+Before the first step, T3 Code records the SHA-256 of each script file in the thread's worktree or project folder. Use a readable file of at most 16 MiB that already exists when the run starts. You can use an uncommitted file.
+
+Each attempt shows the path, SHA-256 and arguments. Only approve a file and dependencies you trust. T3 Code checks the file again before starting it. If the contents have changed, even during an earlier step, the script won't run. Restore the original contents and retry, or send the message again to approve a new version. The check covers only the entry file. Its interpreter, imports and other programs can change independently.
+
+A retry or a send-back that reaches it again asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
+
+Only a person signed in to T3 Code with permission to run commands on this machine (`terminal:operate`) can approve a script. Scripts don't run in a thread started through a link that can't run commands here, or when your organization limits threads below Full access or turns project commands off.
+
+If T3 Code stops or restarts while a script runs, the step fails and the script isn't run again on its own. Retry it to be asked again.
+
+Choose how the steps work together.
+
+- **Next** hands the result on. Several from one step run in parallel, and a step waits for all that ran.
+- A **Router** step picks exactly one branch by its label.
+- **Send back** returns the work to an earlier step, up to its limit per run. Everything after that step runs again.
+- **Consult** lets a step ask another agent for advice, up to its limit, and then carry on itself.
+- **Delegate** hands part of the task to another agent and returns its result to the step that asked.
+- An **Approval** step waits for your decision.
+- Use **Subflow** to run the same set of steps in several places. The parent step waits for the subflow to finish.
+
+An agent can run several steps. Editing it changes every step it runs. To change one step only, choose **Own copy for this step**. You can also copy or link an agent from another saved team. A linked agent changes only when you choose **Update to v…**.
+
+### Ask the editor to change the graph
+
+In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step first to ask about that step only.
+
+When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, the proposal is marked out of date. Ask again using the new draft.
+
+- The editor runs on the model you choose under **Editor model**. Each draft remembers your choice while this window stays open. It doesn't change the models assigned to the team's steps. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
+- A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.
+- Applying a proposal never publishes it.
+- Drafting is unavailable when your organization manages agent teams.
+
+### Versions
+
+Each publish adds a version and keeps the ones before it. **Versions** shows them. Open an older version to view it, use it as the draft, or start a new team from it.
+
+A thread uses the version you picked. When a new version is available, choose **Update** next to the message box to use it for future messages. Work already running or waiting in the queue keeps its original version.
+
+If someone else publishes while you edit, T3 Code keeps your draft and tells you about the new version. Review it before publishing again.
+
+**Archive the team** hides it from the list of new choices. Threads that have already picked a version can keep using it. **Restore the team** brings it back. You can have up to 100 active team graphs per environment. Archive one to make room for a new or restored team.
+
+**Export to a file** saves the graph to share. The file includes agent instructions but leaves out accounts and machine settings. Check the instructions for private information before sharing the file. **Import** opens it as a new draft. Nothing runs. Confirm the suggested models and choose a replacement for any that are unavailable here.
+
+### Run a team graph
+
+Pick the graph in the team menu next to the model, then send your message. Full agents work in step threads, either in the current workspace or in a worktree of their own. Their permissions cannot exceed the thread's. Text-only agents and scripts have no step thread. Approving a script lets it run with the server account's access to the machine.
+
+If the selected version, a model or its options are unavailable, or teams are turned off while your message waits, the run stops and the thread explains why.
+
+Open the thread details to follow the run on its pinned graph. Select a step to inspect its attempts or open a full agent's thread.
+
+- **Pause** finishes the steps already running and starts no new ones. **Resume** goes on.
+- A failed step pauses the run. Retry it, or stop the run.
+- When a send-back limit is used up, the run pauses. Resuming goes on without sending the work back again.
+- **Stop** ends the run and its steps. A stopped run can't be resumed. Send a new message to start again.
+- At an approval step, choose **Approve** to continue or **Decline** to stop. If the step has a send-back connection, declining sends the work back up to its limit. Where a note field is available, your note goes with the decision.
+
+Only a person signed in to T3 Code can approve, decline or control a run. An agent, a guest or another tool cannot.
+
+Open the run journal on the web or desktop, or expand the team on your phone. You can see input and output tokens, cache reads and writes, and model requests for each attempt and the whole run. Input tokens already include cache reads and writes. The request count reflects the responses T3 Code saw from the model. One turn can take several requests. A script shows **No model use**.
+
+- **Usage not reported** means the provider gave no counts for that attempt.
+- **(incomplete)** means some of the work went uncounted, so the numbers are a lower bound. This happens when one turn of an attempt reported nothing, when the provider ran its own helpers or compaction, or when a total adds steps whose providers report different counters.
+- T3 Code reports usage without estimating a price. To reduce input, try **Only chosen results** or use **Text only** for steps that need no tools. **Compact** adds a request for the summary, so it can cost more on a short handoff.
+
+A message you send during a run waits for its own turn, even when the team is waiting for your approval. Sending a message leaves that decision open. When the run finishes, the thread shows the final step's result as the answer.
+
+On web or desktop, choose **Review in the editor** on a finished run to ask the editor how the team could improve. It opens a separate draft based on that run's version. You decide which changes to apply and publish. Choose **Copy as a new team** to try a variation independently. The editor sees how each step ended, its timing and usage. The review leaves out the original message, step replies, script output and errors. You can include relevant details in your question. To review another run, choose **Review in the editor** on that run.
+
+### Limits and compatibility
+
+- Your named teams keep working as before, even one with the same name as a graph.
+- A run allows up to 128 agent turns and script attempts combined, including retries. It can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
+- People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
+- On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.
+- Text-only agents, scripts, **Compact** and **Continue from step** need an updated T3 Code on the environment. An older one can't save or run such a team, and an exported file with them doesn't open in an older version.

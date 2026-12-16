@@ -80,6 +80,18 @@ function toWebSocketBaseUrl(httpBaseUrl: URL): string {
   return url.href;
 }
 
+export const reportTeamDrafts = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REPORT_TEAM_DRAFTS_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.reportTeamDrafts")(function* (dirty, event) {
+    if (event === undefined) return;
+    const state = yield* DesktopState.DesktopState;
+    const drafts = state.teamDraftWindows.get(event.sender.id);
+    if (drafts !== undefined) drafts.dirty = dirty;
+  }),
+});
+
 export const getDatabaseMigrationProgress = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL,
   payload: Schema.Void,

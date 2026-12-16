@@ -326,6 +326,8 @@ export const make = Effect.gen(function* () {
       agentTeams: true,
       agentTeamStrategies: true,
       agentTeamAdvisor: true,
+      teamFlows: true,
+      teamFlowExecution: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

@@ -48,6 +48,7 @@ import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
@@ -119,6 +120,7 @@ type DesktopWindowRuntimeServices =
   | DesktopAppSettings.DesktopAppSettings
   | DesktopClientSettings.DesktopClientSettings
   | ElectronApp.ElectronApp
+  | ElectronDialog.ElectronDialog
   | ElectronMenu.ElectronMenu
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
@@ -333,13 +335,15 @@ function concealPendingQuitWindow(
     Electron.BrowserWindow,
     "isDestroyed" | "isFullScreen" | "setFullScreen" | "setOpacity"
   >,
-): void {
+) {
   if (window.isDestroyed()) return;
-  if (window.isFullScreen()) {
+  const fullScreen = window.isFullScreen();
+  if (fullScreen) {
     window.setFullScreen(false);
   }
   // Linux lacks Electron window opacity; release-gated quits remain visible there.
   window.setOpacity(0);
+  return { fullScreen };
 }
 
 function getWindowTitleBarOptions(
@@ -417,6 +421,7 @@ export const make = Effect.gen(function* () {
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
   const electronApp = yield* ElectronApp.ElectronApp;
+  const electronDialog = yield* ElectronDialog.ElectronDialog;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
   let backendHasStarted = false;
@@ -869,6 +874,7 @@ export const make = Effect.gen(function* () {
       }
     });
 
+    let concealedForQuit: { fullScreen: boolean } | undefined;
     const quitShortcutHandler = makeQuitShortcutHandler({
       platform: environment.platform,
       getMode: () =>
@@ -887,7 +893,9 @@ export const make = Effect.gen(function* () {
         }
       },
       // Hold focus until shortcut release so remaining repeats cannot reach the next app.
-      concealWindow: () => concealPendingQuitWindow(window),
+      concealWindow: () => {
+        concealedForQuit = concealPendingQuitWindow(window);
+      },
       quit: () => {
         void runPromise(electronApp.quit);
       },
@@ -940,7 +948,10 @@ export const make = Effect.gen(function* () {
       for (const popout of threadPopouts.values()) popout.destroy();
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
-    window.webContents.on("did-navigate", closeThreadPopouts);
+    window.webContents.on("did-navigate", () => {
+      teamDrafts.dirty = false;
+      closeThreadPopouts();
+    });
     const altMenuTap =
       environment.platform === "darwin"
         ? undefined
@@ -1017,6 +1028,56 @@ export const make = Effect.gen(function* () {
     window.on("unmaximize", scheduleBoundsPersist);
     window.on("close", () => {
       runFork(flushBoundsPersist);
+    });
+    // Electron needs the decision before will-prevent-unload returns. Quit and install
+    // destroy windows directly, so they check the same guard before shutdown starts.
+    const contentsId = window.webContents.id;
+    const confirmDiscard = () =>
+      Effect.runSyncWith(context)(
+        Effect.gen(function* () {
+          if (window.isDestroyed() || (yield* Ref.get(desktopState.quitting))) return true;
+          // A held quit hides the window until key-up. Restore it before presenting its sheet.
+          const concealed = concealedForQuit;
+          concealedForQuit = undefined;
+          if (concealed) window.setOpacity(1);
+          if (window.isMinimized()) window.restore();
+          if (!window.isVisible()) window.show();
+          const response = yield* electronDialog.showMessageBoxSync(
+            {
+              type: "warning",
+              buttons: [
+                m(msg({ context: "button, keeps unpublished drafts open" })`Keep Editing`),
+                m(msg({ context: "button, drops unpublished drafts and leaves" })`Discard`),
+              ],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+              message: m(msg("Discard unpublished drafts?")),
+              detail: m(msg("Team drafts you haven't published will be lost.")),
+            },
+            // A box owned by the window took no mouse input on Windows.
+            environment.platform === "win32" ? undefined : window,
+          );
+          if (response !== 1 && concealed?.fullScreen && !window.isDestroyed()) {
+            // macOS can still report full screen while the exit animation is in progress.
+            if (!window.isFullScreen()) window.setFullScreen(true);
+            else if (environment.platform === "darwin") {
+              window.once("leave-full-screen", () => {
+                if (!window.isDestroyed()) window.setFullScreen(true);
+              });
+            }
+          }
+          return response === 1;
+        }).pipe(
+          Effect.catchCause((cause) =>
+            logWindowWarning("unload confirmation failed", { cause }).pipe(Effect.as(true)),
+          ),
+        ),
+      );
+    const teamDrafts = { dirty: false, confirmDiscard };
+    desktopState.teamDraftWindows.set(contentsId, teamDrafts);
+    window.webContents.on("will-prevent-unload", (event) => {
+      if (confirmDiscard()) event.preventDefault();
     });
 
     if (environment.platform === "darwin") {
@@ -1119,6 +1180,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
+      teamDrafts.dirty = false;
       closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
@@ -1214,6 +1276,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      desktopState.teamDraftWindows.delete(contentsId);
       closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();

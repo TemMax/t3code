@@ -3,7 +3,12 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type RunId,
+  type TeamFlowStepProgress,
 } from "@t3tools/contracts";
+import {
+  currentTeamFlowRun as sharedCurrentTeamFlowRun,
+  type TeamFlowRunView as SharedTeamFlowRunView,
+} from "@t3tools/client-runtime/team-flows";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { copySorted } from "@t3tools/shared/Array";
 import * as DateTime from "effect/DateTime";
@@ -38,8 +43,11 @@ export interface TeamAssignment {
   readonly steps: ReadonlyArray<TeamStep>;
 }
 
+// A team flow run has its own view, built from its progress instead of delegated tasks.
 const namedTeamId = (run: OrchestrationV2Run) =>
-  run.agentTeamId === AUTO_AGENT_TEAM_ID || run.agentTeamId === SOLO_AGENT_TEAM_ID
+  run.agentTeamId === AUTO_AGENT_TEAM_ID ||
+  run.agentTeamId === SOLO_AGENT_TEAM_ID ||
+  run.teamFlow !== undefined
     ? undefined
     : run.agentTeamId;
 
@@ -157,4 +165,47 @@ export function deriveTeamActivity(
       },
     ];
   });
+}
+
+export type { TeamFlowControlAction } from "@t3tools/client-runtime/team-flows";
+export { teamFlowStepNode } from "@t3tools/client-runtime/team-flows";
+
+/** One step of a team flow run, with every attempt it made. */
+export interface TeamFlowStepRow {
+  /** The step's place in the graph: subflow step ids, then its own. */
+  readonly id: string;
+  readonly nodeId: string;
+  readonly subflowPath: ReadonlyArray<string>;
+  /**
+   * In the order they ran; the last is where the step stands now. Attempts are numbered across
+   * the subflow runs they belong to, while each key still names its own turn.
+   */
+  readonly attempts: ReadonlyArray<TeamFlowStepProgress>;
+  readonly latest: TeamFlowStepProgress;
+  /** The runtime retries a failed or exhausted step; `resume` runs every held one again. */
+  readonly retryable: boolean;
+}
+
+export interface TeamFlowRunView extends Omit<SharedTeamFlowRunView, "steps"> {
+  /** In the order the steps first ran. */
+  readonly steps: ReadonlyArray<TeamFlowStepRow>;
+}
+
+/** The thread's newest team flow run while no later turn has started; a queued one doesn't hide it. */
+export function currentTeamFlowRun(
+  runs: Parameters<typeof sharedCurrentTeamFlowRun>[0],
+): TeamFlowRunView | null {
+  const run = sharedCurrentTeamFlowRun(runs);
+  if (run === null) return null;
+  return {
+    ...run,
+    steps: run.steps.map((row) => ({
+      id: [...row.subflowPath, row.nodeId].join("/"),
+      nodeId: row.nodeId,
+      subflowPath: row.subflowPath,
+      attempts: row.attempts,
+      latest: row.attempts.find((attempt) => attempt.key === row.key) ?? row.attempts.at(-1)!,
+      retryable: row.retryable,
+    })),
+  };
 }

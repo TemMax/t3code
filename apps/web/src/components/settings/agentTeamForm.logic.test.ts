@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ServerProvider,
+  validateTeamFlow,
 } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
@@ -13,11 +14,13 @@ import { m } from "../../i18n/messages";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
   agentTeamDraftProblems,
+  blankTeamFlow,
   draftOfTeam,
   draftOfTemplate,
   membersWithHiddenProblems,
   newMemberDraft,
   newTeamDraft,
+  teamFlowOfAgentTeam,
   teamOfDraft,
   withTeam,
 } from "./agentTeamForm.logic";
@@ -206,5 +209,31 @@ describe("agent team form", () => {
     const twoAccounts = [claude("claudeAgent", models), claude("claude-work", models)];
     expect(selections(twoAccounts)).toEqual(selections([]));
     expect(teamOfDraft(templateDraft("complex-debugging", twoAccounts))).toBeNull();
+  });
+
+  it("copies a named team into a graph that publishes, leaving the team as it was", () => {
+    const labels = { lead: "Lead", start: "Message", work: "Work", output: "Answer" };
+    const before = structuredClone(crew);
+    const graph = teamFlowOfAgentTeam(crew, { instanceId: codex, model: "gpt-5.5" }, labels);
+
+    expect(validateTeamFlow(graph)).toEqual([]);
+    expect(crew).toEqual(before);
+    expect(graph.agents.find((agent) => agent.id === "lead")).toMatchObject({
+      modelSelection: crew.lead,
+      skills: ["orchestration:ship"],
+    });
+    expect(graph.agents.find((agent) => agent.id === "review")).toMatchObject({
+      modelSelection: crew.members[0]!.modelSelection,
+      instructions: "Read the whole diff first.",
+      runtimeMode: "approval-required",
+    });
+    // The required reviewer always runs; the scout only takes what the lead hands it.
+    expect(graph.edges).toContainEqual({ from: "work", to: "reviewStep", kind: "next" });
+    expect(graph.edges).toContainEqual(
+      expect.objectContaining({ from: "work", to: "researchStep", kind: "delegate" }),
+    );
+    expect(
+      validateTeamFlow(blankTeamFlow("Solo", { instanceId: codex, model: "gpt-5.5" }, labels)),
+    ).toEqual([]);
   });
 });

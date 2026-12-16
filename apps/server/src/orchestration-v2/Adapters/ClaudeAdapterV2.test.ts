@@ -8011,11 +8011,75 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             outputTokens: queryExits ? 40 : 46,
             cachedInputTokens: queryExits ? 2000 : 11455,
             cacheCreationTokens: queryExits ? 500 : 2847,
-            ...(queryExits ? {} : { models: ["claude-sonnet-4-6"] }),
+            // One response before the steer and one after it.
+            ...(queryExits ? {} : { models: ["claude-sonnet-4-6"], requests: 2 }),
           },
         );
       }
       assert.lengthOf(harness.terminalEvents(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("counts each root model response once across its content-block frames", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-request-count"),
+        text: "Check the build.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      const frame = (uuid: string, messageId: string, model = "claude-sonnet-4-6") =>
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            model,
+            id: messageId,
+            type: "message",
+            role: "assistant",
+            content: [{ type: "text", text: `block ${uuid}` }],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1,
+              output_tokens: 1,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+          parent_tool_use_id: null,
+          uuid,
+          session_id: WAKE_NATIVE_SESSION,
+        });
+      yield* Queue.offerAll(harness.sdkMessages, [
+        frame("00000000-0000-4000-8000-000000000a01", "msg_first"),
+        frame("00000000-0000-4000-8000-000000000a02", "msg_first"),
+        frame("00000000-0000-4000-8000-000000000a03", "msg_notice", "<synthetic>"),
+        frame("00000000-0000-4000-8000-000000000a04", "msg_second"),
+      ]);
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000a05",
+          result: "Done.",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 4,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 90,
+          },
+        }),
+      );
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      const completed = harness.events.findLast((event) => event.type === "provider_turn.updated");
+      assert.include(
+        completed?.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : undefined,
+        { usageStatus: "complete", inputTokens: 100, cachedInputTokens: 90, requests: 2 },
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

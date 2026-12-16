@@ -3412,6 +3412,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           cachedInputTokens: 2,
           outputTokens: 5,
           reasoningTokens: 1,
+          requests: 1,
         });
       }
       assert.isEmpty(assistantMessages(harness.events));

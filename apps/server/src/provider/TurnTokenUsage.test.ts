@@ -44,6 +44,7 @@ describe("billable native turn usage", () => {
       cachedInputTokens: 15,
       outputTokens: 8,
       reasoningTokens: 0,
+      requests: 2,
     });
   });
 
@@ -59,7 +60,34 @@ describe("billable native turn usage", () => {
       inputTokens: 120,
       cachedInputTokens: 45,
       outputTokens: 23,
+      requests: 2,
     });
+  });
+
+  it("leaves the Codex response count unknown when no response reported usage", () => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "turn";
+    const resumed = update(breakdown(1000, 500, 100), breakdown(0, 0, 0));
+    accumulateCodexTurnTokenUsage(state, "other", resumed);
+    accumulateCodexTurnTokenUsage(state, "turn", resumed);
+    expect(completeCodexTurnTokenUsage(state, "turn", true)).not.toHaveProperty("requests");
+  });
+
+  it("reports Claude's counted responses, as a lower bound when the turn stopped early", () => {
+    const result = {
+      subtype: "success",
+      usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 4 },
+    } as const;
+    expect(
+      normalizeClaudeTurnTokenUsage(result, false, "completed", [], { requests: 3 }),
+    ).toMatchObject({ usageStatus: "complete", inputTokens: 100, requests: 3 });
+    expect(
+      normalizeClaudeTurnTokenUsage(undefined, false, "interrupted", [], { requests: 1 }),
+    ).toMatchObject({ usageStatus: "unavailable", requests: 1 });
+    // A compaction or local command answers without a root message.
+    expect(
+      normalizeClaudeTurnTokenUsage(result, false, "completed", [], { requests: 0 }),
+    ).not.toHaveProperty("requests");
   });
 
   it("counts Claude cached input inside total input and bounds thinking output", () => {

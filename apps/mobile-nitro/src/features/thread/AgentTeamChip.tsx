@@ -1,4 +1,5 @@
 import { teamSkillAction, teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
+import { latestTeamFlowPick } from "@t3tools/client-runtime/team-flows";
 import type {
   AgentTeam,
   ScopedThreadRef,
@@ -13,9 +14,11 @@ import { useMessages } from "../../i18n/messages.ts";
 import {
   AUTO_AGENT_TEAM_ID,
   offersAgentTeams,
+  pickableTeamFlowChoices,
   resolveAgentTeamChoice,
   SOLO_AGENT_TEAM_ID,
 } from "../../state/agentTeams.ts";
+import { useTeamFlowCatalog } from "../../state/teamFlows.ts";
 import {
   selectThreadAgentTeam,
   selectThreadModel,
@@ -29,6 +32,7 @@ import { RUNTIME_MODE_CHOICES, useThreadPicks } from "../modelPicker/ModelPicker
 import { isModelSelectionUsable } from "../modelPicker/modelOptions.ts";
 
 const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
+const TEAM_FLOW_UPDATE_ACTION_ID = "team-flow:update";
 
 const providerOf = (config: ServerConfig, team: AgentTeam) =>
   config.providers.find((candidate) => candidate.instanceId === team.lead?.instanceId);
@@ -55,11 +59,37 @@ export function AgentTeamChip(props: {
   const { config, projectId, runtimeMode, agentTeamId, toolOverrides } = useThreadPicks(
     props.threadRef,
   );
+  const teamFlows = useTeamFlowCatalog(props.threadRef.environmentId, config);
   if (!offersAgentTeams(config)) return null;
   const teams = config.settings.agentTeams;
-  const choice = resolveAgentTeamChoice(teams, agentTeamId);
+  const choice = resolveAgentTeamChoice(teams, agentTeamId, teamFlows);
   const currentId =
-    choice.kind === "team" ? choice.team.id : choice.kind === "missing" ? null : choice.kind;
+    choice.kind === "team"
+      ? choice.team.id
+      : choice.kind === "flow"
+        ? choice.pick
+        : choice.kind === "missing"
+          ? null
+          : choice.kind;
+  const flowChoices = pickableTeamFlowChoices(teams, teamFlows ?? []);
+  const currentFlow = choice.kind === "flow" ? choice.status : null;
+  // A pick the loaded catalog lacks names a team this environment no longer has.
+  const flowMissing =
+    currentFlow !== null && teamFlows !== undefined && currentFlow.summary === undefined;
+  const flowUpdate =
+    currentFlow?.summary !== undefined && currentFlow.updateAvailable && !currentFlow.archived
+      ? currentFlow.summary
+      : null;
+  const describePinned = (pinnedVersion: number): string =>
+    flowMissing
+      ? m(msg("This version's team isn't on this environment."))
+      : currentFlow?.archived === true
+        ? m(msg`Archived. This thread keeps version ${{ version: pinnedVersion }}.`)
+        : flowUpdate !== null
+          ? m(
+              msg`Version ${{ version: pinnedVersion }}. Version ${{ latest: flowUpdate.version }} is available.`,
+            )
+          : m(msg`Version ${{ version: pinnedVersion }}`);
 
   const leadUnavailable = (team: AgentTeam) =>
     team.lead !== undefined && !isModelSelectionUsable(config, team.lead, projectId);
@@ -104,9 +134,17 @@ export function AgentTeamChip(props: {
         ? soloLabel
         : choice.kind === "team"
           ? choice.team.name
-          : m(msg("Team unavailable"));
+          : choice.kind === "flow" && !flowMissing
+            ? m(
+                msg({
+                  context: "a versioned agent team and the version a thread uses",
+                })`${{ team: choice.status.summary?.name ?? choice.status.id }} v${{ version: choice.status.pinnedVersion }}`,
+              )
+            : m(msg("Team unavailable"));
   const needsAttention =
     choice.kind === "missing" ||
+    flowMissing ||
+    currentFlow?.archived === true ||
     (choice.kind === "team" && unavailableMembers(choice.team).length > 0);
   const color = needsAttention
     ? theme.warning
@@ -155,6 +193,46 @@ export function AgentTeamChip(props: {
       on: team.id === currentId,
       disabled: team.id !== currentId && leadUnavailable(team),
     })),
+    ...flowChoices.map(({ pick, summary }) =>
+      currentFlow?.id === summary.id && choice.kind === "flow"
+        ? {
+            id: choice.pick,
+            title: summary.name,
+            subtitle: describePinned(currentFlow.pinnedVersion),
+            group: teamGroup,
+            on: true,
+          }
+        : {
+            id: pick,
+            title: summary.name,
+            subtitle: m(msg`Version ${{ version: summary.version }}`),
+            group: teamGroup,
+            on: false,
+          },
+    ),
+    // Archived or gone: it takes no new threads, but this one still shows what it holds.
+    ...(choice.kind === "flow" && !flowChoices.some(({ summary }) => summary.id === currentFlow?.id)
+      ? [
+          {
+            id: choice.pick,
+            title: choice.status.summary?.name ?? choice.status.id,
+            subtitle: describePinned(choice.status.pinnedVersion),
+            group: teamGroup,
+            on: true,
+          },
+        ]
+      : []),
+    ...(flowUpdate === null
+      ? []
+      : [
+          {
+            id: TEAM_FLOW_UPDATE_ACTION_ID,
+            title: m(msg`Update to version ${{ version: flowUpdate.version }}`),
+            subtitle: m(msg("Your next messages use it. Sent and queued ones keep their version.")),
+            group: "",
+            on: false,
+          },
+        ]),
     ...(skillAction === null
       ? []
       : [
@@ -167,7 +245,7 @@ export function AgentTeamChip(props: {
             disabled: skillAction.kind === "unavailable",
           },
         ]),
-    ...(teams.length > 0
+    ...(teams.length > 0 || flowChoices.length > 0 || choice.kind === "flow"
       ? []
       : [
           {
@@ -191,6 +269,17 @@ export function AgentTeamChip(props: {
         const skill = teamSkillDisplayName(teamSkill);
         void showAlert(m(msg`Can't use ${{ skill }} here`), skillAction.subtitle);
       }
+      return;
+    }
+    if (id === TEAM_FLOW_UPDATE_ACTION_ID) {
+      if (flowUpdate !== null)
+        selectThreadAgentTeam(props.threadRef, latestTeamFlowPick(flowUpdate));
+      return;
+    }
+    // A version runs its own models, so the thread's model stays.
+    if (flowChoices.some((flow) => flow.pick === id)) {
+      props.onChangeTeamSkill();
+      selectThreadAgentTeam(props.threadRef, id);
       return;
     }
     const team = teams.find((candidate) => candidate.id === id);

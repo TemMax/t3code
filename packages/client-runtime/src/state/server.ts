@@ -11,7 +11,9 @@ import {
   type EnvironmentId,
   type ProviderInstanceId,
   SERVER_SETTINGS_DEFAULTS_DIGEST,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type ServerConfig,
+  type TeamFlowSummary,
   type ServerConfigStreamEvent,
   type ServerFeatureFlags,
   type ServerLifecycleLegacyThreadMigrationPayload,
@@ -72,6 +74,7 @@ import { runCachePersistence } from "./cachePersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
+import { applyTeamFlowCatalogEvent } from "../teamFlows.ts";
 import {
   currentSession,
   isRpcClientError,
@@ -264,6 +267,12 @@ export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
 }
+
+// Servers refuse a client that names no team format any team it would not keep whole.
+const withTeamFlowFormat = <Input extends object>(input: Input) => ({
+  ...input,
+  formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+});
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
 const EMPTY_SERVER_UPDATE_STATE_ATOM = Atom.make<ServerUpdateState>(IDLE_SERVER_UPDATE_STATE).pipe(
@@ -1916,6 +1925,21 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  // Summaries only: no graph, model or instructions crosses until a version is opened.
+  const teamFlowsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:team-flows:live",
+    tag: WS_METHODS.teamFlowsSubscribe,
+    transform: (stream) =>
+      stream.pipe(
+        Stream.mapAccum(
+          (): ReadonlyArray<TeamFlowSummary> | undefined => undefined,
+          (catalog, event) => {
+            const next = applyTeamFlowCatalogEvent(catalog, event);
+            return [next, [next]] as const;
+          },
+        ),
+      ),
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -2232,6 +2256,28 @@ export function createServerEnvironmentAtoms<R, E>(
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
+    }),
+    teamFlowsLive,
+    teamFlowHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:team-flows:history",
+      tag: WS_METHODS.teamFlowsHistory,
+      // Read again when the team's latest version or archive state changes.
+      refreshTrigger: ({ environmentId, input }) => {
+        const live = teamFlowsLive({ environmentId, input: {} });
+        return Atom.make((get) => {
+          const flow = Option.getOrUndefined(AsyncResult.value(get(live)))?.find(
+            (candidate) => candidate.id === input.id,
+          );
+          return flow === undefined ? undefined : `${flow.version}:${flow.archivedAt ?? ""}`;
+        });
+      },
+    }),
+    // A published version never changes, so one answer is final.
+    teamFlowVersion: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:team-flows:version",
+      tag: WS_METHODS.teamFlowsGet,
+      isFinal: () => true,
+      execute: (input) => request(WS_METHODS.teamFlowsGet, withTeamFlowFormat(input)),
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
@@ -2609,6 +2655,31 @@ export function createServerEnvironmentAtoms<R, E>(
     runScheduledTaskNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:run-now",
       tag: WS_METHODS.scheduledTasksRunNow,
+    }),
+    publishTeamFlow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:publish",
+      tag: WS_METHODS.teamFlowsPublish,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+      execute: (input) => requestGuarded(WS_METHODS.teamFlowsPublish, withTeamFlowFormat(input)),
+    }),
+    archiveTeamFlow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:archive",
+      tag: WS_METHODS.teamFlowsArchive,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    restoreTeamFlow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:restore",
+      tag: WS_METHODS.teamFlowsRestore,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    // Saves nothing, so it stays off the config queue; the editor drops a reply it no longer wants.
+    proposeTeamFlow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:propose",
+      tag: WS_METHODS.teamFlowsPropose,
+      execute: (input) => requestGuarded(WS_METHODS.teamFlowsPropose, withTeamFlowFormat(input)),
     }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",

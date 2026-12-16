@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, teamFlowPick, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -29,7 +29,11 @@ vi.mock("./threads.ts", () => ({
   composerSettingsAtom: ({ threadId }: { readonly threadId: string }) =>
     Atom.make({
       modelSelection: { instanceId: "codex", model: "gpt-5" },
-      ...(threadId === "team-thread" ? { agentTeam: { id: "team-web" } } : {}),
+      ...(threadId === "team-thread"
+        ? { agentTeam: { id: "team-web" } }
+        : threadId === "flow-thread"
+          ? { agentTeam: { id: "flow:review@1" } }
+          : {}),
     }),
   clearAgentTeamPick: () => {},
   environmentProjects: {
@@ -100,8 +104,12 @@ it("sends each draft's own agent team with its thread", async () => {
   await send({ threadId: "team-thread" });
   beginDraft();
   await send();
+  // A version pick goes out as picked, whatever version is latest by then.
+  beginDraft();
+  await send({ threadId: "flow-thread" });
   expect(enqueueNewChat.mock.calls.map(([chat]) => chat.agentTeamId)).toEqual([
     "team-web",
     undefined,
+    teamFlowPick("review", 1),
   ]);
 });

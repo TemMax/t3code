@@ -121,7 +121,22 @@ export interface AuthenticatedSession {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly expiresAt?: DateTime.DateTime;
+  /**
+   * Set for a session a person signed in or paired, absent for a token issued to a program
+   * (`t3 auth session issue`, MCP clients). A scope alone cannot tell them apart.
+   */
+  readonly person?: true;
 }
+
+/** Issued tokens carry the `bot` device type and approved MCP clients an approval subject. */
+export const isPersonSession = (session: {
+  readonly subject: string;
+  readonly client: { readonly deviceType?: string };
+}) =>
+  session.client.deviceType !== "bot" &&
+  session.subject !== MCP_CLIENT_SUBJECT &&
+  session.subject !== DEFAULT_SESSION_SUBJECT &&
+  !session.subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX);
 
 const serverAuthInternalErrorContext = {
   cause: Schema.Defect(),
@@ -890,6 +905,7 @@ export const make = Effect.gen(function* () {
         scopes: session.scopes,
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+        ...(isPersonSession(session) ? { person: true as const } : {}),
       })),
     );
 
@@ -1670,6 +1686,7 @@ export const make = Effect.gen(function* () {
               ? { proofKeyThumbprint: session.proofKeyThumbprint }
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+            ...(isPersonSession(session) ? { person: true as const } : {}),
           };
         }
       }

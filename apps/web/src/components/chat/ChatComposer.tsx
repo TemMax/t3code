@@ -1,3 +1,4 @@
+import { approvalsForRedirect } from "@t3tools/client-runtime/state/thread-requests";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -294,7 +295,14 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon, TriangleAlertIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  ArrowUpCircleIcon,
+  BuildingIcon,
+  PlayIcon,
+  ReplyIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation } from "../../lib/assistantCitationNavigation";
@@ -521,7 +529,6 @@ export interface ChatComposerProps {
     readonly connection: EnvironmentConnectionPresentation;
   } | null;
 
-  activePendingApproval: PendingApproval | null;
   pendingApprovals: PendingApproval[];
   onHeldRequestIdsChange: (requestIds: ReadonlySet<string>) => void;
   pendingUserInputs: PendingUserInput[];
@@ -736,8 +743,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
-    activePendingApproval: incomingPendingApproval,
-    pendingApprovals,
+    pendingApprovals: incomingApprovals,
     onHeldRequestIdsChange,
     pendingUserInputs: incomingPendingUserInputs,
     activePendingIsResponding: incomingPendingIsResponding,
@@ -818,7 +824,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onBlur: onTypingGuardBlur,
     onSend: onTypingGuardSend,
   } = useComposerTypingGuard(composerDraftTargetKey, [
-    ...pendingApprovals.map((request) => request.requestId),
+    ...incomingApprovals.map((request) => request.requestId),
     ...incomingPendingUserInputs.map((request) => request.requestId),
   ]);
   // A layout effect so the timeline never paints a held approval as answerable.
@@ -826,10 +832,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useLayoutEffect(() => {
     onHeldRequestIdsChange(heldRequestIds);
   }, [heldRequestIds, onHeldRequestIdsChange]);
+  const pendingApprovals = approvalsForRedirect(incomingApprovals);
   const activePendingApproval =
-    incomingPendingApproval && !heldRequestIds.has(incomingPendingApproval.requestId)
-      ? incomingPendingApproval
-      : null;
+    pendingApprovals.find((approval) => !heldRequestIds.has(approval.requestId)) ?? null;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
     : false;
@@ -1520,11 +1525,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
+  const followUpBehavior = isComposerApprovalState ? "steer" : settings.followUpBehavior;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -3399,7 +3400,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ),
           },
         ];
-  const allBannerItems = [...bannerItems, ...teamSkillBannerItems];
+  // Only the person moves the thread to a newer version; what was sent keeps its own.
+  const teamFlowUpdate = agentTeam?.flowUpdate ?? null;
+  const teamFlowBannerItems: readonly ComposerBannerStackItem[] =
+    teamFlowUpdate === null || activePendingProgress
+      ? []
+      : [
+          {
+            id: "team-flow-update",
+            variant: "info",
+            icon: <ArrowUpCircleIcon />,
+            title: gt`${{ team: teamFlowUpdate.name }} has version ${{ latest: teamFlowUpdate.latestVersion }}. This thread uses version ${{ version: teamFlowUpdate.pinnedVersion }}.`,
+            actions: (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={agentTeam?.disabled === true}
+                onClick={teamFlowUpdate.onUpdate}
+              >
+                <T context="button: move the thread to a team's newest version">Update</T>
+              </Button>
+            ),
+          },
+        ];
+  const allBannerItems = [...bannerItems, ...teamSkillBannerItems, ...teamFlowBannerItems];
   const shelfItems = hasBlockingComposerTopDrawer
     ? allBannerItems.filter(
         (item) =>

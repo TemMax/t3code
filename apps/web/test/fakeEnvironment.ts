@@ -15,6 +15,8 @@ import {
   RunId,
   RuntimeRequestId,
   ServerConfig,
+  TeamFlowError,
+  TeamFlowProposalError,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -33,6 +35,14 @@ import {
   type OrchestrationV2TurnItem,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
+  type TeamFlowArchiveInput,
+  type TeamFlowCatalogEvent,
+  type TeamFlowGetInput,
+  type TeamFlowHistoryInput,
+  type TeamFlowPublishInput,
+  type TeamFlowSummary,
+  type TeamFlowVersion,
+  validateTeamFlow,
 } from "@t3tools/contracts";
 import type {
   ConnectionAttemptError,
@@ -114,6 +124,8 @@ const makeServerConfig = (
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
   agentTeams = false,
+  teamFlows = false,
+  teamFlowExecution = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -124,6 +136,8 @@ const makeServerConfig = (
         agentTeams,
         agentTeamStrategies: agentTeams,
         agentTeamAdvisor: agentTeams,
+        teamFlows,
+        teamFlowExecution,
       },
     },
     auth,
@@ -507,7 +521,105 @@ const publishSnapshots = () => {
   }
 };
 
+// The environment's team library: published versions, oldest first, and archived team ids.
+let teamFlowVersions: ReadonlyArray<TeamFlowVersion> = [];
+let teamFlowArchived = new Map<string, string>();
+const teamFlowSubscribers = new Set<Queue.Queue<TeamFlowCatalogEvent>>();
+const teamFlowSummaries = (): ReadonlyArray<TeamFlowSummary> => {
+  const latest = new Map<string, TeamFlowVersion>();
+  for (const version of teamFlowVersions) {
+    const current = latest.get(version.id);
+    if (current === undefined || current.version < version.version) latest.set(version.id, version);
+  }
+  return [...latest.values()].map((version) => ({
+    id: version.id,
+    name: version.graph.name,
+    version: version.version,
+    publishedAt: version.publishedAt,
+    archivedAt: teamFlowArchived.get(version.id) ?? null,
+  }));
+};
+const teamFlowSummary = (id: string) => teamFlowSummaries().find((flow) => flow.id === id);
+const publishTeamFlowEvent = (event: TeamFlowCatalogEvent) => {
+  for (const queue of teamFlowSubscribers) Queue.offerUnsafe(queue, event);
+};
+const teamFlowNotFound = (id: string) =>
+  Effect.fail(new TeamFlowError({ reason: "not-found", detail: `No team ${id}.` }));
+const setTeamFlowArchived = (id: string, archived: boolean) =>
+  Effect.suspend(() => {
+    if (teamFlowSummary(id) === undefined) return teamFlowNotFound(id);
+    if (archived) teamFlowArchived.set(id, teamFlowArchived.get(id) ?? DateTime.formatIso(AT));
+    else teamFlowArchived.delete(id);
+    const summary = teamFlowSummary(id)!;
+    publishTeamFlowEvent({ type: "upserted", flow: summary });
+    return Effect.succeed(summary);
+  });
+
 const handlers: Record<string, (input: never) => unknown> = {
+  [WS_METHODS.teamFlowsSubscribe]: () =>
+    subscribe<TeamFlowCatalogEvent>([{ type: "snapshot", flows: teamFlowSummaries() }], (queue) => {
+      teamFlowSubscribers.add(queue);
+      return () => teamFlowSubscribers.delete(queue);
+    }),
+  [WS_METHODS.teamFlowsHistory]: ({ id }: TeamFlowHistoryInput) =>
+    Effect.suspend(() => {
+      const summary = teamFlowSummary(id);
+      if (summary === undefined) return teamFlowNotFound(id);
+      const versions = teamFlowVersions
+        .filter((version) => version.id === id)
+        .map((version) => ({
+          version: version.version,
+          name: version.graph.name,
+          publishedAt: version.publishedAt,
+        }))
+        .toSorted((a, b) => b.version - a.version);
+      return Effect.succeed({ summary, versions });
+    }),
+  [WS_METHODS.teamFlowsGet]: ({ id, version }: TeamFlowGetInput) =>
+    Effect.suspend(() => {
+      const found = teamFlowVersions.find(
+        (candidate) => candidate.id === id && candidate.version === version,
+      );
+      return found === undefined ? teamFlowNotFound(id) : Effect.succeed(found);
+    }),
+  // The real store's rules: validation, archive, and publication only on the latest version.
+  [WS_METHODS.teamFlowsPublish]: (input: TeamFlowPublishInput) =>
+    Effect.suspend(() => {
+      const issues = validateTeamFlow(input.graph);
+      if (issues.length > 0)
+        return Effect.fail(
+          new TeamFlowError({ reason: "invalid", detail: issues[0]!.message, issues }),
+        );
+      const current = input.id === undefined ? undefined : teamFlowSummary(input.id);
+      if (input.id !== undefined && current === undefined) return teamFlowNotFound(input.id);
+      if (current?.archivedAt != null)
+        return Effect.fail(new TeamFlowError({ reason: "archived", detail: "Archived." }));
+      if (current !== undefined && current.version !== input.expectedVersion)
+        return Effect.fail(
+          new TeamFlowError({
+            reason: "conflict",
+            detail: "A newer version was published.",
+            currentVersion: current.version,
+          }),
+        );
+      const version: TeamFlowVersion = {
+        id: input.id ?? `flow-${teamFlowSummaries().length + 1}`,
+        version: (current?.version ?? 0) + 1,
+        publishedAt: DateTime.formatIso(AT),
+        graph: input.graph,
+      };
+      teamFlowVersions = [...teamFlowVersions, version];
+      const summary = teamFlowSummary(version.id)!;
+      publishTeamFlowEvent({ type: "upserted", flow: summary });
+      return Effect.succeed({ summary, version });
+    }),
+  [WS_METHODS.teamFlowsArchive]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, true),
+  [WS_METHODS.teamFlowsRestore]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, false),
+  // No model here; a test scripts the assistant's answer with `answerRpc`.
+  [WS_METHODS.teamFlowsPropose]: () =>
+    Effect.fail(
+      new TeamFlowProposalError({ reason: "unsupported", detail: "No assistant in this test." }),
+    ),
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -665,6 +777,15 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** Serves the capability; the teams themselves go in `settings`. */
     readonly agentTeams?: boolean;
+    /** Serves the team library; `true` starts it empty. Omit for a server without it. */
+    readonly teamFlows?:
+      | boolean
+      | {
+          readonly versions: ReadonlyArray<TeamFlowVersion>;
+          readonly archivedIds?: ReadonlyArray<string>;
+        };
+    /** Serves text-only agents, scripts and source steps in team graphs. */
+    readonly teamFlowExecution?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -675,6 +796,8 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
       options?.agentTeams,
+      options?.teamFlows !== undefined && options.teamFlows !== false,
+      options?.teamFlowExecution === true,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
@@ -689,6 +812,8 @@ export function installFakeEnvironment(
     })),
   ];
   holdCommand = options?.holdCommand ?? (() => false);
+  const library = typeof options?.teamFlows === "object" ? options.teamFlows : undefined;
+  setTeamFlows(library?.versions ?? [], { archivedIds: library?.archivedIds ?? [] });
   publishSnapshots();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
@@ -718,6 +843,7 @@ export function installFakeEnvironment(
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
+      setTeamFlows([]);
       publishSnapshots();
     },
   };
@@ -763,4 +889,37 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       else delete handlers[method];
     },
   };
+}
+
+/** Replaces the team library and pushes the new catalog to the app. */
+export function setTeamFlows(
+  versions: ReadonlyArray<TeamFlowVersion>,
+  options?: { readonly archivedIds?: ReadonlyArray<string> },
+): void {
+  teamFlowVersions = versions;
+  teamFlowArchived = new Map(
+    (options?.archivedIds ?? []).map((id) => [id, DateTime.formatIso(AT)]),
+  );
+  publishTeamFlowEvent({ type: "snapshot", flows: teamFlowSummaries() });
+}
+
+/** Replaces a thread as the server would after its events, and pushes the new snapshot to it. */
+export function updateFakeThread(thread: FakeThread): void {
+  threads = threads.map((candidate) => (candidate.id === thread.id ? thread : candidate));
+  sequence += 1;
+  const queue = threadSubscribers.get(thread.id);
+  if (queue !== undefined) {
+    Queue.offerAllUnsafe(queue, [
+      { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+      { kind: "synchronized" },
+    ]);
+  }
+  if (shellSubscriber !== null) {
+    Queue.offerUnsafe(shellSubscriber, {
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread: shellOf(thread),
+    });
+  }
 }

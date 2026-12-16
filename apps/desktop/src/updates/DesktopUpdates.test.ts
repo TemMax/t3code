@@ -283,6 +283,30 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("waits for unpublished drafts before stopping backends to install an update", () => {
+    const harness = makeHarness({});
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        const state = yield* DesktopState.DesktopState;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+        let prompts = 0;
+        state.teamDraftWindows.set(42, { dirty: true, confirmDiscard: () => ++prompts === 2 });
+        assert.isFalse((yield* updates.installPrepared("1.2.4")).accepted);
+        assert.equal(prompts, 0, "an unattended update waits without showing a dialog");
+        assert.isFalse((yield* updates.install).accepted);
+        assert.equal(prompts, 1);
+        assert.isFalse(yield* Ref.get(state.quitting));
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isTrue((yield* updates.install).accepted);
+        assert.equal(prompts, 2);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("logs the redacted cause of a rejected update check", () => {
     const cause = Object.assign(
       new Error("request failed for https://user:secret@example.com/update?token=secret"),

@@ -479,7 +479,15 @@ const makeEventStore = Effect.gen(function* () {
           const promptKey =
             subagent === undefined ? undefined : `${event.threadId}:${event.type}:${subagent.id}`;
           const hint = promptKey === undefined ? undefined : promptHints.get(promptKey);
-          const payloadJson = yield* encodeJson(encoded.payload);
+          // EventSink projects the original event in this transaction. Recovery reads that run row.
+          // Replay needs progress, not another copy of the graph and every result at each step.
+          const payloadJson = yield* encodeJson(
+            encoded.type === "run.updated" &&
+              encoded.payload.teamFlowRun !== undefined &&
+              encoded.payload.teamFlow !== undefined
+              ? { ...encoded.payload, teamFlowRun: undefined }
+              : encoded.payload,
+          );
           // Deduplicate repeated progress prompts via anchor rows; pruning keeps anchors that retained rows reference.
           const storedPayload =
             hint !== undefined && subagent !== undefined

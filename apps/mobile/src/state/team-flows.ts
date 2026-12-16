@@ -1,0 +1,83 @@
+import { createEnvironmentRpcCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthOrchestrationOperateScope,
+  CommandId,
+  type EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
+  type RunId,
+  type ServerConfig,
+  type TeamFlow,
+  type TeamFlowSummary,
+  type ThreadId,
+} from "@t3tools/contracts";
+
+import { connectionAtomRuntime } from "../connection/runtime";
+import { offersTeamFlows } from "../lib/agentTeams";
+import type { TeamFlowControlAction } from "@t3tools/client-runtime/team-flows";
+import { uuidv4 } from "../lib/uuid";
+import { appAtomRegistry } from "./atom-registry";
+import { useEnvironmentQuery } from "./query";
+import { serverEnvironment } from "./server";
+import { readEnvironmentScope } from "./session";
+
+/** The environment's versioned teams; undefined until loaded, or where it has none to offer. */
+export function useTeamFlowCatalog(
+  environmentId: EnvironmentId,
+  config: ServerConfig | null | undefined,
+): ReadonlyArray<TeamFlowSummary> | undefined {
+  const live = useEnvironmentQuery(
+    offersTeamFlows(config) ? serverEnvironment.teamFlowsLive({ environmentId, input: {} }) : null,
+  );
+  return live.data ?? undefined;
+}
+
+/** A run's pinned graph, read only while `enabled`; a published version never changes. */
+export function useTeamFlowGraph(
+  environmentId: EnvironmentId,
+  pinned: { readonly flowId: string; readonly version: number } | null,
+): TeamFlow | null {
+  const version = useEnvironmentQuery(
+    pinned === null
+      ? null
+      : serverEnvironment.teamFlowVersion({
+          environmentId,
+          input: { id: pinned.flowId, version: pinned.version },
+        }),
+  );
+  return version.data?.graph ?? null;
+}
+
+// The server takes these from a signed-in person only; `stop` is the run's ordinary Stop.
+const dispatchTeamFlowControl = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:commands:thread:team-flow-control",
+  tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+});
+
+export function controlTeamFlow(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly action: TeamFlowControlAction;
+  /** With `retry`: the step attempt to run again. */
+  readonly stepKey?: string;
+}) {
+  if (!readEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope)) {
+    return Promise.resolve(undefined);
+  }
+  return runAtomCommand(
+    appAtomRegistry,
+    dispatchTeamFlowControl,
+    {
+      environmentId: input.environmentId,
+      input: {
+        type: "team-flow.control",
+        commandId: CommandId.make(uuidv4()),
+        threadId: input.threadId,
+        runId: input.runId,
+        action: input.action,
+        ...(input.stepKey === undefined ? {} : { stepKey: input.stepKey }),
+      },
+    },
+    { label: "control team flow", reportFailure: true, reportDefect: true },
+  );
+}

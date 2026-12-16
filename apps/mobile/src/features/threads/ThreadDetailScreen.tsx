@@ -72,6 +72,7 @@ import {
   type CodexArtifactTemplate,
 } from "@t3tools/shared/codexArtifactTemplates";
 import {
+  approvalsForRedirect,
   declinePendingApprovals,
   sendApprovalFeedback,
   type ApprovalResponder,
@@ -243,6 +244,7 @@ import { ThreadAgentNotesBar } from "./ThreadAgentNotesBar";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadGroupStrip } from "./ThreadGroupStrip";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { TeamFlowRunPanel } from "./TeamFlowRunPanel";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -1437,6 +1439,8 @@ function ThreadDetailBody(
       : [];
   })();
 
+  const approvalsToDecline =
+    props.activePendingUserInput === null ? approvalsForRedirect(props.activePendingApprovals) : [];
   const currentPendingApprovals = () =>
     props.selectedThreadDetailRef === null
       ? []
@@ -1454,9 +1458,8 @@ function ThreadDetailBody(
     );
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
-    const approvalsToDecline = props.activePendingApprovals;
     const declineBeforeDispatch =
-      approvalsToDecline.length > 0 && props.activePendingUserInput === null
+      approvalsToDecline.length > 0
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
             if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
               return false;
@@ -1481,7 +1484,7 @@ function ThreadDetailBody(
               stillSendable?.() !== false &&
               // An approval that arrived during the decline would block the redirect; the draft
               // stays so the next send declines it too.
-              !currentPendingApprovals().some(
+              !approvalsForRedirect(currentPendingApprovals()).some(
                 (approval) =>
                   !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
               )
@@ -1978,6 +1981,13 @@ function ThreadDetailBody(
                         threadId={props.selectedThread.id}
                       />
                     )}
+                    {props.draftMode ? null : (
+                      <TeamFlowRunPanel
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    )}
                     {props.feedbackSubmissions.map((submission) => (
                       <ComposerFeedback
                         key={submission.id}
@@ -2075,6 +2085,7 @@ function ThreadDetailBody(
                               approval={props.activePendingApproval}
                               respondingApprovalId={props.respondingApprovalId}
                               onRespond={props.onRespondToApproval}
+                              threadRef={props.selectedThreadDetailRef}
                             />
                           </Animated.ScrollView>
                         ) : null}
@@ -2168,8 +2179,8 @@ function ThreadDetailBody(
                             : (props.promptSuggestion ?? null)
                         }
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
+                          approvalsToDecline[0]
+                            ? approvalsToDecline[0].supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
                             : gt`Ask anything`
@@ -2199,10 +2210,7 @@ function ThreadDetailBody(
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
+                        redirectsApproval={approvalsToDecline.length > 0}
                         canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
                         projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
@@ -2220,10 +2228,7 @@ function ThreadDetailBody(
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
                         followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
+                          approvalsToDecline.length > 0 ? "steer" : props.followUpBehavior
                         }
                         canSteerActiveTurn={props.canSteerActiveTurn}
                         hidden={composerSlotHidden}

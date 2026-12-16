@@ -142,6 +142,7 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as ClientProfile from "./clientProfile.ts";
 import * as PromptStash from "./promptStash/PromptStash.ts";
+import * as TeamFlowStore from "./agentTeams/TeamFlowStore.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -868,6 +869,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       UsageLimitSources.layer,
       ClientProfile.layer,
       PromptStash.layer,
+      TeamFlowStore.layer.pipe(Layer.provide(layerServerSettings)),
     ),
   ),
   Layer.provideMerge(ProviderRegistry.layer),

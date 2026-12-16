@@ -222,6 +222,7 @@ export const make = DesktopLifecycle.of({
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const state = yield* DesktopState.DesktopState;
+    if (!DesktopState.canDiscardTeamDrafts(state, "prompt")) return;
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
@@ -281,7 +282,13 @@ export const make = DesktopLifecycle.of({
         ),
       );
     });
+    const state = yield* DesktopState.DesktopState;
     yield* electronApp.on("before-quit", (event: Electron.Event) => {
+      // Shutdown destroys the windows, bypassing their renderer beforeunload events.
+      if (quit.phase === "running" && !DesktopState.canDiscardTeamDrafts(state, "prompt")) {
+        event.preventDefault();
+        return;
+      }
       handleBeforeQuit(event, runEffect, quit);
     });
     yield* electronApp.on("activate", () => {

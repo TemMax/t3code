@@ -15,6 +15,7 @@ import {
   type OrchestrationV2CommandOutputFrame,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2GetTurnItemResult,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2TurnItem,
   ThreadId,
@@ -234,6 +235,13 @@ const withoutFileText = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem
 const rowWithoutFileText = <Row extends { readonly item: OrchestrationV2TurnItem }>(
   row: Row,
 ): Row => ({ ...row, item: withoutFileText(row.item) });
+
+/** A guest sees a team flow's answer, not its steps, step threads or their results. */
+const withoutTeamFlow = (run: OrchestrationV2Run): OrchestrationV2Run => {
+  if (run.teamFlow === undefined) return run;
+  const { teamFlow: _teamFlow, ...shown } = run;
+  return shown;
+};
 
 const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -599,7 +607,13 @@ const make = Effect.gen(function* () {
           const shown =
             item.event.type === "turn-item.updated"
               ? { ...item, event: { ...item.event, payload: withoutFileText(item.event.payload) } }
-              : item;
+              : (item.event.type === "run.updated" || item.event.type === "run.created") &&
+                  item.event.payload.teamFlow !== undefined
+                ? {
+                    ...item,
+                    event: { ...item.event, payload: withoutTeamFlow(item.event.payload) },
+                  }
+                : item;
           const updated = threadOf(item.event);
           const view = updated === null ? null : viewOf(updated);
           return view === null
@@ -621,6 +635,7 @@ const make = Effect.gen(function* () {
       snapshotSequence: snapshot.snapshotSequence,
       projection: projectThreadProjectionForWire({
         ...snapshot.projection,
+        runs: snapshot.projection.runs.map(withoutTeamFlow),
         turnItems: snapshot.projection.turnItems.map(withoutFileText),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowWithoutFileText),
       }),

@@ -10,12 +10,22 @@ import {
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
-import type { ProviderApprovalOption, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  isTeamFlowApprovalRequestId,
+  type ProviderApprovalOption,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { msg, plural, part as gtPart } from "gt-i18n";
+import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { environmentThreadDetails } from "../../state/threads.ts";
+import {
+  teamFlowApprovalStepName,
+  teamFlowScriptApproval,
+} from "@t3tools/client-runtime/team-flows";
 import {
   dismissUserInput,
   respondingRequestsAtom,
@@ -37,6 +47,7 @@ import { useScreenSize } from "./embedWidth.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 
 const NOOP_SELECT = () => {};
+const NO_THREAD = Atom.make(null).pipe(Atom.withLabel("request-cards:no-thread"));
 
 const NO_LONGER_AVAILABLE = msg(
   "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
@@ -164,14 +175,39 @@ export function PendingApprovalCard(props: {
   const { approval } = props;
   const responding = useAtomValue(respondingRequestsAtom)[approval.requestId] === true;
   const [explanationOpen, setExplanationOpen] = useState(false);
-  const options: ReadonlyArray<ProviderApprovalOption> = approval.options ?? [
-    { decision: "accept", label: m(msg("Allow once")) },
-    { decision: "acceptForSession", label: m(msg("Allow session")) },
-    {
-      decision: "decline",
-      label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
-    },
-  ];
+  // A team's approval step asks the person, not a provider: one decision, no session rules.
+  const teamFlow = isTeamFlowApprovalRequestId(approval.requestId);
+  const structure = useAtomValue(
+    teamFlow ? environmentThreadDetails.quietThreadAtom(props.threadRef) : NO_THREAD,
+  );
+  const stepName =
+    structure === null
+      ? undefined
+      : teamFlowApprovalStepName(structure.projection.turnItems, approval.requestId);
+  // A script step's question names the exact executable and arguments; approving runs it once.
+  const script =
+    teamFlow && approval.detail !== undefined ? teamFlowScriptApproval(approval.detail) : undefined;
+  const [note, setNote] = useState("");
+  const decline = {
+    decision: "decline" as const,
+    label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
+  };
+  const options: ReadonlyArray<ProviderApprovalOption> = teamFlow
+    ? [
+        {
+          decision: "accept",
+          label:
+            script === undefined
+              ? m(msg({ context: "button: approve a team step" })`Approve`)
+              : m(msg({ context: "button: approve one run of a team script" })`Run script once`),
+        },
+        decline,
+      ]
+    : (approval.options ?? [
+        { decision: "accept", label: m(msg("Allow once")) },
+        { decision: "acceptForSession", label: m(msg("Allow session")) },
+        decline,
+      ]);
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = approval.responseCapability === "live";
   const { pushHooks } = approval;
@@ -180,9 +216,19 @@ export function PendingApprovalCard(props: {
     parts.map((part) => part.text).join("");
   return (
     <Card>
-      <Eyebrow>{m(msg("Approval needed"))}</Eyebrow>
+      <Eyebrow>
+        {script !== undefined
+          ? m(msg("Team script needs your approval"))
+          : teamFlow
+            ? m(msg("Team step needs your decision"))
+            : m(msg("Approval needed"))}
+      </Eyebrow>
       <Text fontSize={18} fontWeight="bold" color={theme.foreground}>
-        {pushHooks ? m(PUSH_HOOKS_APPROVAL_QUESTION) : (approval.appName ?? approval.requestKind)}
+        {pushHooks
+          ? m(PUSH_HOOKS_APPROVAL_QUESTION)
+          : teamFlow
+            ? (stepName ?? m(msg("Approval step")))
+            : (approval.appName ?? approval.requestKind)}
       </Text>
       {pushHooks ? (
         <View layout={{ gap: 6 }}>
@@ -212,6 +258,19 @@ export function PendingApprovalCard(props: {
           ) : null}
         </>
       ) : null}
+      {script !== undefined ? (
+        <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
+          {m(
+            script.sha256 === undefined
+              ? msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+                )
+              : msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
+                ),
+          )}
+        </Text>
+      ) : null}
       {approval.reason ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
           {approval.reason}
@@ -239,6 +298,13 @@ export function PendingApprovalCard(props: {
           {warning}
         </Text>
       ) : null}
+      {teamFlow ? (
+        <RequestField
+          placeholder={m(msg("Note for the team (optional)"))}
+          editable={canRespond && !responding && props.canOperate}
+          onChange={setNote}
+        />
+      ) : null}
       <View layout={{ gap: 8 }}>
         {options.map((option) => (
           <Button
@@ -253,7 +319,12 @@ export function PendingApprovalCard(props: {
             }
             disabled={!canRespond || responding || !props.canOperate}
             onPress={() =>
-              void respondToApproval(props.threadRef, approval.requestId, option.decision)
+              void respondToApproval(
+                props.threadRef,
+                approval.requestId,
+                option.decision,
+                teamFlow && note.trim() !== "" ? note.trim() : undefined,
+              )
             }
             fullWidth
           />

@@ -4,13 +4,18 @@ import {
   AuthProvidersManageScope,
   type ChatAttachment,
   type OrchestrationV2Command,
+  isTeamFlowApprovalRequestId,
+  TEAM_FLOW_APPROVAL_REASON,
+  teamFlowApprovalRequestId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { teamFlowScriptPolicyProblem } from "../agentTeams/TeamFlowExecution.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -124,15 +129,126 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
   return { ...command, attachments };
 });
 
+type TeamFlowPersonCommand =
+  | Extract<OrchestrationV2Command, { readonly type: "team-flow.control" }>
+  | Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>;
+
+interface TeamFlowSender {
+  readonly person: boolean;
+  /** The session may run commands on this machine (`terminal:operate`). */
+  readonly operatesTerminal: boolean;
+}
+
 /**
- * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
+ * A team flow's approvals and controls are a person's to give. Nothing in the command says who
+ * sent it, so only `sender.person`, set from the authenticated session, lets one through. Running
+ * a script takes more: the same authority as running a command, for this one attempt.
+ */
+const dispatchTeamFlowPersonCommand = Effect.fn(
+  "ThreadMessageIntake.dispatchTeamFlowPersonCommand",
+)(function* (command: TeamFlowPersonCommand, sender: TeamFlowSender) {
+  const person = sender.person;
+  const refuse = (cause: string) =>
+    new Orchestrator.OrchestratorCommandRejectedError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause,
+    });
+  if (!person) {
+    return yield* refuse(
+      command.type === "runtime-request.respond"
+        ? TEAM_FLOW_APPROVAL_REASON
+        : "Only a person signed in to T3 Code can control a team flow.",
+    );
+  }
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  if (command.type === "team-flow.control") {
+    if (command.action === "stop") {
+      return yield* threads.dispatch({
+        type: "run.interrupt",
+        commandId: command.commandId,
+        threadId: command.threadId,
+        runId: command.runId,
+      });
+    }
+    return yield* threads.dispatch({
+      type: "team-flow.apply",
+      commandId: command.commandId,
+      threadId: command.threadId,
+      runId: command.runId,
+      input: {
+        type: "control",
+        action: command.action,
+        ...(command.stepKey === undefined ? {} : { key: command.stepKey }),
+      },
+    });
+  }
+  const { runs } = yield* threads.getThreadRecords(command.threadId, ["runs"], {
+    runStatuses: ["running"],
+  });
+  const owner = runs.flatMap((run) =>
+    (run.teamFlowRun?.steps ?? []).flatMap((step) =>
+      teamFlowApprovalRequestId(run.id, step.key) === command.requestId
+        ? [{ runId: run.id, key: step.key, kind: step.kind }]
+        : [],
+    ),
+  )[0];
+  if (owner === undefined) {
+    return yield* refuse(`Runtime request ${command.requestId} is not waiting for a decision.`);
+  }
+  const approve =
+    command.decision === "accept" ||
+    command.decision === "acceptForSession" ||
+    command.decision === "acceptAlways";
+  // Refusing a script is always allowed and runs nothing; only running it is checked.
+  if (owner.kind === "script" && approve) {
+    if (command.decision !== "accept")
+      return yield* refuse("A script is approved one run at a time: approve this run only.");
+    if (!sender.operatesTerminal)
+      return yield* refuse(
+        "Running a project script needs permission to run commands on this machine.",
+      );
+    const shell = yield* threads.getThreadShell(command.threadId);
+    if (shell === null || shell.deletedAt !== null)
+      return yield* refuse("The thread of this team flow no longer exists.");
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const problem = teamFlowScriptPolicyProblem(shell, settings.managedPolicy?.limits);
+    if (problem !== undefined) return yield* refuse(problem);
+  }
+  const note = command.feedback?.trim();
+  return yield* threads.dispatch({
+    type: "team-flow.apply",
+    commandId: command.commandId,
+    threadId: command.threadId,
+    runId: owner.runId,
+    input: { type: "decision", key: owner.key, approve, ...(note ? { note } : {}) },
+  });
+});
+
+/**
+ * `sender.managesProviders` is whether the caller holds `providers:manage`; `sender.person` is
+ * whether a signed-in person, not a guest or an agent, sent it. RPC authorization
  * has already checked every command whose payload shows a provider sign-out; a queued edit
  * that keeps its attachments is the one case decided here.
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean },
+  sender: {
+    readonly managesProviders: boolean;
+    readonly person?: boolean;
+    /** Holds `terminal:operate`, which running a team flow's script needs. */
+    readonly operatesTerminal?: boolean;
+  },
 ) {
+  if (
+    incoming.type === "team-flow.control" ||
+    (incoming.type === "runtime-request.respond" && isTeamFlowApprovalRequestId(incoming.requestId))
+  ) {
+    return yield* dispatchTeamFlowPersonCommand(incoming, {
+      person: sender.person === true,
+      operatesTerminal: sender.operatesTerminal === true,
+    });
+  }
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

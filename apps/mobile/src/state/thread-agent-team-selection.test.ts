@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, teamFlowPick, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -134,4 +134,25 @@ it("shows a saved pick until the thread list includes it, unless a newer one rep
   expect(pickOf(first)).toBe("solo");
   showUpTo(7);
   expect(pickOf(first)).toBeUndefined();
+});
+
+it("moves a thread to a newer version only when picked, and not past messages still queued", async () => {
+  const pinned = teamFlowPick("review", 1);
+  const latest = teamFlowPick("review", 2);
+  selectThreadAgentTeam(first, pinned);
+  showUpTo(1);
+  await vi.waitFor(() => expect(pickOf(first)).toBeUndefined());
+
+  // The queued messages keep the version the thread holds; the next one carries the update.
+  state.queued = true;
+  selectThreadAgentTeam(first, latest);
+  expect(state.update).toHaveBeenCalledOnce();
+  expect(pickOf(first)).toBe(latest);
+
+  state.queued = false;
+  selectThreadAgentTeam(first, latest);
+  expect(state.update.mock.calls.map(([input]) => input)).toEqual([
+    { environmentId, input: { threadId: first.threadId, agentTeamId: pinned } },
+    { environmentId, input: { threadId: first.threadId, agentTeamId: latest } },
+  ]);
 });

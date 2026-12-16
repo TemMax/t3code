@@ -21,6 +21,7 @@ import {
   type ServerSettingsPatch,
   type ManagedPolicySummary,
   globalIdleCompaction,
+  isReservedAgentTeamId,
   isSecretReference,
   type SecretReference,
   withIdleCompaction,
@@ -359,6 +360,21 @@ function ensureSecretProviderWritesAllowed(
   return Effect.void;
 }
 
+/** A team saved before picks existed keeps its id; a new one may not take a pick's. */
+function ensureAgentTeamIdsAvailable(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  const saved = new Set(current.agentTeams.map((team) => team.id));
+  const reserved = (patch.agentTeams ?? []).find(
+    (team) => isReservedAgentTeamId(team.id) && !saved.has(team.id),
+  );
+  return reserved === undefined
+    ? Effect.void
+    : Effect.fail(new ServerSettingsError({ settingsPath, operation: "use-reserved-team-id" }));
+}
+
 function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
@@ -464,11 +480,14 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch, client) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyClientPatch(currentSettings, patch, client)),
+        ensureAgentTeamIdsAvailable(currentSettings, patch, "test settings").pipe(
+          Effect.as(applyClientPatch(currentSettings, patch, client)),
+        ),
       ),
     updateProviderInstance: (mutation, patch = {}, client) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
+          yield* ensureAgentTeamIdsAvailable(currentSettings, patch, "test settings");
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
           const patched = applyClientPatch(currentSettings, patch, client);
           return applyProviderInstanceMutation(patched, mutation);
@@ -1774,6 +1793,7 @@ const make = Effect.gen(function* () {
     updateSettings: (patch, client) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+          Effect.andThen(ensureAgentTeamIdsAvailable(current, patch, settingsPath)),
           Effect.as(applyClientPatch(current, patch, client)),
         ),
       ),
@@ -1781,6 +1801,7 @@ const make = Effect.gen(function* () {
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          yield* ensureAgentTeamIdsAvailable(current, patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
           const patched = applyClientPatch(current, patch, client);
           return applyProviderInstanceMutation(patched, mutation);

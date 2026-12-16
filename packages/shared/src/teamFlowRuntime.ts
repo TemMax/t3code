@@ -1,0 +1,1407 @@
+/**
+ * How a team flow run moves: which steps start, wait, rerun or end the run. Pure, so the server's
+ * runtime and a client's simulation follow the same rules. The server keeps the state on the run
+ * and applies one input at a time; this module never starts agents itself.
+ */
+import {
+  type OrchestrationV2TeamFlowInput,
+  type OrchestrationV2TeamFlowRunState,
+  type OrchestrationV2TeamFlowStep,
+  type TeamFlow,
+  type TeamFlowEdge,
+  type TeamFlowEdgeUse,
+  type TeamFlowNode,
+  type TeamFlowProgress,
+  type TeamFlowScript,
+  type TeamFlowStepProgress,
+  addTeamFlowUsage,
+  isTextOnlyTeamFlowAgent,
+  teamFlowApprovalRequestId,
+  teamFlowScriptApprovalQuestion,
+  validateTeamFlow,
+} from "@t3tools/contracts";
+
+/** Agent turns and script runs one run may start, counted before each one. */
+const TEAM_FLOW_MAX_LAUNCHES = 128;
+/** Restarts during active work. A pause or a wait for input alone costs no retries. */
+export const TEAM_FLOW_MAX_RESTARTS = 5;
+const MAX_STEPS = 512;
+const TEXT_MAX = 8_000;
+const SUMMARY_MAX = 500;
+const ENDED_RESULT_MAX = SUMMARY_MAX;
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type Step = Mutable<OrchestrationV2TeamFlowStep>;
+type State = Omit<Mutable<OrchestrationV2TeamFlowRunState>, "steps" | "edges" | "agentThreads"> & {
+  steps: Step[];
+  edges: Array<Mutable<TeamFlowEdgeUse>>;
+  agentThreads: Array<OrchestrationV2TeamFlowRunState["agentThreads"][number]>;
+};
+
+export interface TeamFlowApprovalOpened {
+  readonly key: string;
+  readonly nodeName: string;
+  readonly question: string;
+  /** Set when the approval is to run this attempt of a script step: exactly what would run. */
+  readonly script?: TeamFlowScript;
+  /** The digest the run pinned for that script's file. */
+  readonly sha256?: string;
+}
+
+/** The digest `state` pinned for the script file at `path`, if any. */
+export const teamFlowScriptDigest = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "scriptDigests">,
+  path: string,
+) => state.scriptDigests?.find((pin) => pin.path === path)?.sha256;
+
+/** Every distinct script path a graph names, subflows included. */
+export const teamFlowScriptPaths = (graph: TeamFlow) => [
+  ...new Set(
+    [...graph.nodes, ...(graph.subflows ?? []).flatMap((subflow) => subflow.nodes)].flatMap(
+      (node) => (node.kind === "script" && node.script !== undefined ? [node.script.path] : []),
+    ),
+  ),
+];
+
+export interface TeamFlowApprovalClosed {
+  readonly key: string;
+  readonly outcome: "accepted" | "declined" | "cancelled";
+}
+
+export type TeamFlowEnding =
+  | { readonly status: "completed"; readonly output: string }
+  | { readonly status: "failed"; readonly reason: string }
+  | { readonly status: "declined"; readonly reason: string };
+
+export interface TeamFlowTransition {
+  readonly state: OrchestrationV2TeamFlowRunState;
+  /** Approval steps that began to wait: their requests open on the parent thread. */
+  readonly opened: ReadonlyArray<TeamFlowApprovalOpened>;
+  /** Approval requests that close: decided, or their step was replaced or stopped. */
+  readonly closed: ReadonlyArray<TeamFlowApprovalClosed>;
+  /** Set when this input ends the run. */
+  readonly ended: TeamFlowEnding | undefined;
+}
+
+export type TeamFlowApplyResult =
+  | ({ readonly ok: true } & TeamFlowTransition)
+  | { readonly ok: false; readonly reason: string };
+
+interface Scope {
+  readonly id?: string;
+  readonly entry: string;
+  readonly nodes: ReadonlyArray<TeamFlowNode>;
+  readonly edges: ReadonlyArray<TeamFlowEdge>;
+}
+
+const ACTIVE = new Set(["pending", "running", "waiting-approval"]);
+const HELD = new Set(["failed", "exhausted"]);
+const TERMINAL_RUN = new Set(["completed", "failed", "cancelled"]);
+
+const clip = (text: string, max: number) => {
+  const trimmed = text.trim();
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+};
+// Stands in for the graph of a run that ended before it read its version.
+const NO_GRAPH: TeamFlow = { name: "-", agents: [], entry: "start", nodes: [], edges: [] };
+const sameLabel = (a: string | undefined, b: string | undefined) =>
+  a !== undefined && b !== undefined && a.trim().toLowerCase() === b.trim().toLowerCase();
+const scopeKey = (scope: ReadonlyArray<string>) => scope.join("/");
+const sameScope = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.length === b.length && a.every((part, index) => part === b[index]);
+const insideScope = (scope: ReadonlyArray<string>, outer: ReadonlyArray<string>) =>
+  scope.length > outer.length && outer.every((part, index) => scope[index] === part);
+const teamFlowStepKey = (scope: ReadonlyArray<string>, nodeId: string, attempt: number) =>
+  `${scope.length === 0 ? "" : `${scopeKey(scope)}/`}${nodeId}#${attempt}`;
+const subflowPathOf = (scope: ReadonlyArray<string>) => scope.map((part) => part.split("#")[0]!);
+
+/** The nodes and edges a step's scope runs: the top graph, or the subflow it is inside. */
+export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Scope | undefined {
+  let current: Scope = graph;
+  for (const part of scope) {
+    const nodeId = part.split("#")[0];
+    const node = current.nodes.find(
+      (candidate) => candidate.id === nodeId && candidate.kind === "subflow",
+    );
+    const subflow = graph.subflows?.find((candidate) => candidate.id === node?.subflowId);
+    if (subflow === undefined) return undefined;
+    current = subflow;
+  }
+  return current;
+}
+
+export const teamFlowNodeOf = (graph: TeamFlow, step: Pick<Step, "scope" | "nodeId">) =>
+  teamFlowScope(graph, step.scope)?.nodes.find((node) => node.id === step.nodeId);
+
+/**
+ * How a step's work runs: `thread`, a full agent's turn in a thread; `text`, a text-only agent's
+ * tool-free answer; `script`, an approved project executable. Undefined for steps the run settles
+ * itself: start, approval, subflow and an output without an agent.
+ */
+export type TeamFlowStepExecution = "thread" | "text" | "script";
+
+export function teamFlowStepExecution(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId">,
+): TeamFlowStepExecution | undefined {
+  const node = teamFlowNodeOf(graph, step);
+  if (node === undefined) return undefined;
+  if (node.kind === "script") return "script";
+  if (node.agentId === undefined) return undefined;
+  const agent = graph.agents.find((candidate) => candidate.id === node.agentId);
+  if (agent === undefined) return undefined;
+  return isTextOnlyTeamFlowAgent(agent) ? "text" : "thread";
+}
+
+const routeLabels = (scope: Scope, nodeId: string) =>
+  scope.edges.flatMap((edge) =>
+    edge.kind === "next" && edge.from === nodeId && edge.when !== undefined ? [edge.when] : [],
+  );
+const returnEdges = (scope: Scope, nodeId: string) =>
+  scope.edges.filter((edge) => edge.kind === "return" && edge.from === nodeId);
+const callEdges = (scope: Scope, nodeId: string) =>
+  scope.edges.filter(
+    (edge) => (edge.kind === "consult" || edge.kind === "delegate") && edge.from === nodeId,
+  );
+
+/**
+ * The JSON Schema a step's agent submits its result in. It lists only the branches, returns and
+ * calls the graph gives the step, so the runtime takes nothing the graph does not allow.
+ */
+export function teamFlowStepOutputSchema(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "callsRefused">,
+): Record<string, unknown> {
+  const scope = teamFlowScope(graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  const properties: Record<string, unknown> = {
+    result: {
+      type: "string",
+      description: "Your full answer for this step. The steps after it read only this.",
+    },
+  };
+  const required = ["result"];
+  if (scope !== undefined && node !== undefined && step.callerKey === undefined) {
+    if (node.kind === "router") {
+      properties.route = {
+        type: "string",
+        enum: routeLabels(scope, node.id),
+        description: "The branch the work takes next.",
+      };
+      required.push("route");
+    }
+    const returns = returnEdges(scope, node.id);
+    if (returns.length > 0) {
+      properties.returnTo = {
+        type: "string",
+        enum: returns.map((edge) => edge.to),
+        description:
+          "Only when the work must be redone: the earlier step that redoes it. `result` says what to fix.",
+      };
+    }
+    const calls = callEdges(scope, node.id);
+    if (calls.length > 0 && step.callsRefused !== true) {
+      properties.consult = {
+        type: "object",
+        properties: {
+          to: { type: "string", enum: calls.map((edge) => edge.to) },
+          question: { type: "string" },
+        },
+        required: ["to", "question"],
+        additionalProperties: false,
+        description:
+          "Only to ask another agent before you finish: its answer comes back to you in this thread.",
+      };
+    }
+  }
+  return { type: "object", properties, required, additionalProperties: false };
+}
+
+/**
+ * Whether a step's turn has a choice to submit: a branch, a send-back or a call. Otherwise it is
+ * asked for no output at all, and its plain reply is its result.
+ */
+export function teamFlowStepDecides(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "callsRefused">,
+): boolean {
+  const schema = teamFlowStepOutputSchema(graph, step);
+  return Object.keys(schema.properties as Record<string, unknown>).length > 1;
+}
+
+/**
+ * A text-only step's reply schema in the strict form native structured output takes: every field
+ * required, an optional one nullable, and no calls, which a text-only agent cannot make.
+ * Undefined for a step with nothing to decide, which answers in plain text.
+ */
+export function teamFlowTextStepOutputSchema(
+  graph: TeamFlow,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "callsRefused">,
+): Record<string, unknown> | undefined {
+  if (!teamFlowStepDecides(graph, step)) return undefined;
+  const schema = teamFlowStepOutputSchema(graph, step);
+  const { consult: _consult, ...properties } = schema.properties as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const required = schema.required as string[];
+  const strict = Object.fromEntries(
+    Object.entries(properties).map(([name, property]) =>
+      required.includes(name)
+        ? [name, property]
+        : [
+            name,
+            {
+              ...property,
+              type: ["string", "null"],
+              ...(Array.isArray(property.enum) ? { enum: [...property.enum, null] } : {}),
+              description: `${String(property.description ?? "")} Otherwise null.`.trim(),
+            },
+          ],
+    ),
+  );
+  if (Object.keys(strict).length < 2) return undefined;
+  return {
+    type: "object",
+    properties: strict,
+    required: Object.keys(strict),
+    additionalProperties: false,
+  };
+}
+
+/** What a finished turn submitted, read against the step's schema. A missing result is the reply. */
+export function teamFlowStepOutcome(
+  output: unknown,
+  reply: string,
+): Extract<
+  Extract<OrchestrationV2TeamFlowInput, { readonly type: "finished" }>["outcome"],
+  { readonly ok: true }
+> {
+  const value =
+    typeof output === "object" && output !== null && !Array.isArray(output)
+      ? (output as Record<string, unknown>)
+      : {};
+  const text = (field: unknown) => (typeof field === "string" ? field : undefined);
+  const consult =
+    typeof value.consult === "object" && value.consult !== null
+      ? (value.consult as Record<string, unknown>)
+      : undefined;
+  const to = text(consult?.to);
+  const question = text(consult?.question);
+  const route = text(value.route);
+  const returnTo = text(value.returnTo);
+  return {
+    ok: true,
+    result: text(value.result)?.trim() || reply.trim(),
+    ...(route === undefined ? {} : { route }),
+    ...(returnTo === undefined ? {} : { returnTo }),
+    ...(to === undefined || question === undefined ? {} : { call: { to, question } }),
+  };
+}
+
+/** The earlier results a step reads, or why it cannot run. */
+export function teamFlowStepInputs(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "input">,
+):
+  | {
+      readonly ok: true;
+      readonly inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>;
+    }
+  | { readonly ok: false; readonly reason: string } {
+  const graph = state.graph;
+  const scope = graph === undefined ? undefined : teamFlowScope(graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  if (scope === undefined || node === undefined) {
+    return { ok: false, reason: `Step "${step.nodeId}" is not in the pinned graph.` };
+  }
+  if (step.callerKey !== undefined) return { ok: true, inputs: [] };
+  const current = (nodeId: string) =>
+    state.steps.findLast(
+      (candidate) =>
+        candidate.current &&
+        candidate.callerKey === undefined &&
+        candidate.nodeId === nodeId &&
+        sameScope(candidate.scope, step.scope),
+    );
+  const nameOf = (nodeId: string) =>
+    scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
+  // A script reads exactly the results it names, none when it names none.
+  if (node.context === "selected" || node.kind === "script") {
+    const inputs: Array<{ name: string; result: string }> = [];
+    for (const input of node.inputs ?? []) {
+      const source = current(input);
+      if (source?.status !== "completed") {
+        return {
+          ok: false,
+          reason: `Step "${node.name}" reads "${nameOf(input)}", which did not finish in this run${source?.status === "skipped" ? " because its branch was not taken" : ""}. Change the step's inputs or the route, then send the message again.`,
+        };
+      }
+      inputs.push({ name: nameOf(input), result: source.result ?? "" });
+    }
+    return { ok: true, inputs };
+  }
+  const inputs = scope.edges.flatMap((edge) => {
+    if (edge.kind !== "next" || edge.to !== node.id) return [];
+    // The handoff replaces this result. Other incoming branches still supply their own results.
+    if (node.context === "compact" && edge.from === node.sourceStepId) return [];
+    const source = current(edge.from);
+    if (source?.status !== "completed") return [];
+    const from = scope.nodes.find((candidate) => candidate.id === edge.from);
+    if (from?.kind === "router" && !sameLabel(edge.when, source.branch)) return [];
+    if (from?.kind === "start") return [];
+    return [{ name: nameOf(edge.from), result: source.result ?? "" }];
+  });
+  return { ok: true, inputs };
+}
+
+/**
+ * The earlier step a `compact` or `from-step` step goes on from: the current, completed attempt of
+ * its `sourceStepId` in the same scope, never a replaced attempt or one of another subflow run.
+ * For `from-step` it is the same agent's step and has the thread to go on in. Undefined `source`
+ * when the step names none.
+ */
+export function teamFlowSourceStep(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey">,
+):
+  | { readonly ok: true; readonly source: OrchestrationV2TeamFlowStep | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  const graph = state.graph;
+  const scope = graph === undefined ? undefined : teamFlowScope(graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  if (graph === undefined || scope === undefined || node === undefined)
+    return { ok: false, reason: `Step "${step.nodeId}" is not in the pinned graph.` };
+  if (step.callerKey !== undefined || (node.context !== "compact" && node.context !== "from-step"))
+    return { ok: true, source: undefined };
+  const sourceId = node.sourceStepId;
+  const sourceNode = scope.nodes.find((candidate) => candidate.id === sourceId);
+  const source = state.steps.findLast(
+    (candidate) =>
+      candidate.current &&
+      candidate.callerKey === undefined &&
+      candidate.nodeId === sourceId &&
+      sameScope(candidate.scope, step.scope),
+  );
+  const name = sourceNode?.name ?? sourceId ?? "(none)";
+  if (sourceNode === undefined || source?.status !== "completed")
+    return {
+      ok: false,
+      reason: `Step "${node.name}" goes on from "${name}", which did not finish in this run${source?.status === "skipped" ? " because its branch was not taken" : ""}. Change the step's source or the route, then send the message again.`,
+    };
+  if (node.context === "from-step") {
+    const execution = teamFlowStepExecution(graph, source);
+    if (
+      sourceNode.agentId !== node.agentId ||
+      execution !== "thread" ||
+      source.threadId === undefined
+    )
+      return {
+        ok: false,
+        reason: `Step "${node.name}" goes on in the session of "${name}", which has no session of the same full agent in this run.`,
+      };
+  }
+  return { ok: true, source };
+}
+
+/** Steps whose agent turn the runtime should start now. */
+export function teamFlowStepsToLaunch(
+  state: OrchestrationV2TeamFlowRunState,
+): ReadonlyArray<OrchestrationV2TeamFlowStep> {
+  if (state.status !== "running" || state.graph === undefined) return [];
+  return state.steps.filter((step) => step.current && step.status === "pending");
+}
+
+/** Running steps whose thread turns the runtime waits for. */
+export function teamFlowStepsRunning(
+  state: OrchestrationV2TeamFlowRunState,
+): ReadonlyArray<OrchestrationV2TeamFlowStep> {
+  return state.steps.filter(
+    (step) =>
+      step.current &&
+      step.status === "running" &&
+      step.turnId !== undefined &&
+      step.threadId !== undefined &&
+      step.waitingOn === undefined,
+  );
+}
+
+/**
+ * Scripts, text-only answers and handoff summaries run without a thread. Their launch id
+ * tells recovery which work was interrupted.
+ */
+export function teamFlowStepsExecuting(
+  state: OrchestrationV2TeamFlowRunState,
+): ReadonlyArray<OrchestrationV2TeamFlowStep> {
+  const graph = state.graph;
+  if (graph === undefined) return [];
+  return state.steps.filter(
+    (step) =>
+      step.current &&
+      step.status === "running" &&
+      step.turnId !== undefined &&
+      step.threadId === undefined &&
+      step.waitingOn === undefined,
+  );
+}
+
+export function teamFlowHasWorkToRecover(state: OrchestrationV2TeamFlowRunState) {
+  // A pause blocks new work but lets what runs finish, so a paused run can lose work too.
+  if (
+    (state.status === "running" || state.status === "paused") &&
+    teamFlowStepsExecuting(state).length > 0
+  )
+    return true;
+  return (
+    state.status === "running" &&
+    (teamFlowStepsToLaunch(state).length > 0 || teamFlowStepsRunning(state).length > 0)
+  );
+}
+
+/** What clients see: statuses, attempts, threads and short summaries, never prompts. */
+export function teamFlowProgress(
+  state: OrchestrationV2TeamFlowRunState,
+  runId: string,
+): TeamFlowProgress {
+  const steps = state.steps.slice(-MAX_STEPS).map((step): TeamFlowStepProgress => {
+    const subflowPath = subflowPathOf(step.scope);
+    const summary = step.result === undefined ? undefined : clip(step.result.trim(), SUMMARY_MAX);
+    return {
+      key: step.key,
+      nodeId: step.nodeId,
+      ...(subflowPath.length === 0 ? {} : { subflowPath }),
+      attempt: step.attempt,
+      status: step.status,
+      ...(step.branch === undefined ? {} : { branch: step.branch }),
+      ...(step.threadId === undefined ? {} : { threadId: step.threadId }),
+      ...((step.kind === "approval" || step.kind === "script") && step.callerKey === undefined
+        ? { runtimeRequestId: teamFlowApprovalRequestId(runId, step.key) }
+        : {}),
+      ...(step.startedAt === undefined ? {} : { startedAt: step.startedAt }),
+      ...(step.completedAt === undefined ? {} : { completedAt: step.completedAt }),
+      ...(step.tokens === undefined ? {} : { tokens: step.tokens }),
+      ...(step.usage === undefined ? {} : { usage: step.usage }),
+      ...(summary === undefined || summary === "" ? {} : { summary }),
+      ...(step.error === undefined ? {} : { error: step.error }),
+    };
+  });
+  return {
+    flowId: state.flowId,
+    version: state.version,
+    status:
+      state.status === "running" &&
+      state.steps.some((step) => step.current && step.status === "waiting-approval")
+        ? "waiting-approval"
+        : state.status,
+    steps,
+    edges: state.edges.slice(0, 128),
+    startedAt: state.startedAt,
+    updatedAt: state.updatedAt,
+  };
+}
+
+/** A run that was accepted as a flow but has not read its pinned version yet. */
+export function teamFlowAccepted(input: {
+  readonly flowId: string;
+  readonly version: number;
+  readonly now: string;
+}): OrchestrationV2TeamFlowRunState {
+  return {
+    flowId: input.flowId,
+    version: input.version,
+    status: "running",
+    steps: [],
+    edges: [],
+    agentThreads: [],
+    launches: 0,
+    restarts: 0,
+    startedAt: input.now,
+    updatedAt: input.now,
+  };
+}
+
+export const teamFlowNeedsBegin = (state: OrchestrationV2TeamFlowRunState) =>
+  state.status === "running" && state.graph === undefined && state.steps.length === 0;
+
+const copyState = (state: OrchestrationV2TeamFlowRunState): State => ({
+  ...state,
+  steps: state.steps.map((step) => ({ ...step, scope: [...step.scope] })),
+  edges: state.edges.map((edge) => ({ ...edge })),
+  agentThreads: [...state.agentThreads],
+});
+
+class Run {
+  readonly opened: TeamFlowApprovalOpened[] = [];
+  readonly closed: TeamFlowApprovalClosed[] = [];
+  ended: TeamFlowEnding | undefined;
+
+  readonly state: State;
+  readonly graph: TeamFlow;
+  readonly now: string;
+
+  constructor(state: State, graph: TeamFlow, now: string) {
+    this.state = state;
+    this.graph = graph;
+    this.now = now;
+  }
+
+  current(scope: ReadonlyArray<string>, nodeId: string): Step | undefined {
+    return this.state.steps.findLast(
+      (step) =>
+        step.current &&
+        step.callerKey === undefined &&
+        step.nodeId === nodeId &&
+        sameScope(step.scope, scope),
+    );
+  }
+
+  step(key: string): Step | undefined {
+    return this.state.steps.find((step) => step.key === key);
+  }
+
+  nextAttempt(scope: ReadonlyArray<string>, nodeId: string): number {
+    let attempt = 0;
+    for (const step of this.state.steps)
+      if (step.nodeId === nodeId && sameScope(step.scope, scope))
+        attempt = Math.max(attempt, step.attempt);
+    return attempt + 1;
+  }
+
+  edgeUse(scope: ReadonlyArray<string>, edge: TeamFlowEdge) {
+    const path = subflowPathOf(scope);
+    let use = this.state.edges.find(
+      (candidate) =>
+        candidate.from === edge.from &&
+        candidate.to === edge.to &&
+        candidate.kind === edge.kind &&
+        sameScope(candidate.subflowPath ?? [], path),
+    );
+    if (use === undefined) {
+      use = {
+        from: edge.from,
+        to: edge.to,
+        kind: edge.kind,
+        ...(path.length === 0 ? {} : { subflowPath: path }),
+        used: 0,
+      };
+      this.state.edges.push(use);
+    }
+    return use;
+  }
+
+  fail(reason: string) {
+    this.ended ??= { status: "failed", reason: clip(reason, TEXT_MAX) };
+  }
+
+  push(step: Step) {
+    if (this.state.steps.length >= MAX_STEPS) {
+      this.fail(`The run reached ${MAX_STEPS} step attempts, the most one run keeps.`);
+      return false;
+    }
+    this.state.steps.push(step);
+    return true;
+  }
+
+  /** Counts an agent turn before it starts; past the bound the run fails instead. */
+  countLaunch() {
+    if (this.state.launches >= TEAM_FLOW_MAX_LAUNCHES) {
+      this.fail(
+        `The run would start more than ${TEAM_FLOW_MAX_LAUNCHES} agent turns, the most one run may.`,
+      );
+      return false;
+    }
+    this.state.launches += 1;
+    return true;
+  }
+
+  joined(inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>) {
+    if (inputs.length === 1) return inputs[0]!.result;
+    return inputs.map((input) => `## ${input.name}\n\n${input.result}`).join("\n\n");
+  }
+
+  /** Starts `node` in `scope` as a new current attempt. */
+  create(
+    scope: ReadonlyArray<string>,
+    node: TeamFlowNode,
+    fields: { readonly feedback?: string; readonly input?: string } = {},
+  ): Step | undefined {
+    const attempt = this.nextAttempt(scope, node.id);
+    const base: Step = {
+      key: teamFlowStepKey(scope, node.id, attempt),
+      nodeId: node.id,
+      kind: node.kind,
+      scope: [...scope],
+      attempt,
+      status: "pending",
+      current: true,
+      ...(fields.feedback === undefined ? {} : { feedback: clip(fields.feedback, TEXT_MAX) }),
+      ...(fields.input === undefined ? {} : { input: clip(fields.input, TEXT_MAX) }),
+    };
+    const inputs = teamFlowStepInputs(this.state, base);
+    if (!inputs.ok && node.kind !== "start") {
+      this.fail(inputs.reason);
+      return undefined;
+    }
+    const joined = inputs.ok ? this.joined(inputs.inputs) : "";
+    const source = teamFlowSourceStep(this.state, base);
+    if (!source.ok) {
+      this.fail(source.reason);
+      return undefined;
+    }
+    switch (node.kind) {
+      case "start": {
+        const scopeInput =
+          scope.length === 0
+            ? (this.state.request ?? "")
+            : (this.step(this.subflowStepKey(scope))?.input ?? "");
+        Object.assign(base, {
+          status: "completed",
+          result: clip(scopeInput, TEXT_MAX),
+          startedAt: this.now,
+          completedAt: this.now,
+        });
+        return this.push(base) ? base : undefined;
+      }
+      case "agent":
+      case "router":
+        if (!this.countLaunch()) return undefined;
+        return this.push(base) ? base : undefined;
+      case "output":
+        if (node.agentId !== undefined) {
+          if (!this.countLaunch()) return undefined;
+          return this.push(base) ? base : undefined;
+        }
+        Object.assign(base, {
+          status: "completed",
+          result: clip(joined, TEXT_MAX),
+          startedAt: this.now,
+          completedAt: this.now,
+        });
+        return this.push(base) ? base : undefined;
+      case "approval":
+        Object.assign(base, { status: "waiting-approval", startedAt: this.now });
+        if (!this.push(base)) return undefined;
+        this.opened.push({
+          key: base.key,
+          nodeName: node.name,
+          question: node.task?.trim() || `Approve "${node.name}" to go on.`,
+        });
+        return base;
+      case "script": {
+        // Every attempt asks a person first, retries and send-backs included; nothing approves it.
+        const script = node.script;
+        if (script === undefined) {
+          this.fail(`Script step "${node.name}" names no file to run.`);
+          return undefined;
+        }
+        // A run that pinned its scripts asks only about the file it pinned; a simulation pins none.
+        const sha256 = teamFlowScriptDigest(this.state, script.path);
+        if (this.state.scriptDigests !== undefined && sha256 === undefined) {
+          this.fail(
+            `Script step "${node.name}" could not verify "${script.path}" when this run began. Check that the file is readable, inside the project and at most 16 MiB, then send the message again.`,
+          );
+          return undefined;
+        }
+        if (!this.countLaunch()) return undefined;
+        Object.assign(base, { status: "waiting-approval", startedAt: this.now });
+        if (!this.push(base)) return undefined;
+        this.opened.push({
+          key: base.key,
+          nodeName: node.name,
+          question: teamFlowScriptApprovalQuestion(script, sha256),
+          script: {
+            path: script.path,
+            ...(script.args === undefined ? {} : { args: [...script.args] }),
+          },
+          ...(sha256 === undefined ? {} : { sha256 }),
+        });
+        return base;
+      }
+      case "subflow": {
+        Object.assign(base, {
+          status: "running",
+          startedAt: this.now,
+          input: clip(joined, TEXT_MAX),
+        });
+        if (!this.push(base)) return undefined;
+        const inner = [...scope, `${node.id}#${attempt}`];
+        const innerScope = teamFlowScope(this.graph, inner);
+        const entry = innerScope?.nodes.find((candidate) => candidate.id === innerScope.entry);
+        if (entry === undefined) {
+          this.fail(`Subflow step "${node.name}" has no start step.`);
+          return undefined;
+        }
+        this.create(inner, entry);
+        return base;
+      }
+    }
+  }
+
+  subflowStepKey(scope: ReadonlyArray<string>) {
+    const last = scope.at(-1)!;
+    const [nodeId, attempt] = last.split("#");
+    return teamFlowStepKey(scope.slice(0, -1), nodeId!, Number(attempt));
+  }
+
+  /** Nodes of `scope` whose predecessors have all settled, with at least one taken edge. */
+  ready(scope: ReadonlyArray<string>): Array<{ node: TeamFlowNode; skip: boolean }> {
+    const graphScope = teamFlowScope(this.graph, scope);
+    if (graphScope === undefined) return [];
+    const ready: Array<{ node: TeamFlowNode; skip: boolean }> = [];
+    for (const node of graphScope.nodes) {
+      if (node.kind === "start" || this.current(scope, node.id) !== undefined) continue;
+      const inbound = graphScope.edges.filter(
+        (edge) => edge.kind === "next" && edge.to === node.id,
+      );
+      if (inbound.length === 0) continue;
+      let taken = 0;
+      let waiting = false;
+      for (const edge of inbound) {
+        const source = this.current(scope, edge.from);
+        const from = graphScope.nodes.find((candidate) => candidate.id === edge.from);
+        if (
+          source === undefined ||
+          (source.status !== "completed" && source.status !== "skipped")
+        ) {
+          waiting = true;
+          break;
+        }
+        if (
+          source.status === "completed" &&
+          (from?.kind !== "router" || sameLabel(edge.when, source.branch))
+        )
+          taken += 1;
+      }
+      if (!waiting) ready.push({ node, skip: taken === 0 });
+    }
+    return ready;
+  }
+
+  scopes(): ReadonlyArray<ReadonlyArray<string>> {
+    const seen = new Map<string, ReadonlyArray<string>>([["", []]]);
+    for (const step of this.state.steps) {
+      if (!step.current || step.kind !== "subflow" || step.status !== "running") continue;
+      const inner = [...step.scope, `${step.nodeId}#${step.attempt}`];
+      seen.set(scopeKey(inner), inner);
+    }
+    return [...seen.values()];
+  }
+
+  settled(scope: ReadonlyArray<string>) {
+    const busy = this.state.steps.some(
+      (step) =>
+        step.current &&
+        (ACTIVE.has(step.status) || HELD.has(step.status)) &&
+        (sameScope(step.scope, scope) || insideScope(step.scope, scope)),
+    );
+    return !busy && this.ready(scope).length === 0;
+  }
+
+  outputs(scope: ReadonlyArray<string>) {
+    return this.state.steps.filter(
+      (step) =>
+        step.current &&
+        step.callerKey === undefined &&
+        step.kind === "output" &&
+        step.status === "completed" &&
+        sameScope(step.scope, scope),
+    );
+  }
+
+  /** Starts what can start, finishes subflows, and ends the run once nothing is left. */
+  schedule() {
+    for (let round = 0; round < MAX_STEPS && this.ended === undefined; round += 1) {
+      let changed = false;
+      if (this.state.status === "running") {
+        for (const scope of this.scopes()) {
+          for (const { node, skip } of this.ready(scope)) {
+            if (this.ended !== undefined) return;
+            if (skip) {
+              const attempt = this.nextAttempt(scope, node.id);
+              this.push({
+                key: teamFlowStepKey(scope, node.id, attempt),
+                nodeId: node.id,
+                kind: node.kind,
+                scope: [...scope],
+                attempt,
+                status: "skipped",
+                current: true,
+                completedAt: this.now,
+              });
+            } else {
+              this.create(scope, node);
+            }
+            changed = true;
+          }
+        }
+      }
+      for (const step of this.state.steps) {
+        if (!step.current || step.kind !== "subflow" || step.status !== "running") continue;
+        const inner = [...step.scope, `${step.nodeId}#${step.attempt}`];
+        if (!this.settled(inner)) continue;
+        const outputs = this.outputs(inner);
+        changed = true;
+        if (outputs.length === 0) {
+          this.hold(step, "failed", "The subflow ended without reaching an output step.");
+        } else {
+          Object.assign(step, {
+            status: "completed",
+            completedAt: this.now,
+            result: clip(
+              this.joined(
+                outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
+              ),
+              TEXT_MAX,
+            ),
+          });
+        }
+      }
+      if (!changed) break;
+    }
+    if (this.ended !== undefined || !this.settled([])) return;
+    const outputs = this.outputs([]);
+    if (outputs.length === 0) {
+      this.fail("The graph ended without reaching an output step.");
+      return;
+    }
+    const names = new Map(this.graph.nodes.map((node) => [node.id, node.name]));
+    this.ended = {
+      status: "completed",
+      output: this.joined(
+        outputs.map((output) => ({
+          name: names.get(output.nodeId) ?? output.nodeId,
+          result: output.result ?? "",
+        })),
+      ),
+    };
+  }
+
+  /**
+   * Stops a step's attempt: its turn, script or text answer is interrupted and its request closed.
+   * Work without a thread is stopped by its launch id; the runtime acknowledges it either way.
+   */
+  cancel(step: Step) {
+    if (
+      step.status === "running" &&
+      step.turnId !== undefined &&
+      !(this.state.pendingStops ?? []).includes(step.key)
+    )
+      this.state.pendingStops = [...(this.state.pendingStops ?? []), step.key];
+    if (step.status === "waiting-approval")
+      this.closed.push({ key: step.key, outcome: "cancelled" });
+    if (ACTIVE.has(step.status))
+      Object.assign(step, { status: "cancelled", completedAt: this.now });
+  }
+
+  /** Replaces a step and all its work: calls it waits for and steps inside it. */
+  invalidate(step: Step) {
+    step.current = false;
+    this.cancel(step);
+    const inner =
+      step.kind === "subflow" ? [...step.scope, `${step.nodeId}#${step.attempt}`] : undefined;
+    for (const other of this.state.steps) {
+      if (!other.current) continue;
+      if (
+        other.callerKey === step.key ||
+        (inner !== undefined && (sameScope(other.scope, inner) || insideScope(other.scope, inner)))
+      ) {
+        other.current = false;
+        this.cancel(other);
+      }
+    }
+  }
+
+  /** Sends the work back to `edge.to` and reruns everything after it in the scope. */
+  rework(scope: ReadonlyArray<string>, target: string, feedback: string) {
+    const graphScope = teamFlowScope(this.graph, scope);
+    if (graphScope === undefined) return;
+    const after = new Set([target]);
+    const queue = [target];
+    while (queue.length > 0) {
+      const id = queue.pop()!;
+      for (const edge of graphScope.edges)
+        if (edge.kind === "next" && edge.from === id && !after.has(edge.to)) {
+          after.add(edge.to);
+          queue.push(edge.to);
+        }
+    }
+    for (const id of after) {
+      const step = this.current(scope, id);
+      if (step !== undefined) this.invalidate(step);
+    }
+    const node = graphScope.nodes.find((candidate) => candidate.id === target);
+    if (node !== undefined) this.create(scope, node, { feedback });
+  }
+
+  hold(step: Step, status: "failed" | "exhausted", error: string) {
+    Object.assign(step, { status, error: clip(error, SUMMARY_MAX), completedAt: this.now });
+    if (this.state.status === "running") this.state.status = "paused";
+  }
+
+  /** A held run goes on once no current step is held any more. */
+  release() {
+    if (
+      this.state.status === "paused" &&
+      !this.state.steps.some((step) => step.current && HELD.has(step.status))
+    )
+      this.state.status = "running";
+  }
+
+  rerun(step: Step) {
+    const scope = teamFlowScope(this.graph, step.scope);
+    const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+    if (node === undefined) return;
+    this.invalidate(step);
+    if (step.callerKey !== undefined) {
+      const caller = this.step(step.callerKey);
+      if (caller === undefined || !caller.current) return;
+      if (!this.countLaunch()) return;
+      const attempt = this.nextAttempt(step.scope, step.nodeId);
+      const call: Step = {
+        key: teamFlowStepKey(step.scope, step.nodeId, attempt),
+        nodeId: step.nodeId,
+        kind: step.kind,
+        scope: [...step.scope],
+        attempt,
+        status: "pending",
+        current: true,
+        callerKey: step.callerKey,
+        ...(step.callKind === undefined ? {} : { callKind: step.callKind }),
+        ...(step.input === undefined ? {} : { input: step.input }),
+      };
+      if (this.push(call)) caller.waitingOn = call.key;
+      return;
+    }
+    this.create(step.scope, node, step.feedback === undefined ? {} : { feedback: step.feedback });
+  }
+
+  finished(
+    step: Step,
+    outcome: Extract<OrchestrationV2TeamFlowInput, { type: "finished" }>["outcome"],
+  ) {
+    const scope = teamFlowScope(this.graph, step.scope);
+    const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+    if (scope === undefined || node === undefined)
+      return this.fail(`Step ${step.key} left the graph.`);
+    // Each finished turn adds its own usage once; a new object, so earlier states keep theirs.
+    // A turn that reported nothing makes every later total partial, whichever turn it was.
+    if (step.usage === undefined && outcome.usage === undefined) step.usageUnknown = true;
+    else
+      step.usage = addTeamFlowUsage(
+        step.usage ?? (step.usageUnknown === true ? { partial: true } : undefined),
+        outcome.usage,
+      );
+    if (!outcome.ok) {
+      return this.hold(
+        step,
+        "failed",
+        outcome.stopped === true
+          ? node.kind === "script" || step.threadId === undefined
+            ? "The step was stopped."
+            : "The step's thread was stopped."
+          : outcome.error,
+      );
+    }
+    if (outcome.tokens !== undefined)
+      step.tokens = Math.min(Number.MAX_SAFE_INTEGER, (step.tokens ?? 0) + outcome.tokens);
+    const result = clip(outcome.result, TEXT_MAX);
+    // A compact handoff runs before the receiving thread exists. Keep the summary private
+    // and record its usage before a pause or restart can separate it from the agent's turn.
+    if (
+      node.context === "compact" &&
+      step.threadId === undefined &&
+      teamFlowStepExecution(this.graph, step) === "thread"
+    ) {
+      step.input = result;
+      step.status = "pending";
+      delete step.turnId;
+      return;
+    }
+    if (node.kind === "script") {
+      // A script's output is data for the next steps: it never picks a route, a call or a return.
+      Object.assign(step, { status: "completed", result, completedAt: this.now });
+      return;
+    }
+    if (step.callerKey !== undefined) {
+      Object.assign(step, { status: "completed", result, completedAt: this.now });
+      const caller = this.step(step.callerKey);
+      if (caller?.current === true && caller.waitingOn === step.key) {
+        delete caller.waitingOn;
+        caller.status = "pending";
+        caller.resume = clip(`${node.name} answered:\n\n${result}`, TEXT_MAX);
+      }
+      return;
+    }
+    if (outcome.call !== undefined && teamFlowStepExecution(this.graph, step) !== "thread") {
+      // Only a full agent's turn can wait for an answer; a call from any other is never taken.
+      return this.hold(step, "failed", `"${node.name}" cannot ask another agent.`);
+    }
+    if (outcome.call !== undefined && step.callsRefused !== true) {
+      const call = outcome.call;
+      const edge = callEdges(scope, node.id).find((candidate) => candidate.to === call.to);
+      const target = scope.nodes.find((candidate) => candidate.id === call.to);
+      const use = edge === undefined ? undefined : this.edgeUse(step.scope, edge);
+      if (
+        edge === undefined ||
+        target === undefined ||
+        use === undefined ||
+        use.used >= (edge.limit ?? 0)
+      ) {
+        step.callsRefused = true;
+        step.status = "pending";
+        step.resume =
+          edge === undefined || target === undefined
+            ? `You cannot ask "${clip(call.to, 40)}" in this step. Finish the step with what you have.`
+            : `You cannot ask ${target.name} again in this run: it was asked ${edge.limit ?? 0} times, the limit. Finish the step with what you have.`;
+        this.countLaunch();
+        return;
+      }
+      if (!this.countLaunch()) return;
+      use.used += 1;
+      const attempt = this.nextAttempt(step.scope, target.id);
+      const side: Step = {
+        key: teamFlowStepKey(step.scope, target.id, attempt),
+        nodeId: target.id,
+        kind: target.kind,
+        scope: [...step.scope],
+        attempt,
+        status: "pending",
+        current: true,
+        callerKey: step.key,
+        callKind: edge.kind === "delegate" ? "delegate" : "consult",
+        input: clip(call.question, TEXT_MAX),
+      };
+      if (this.push(side)) step.waitingOn = side.key;
+      return;
+    }
+    if (node.kind === "router") {
+      const label = routeLabels(scope, node.id).find((candidate) =>
+        sameLabel(candidate, outcome.route),
+      );
+      if (label === undefined) {
+        return this.hold(
+          step,
+          "failed",
+          outcome.route === undefined
+            ? "The router chose no branch."
+            : `The router chose "${clip(outcome.route, 40)}", which is not one of its branches.`,
+        );
+      }
+      // Resume after an exhausted send-back follows this branch without another model turn.
+      step.branch = label;
+    }
+    if (outcome.returnTo !== undefined) {
+      const edge = returnEdges(scope, node.id).find(
+        (candidate) =>
+          candidate.to === outcome.returnTo || sameLabel(candidate.when, outcome.returnTo),
+      );
+      if (edge === undefined) {
+        return this.hold(
+          step,
+          "failed",
+          `The step sent the work back to "${clip(outcome.returnTo, 40)}", which it has no return connection to.`,
+        );
+      }
+      const use = this.edgeUse(step.scope, edge);
+      if (use.used >= (edge.limit ?? 0)) {
+        Object.assign(step, { result });
+        return this.hold(
+          step,
+          "exhausted",
+          `The work was sent back ${use.used} times, the limit. Resume to go on with it as it is, or retry this step.`,
+        );
+      }
+      use.used += 1;
+      Object.assign(step, { status: "completed", result, completedAt: this.now });
+      return this.rework(step.scope, edge.to, `${node.name} sent the work back:\n\n${result}`);
+    }
+    Object.assign(step, { status: "completed", result, completedAt: this.now });
+  }
+
+  decided(step: Step, approve: boolean, note: string | undefined) {
+    const scope = teamFlowScope(this.graph, step.scope);
+    const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+    if (scope === undefined || node === undefined)
+      return this.fail(`Step ${step.key} left the graph.`);
+    const said = note?.trim() ? `: ${clip(note.trim(), TEXT_MAX - 40)}` : "";
+    if (step.kind === "script") {
+      if (approve) {
+        // Approved for this attempt only: the runtime may now start it, once.
+        this.closed.push({ key: step.key, outcome: "accepted" });
+        step.status = "pending";
+        return;
+      }
+      this.closed.push({ key: step.key, outcome: "declined" });
+      Object.assign(step, { status: "cancelled", result: `Refused${said}`, completedAt: this.now });
+      this.ended = {
+        status: "declined",
+        reason: `The person refused to run the script of "${node.name}"${said}.`,
+      };
+      return;
+    }
+    if (approve) {
+      this.closed.push({ key: step.key, outcome: "accepted" });
+      // The approved work goes on to the steps after the gate, with what the person added.
+      const inputs = teamFlowStepInputs(this.state, step);
+      const work = inputs.ok ? this.joined(inputs.inputs) : "";
+      const note = said === "" ? "" : `Approved${said}`;
+      Object.assign(step, {
+        status: "completed",
+        result: clip(
+          [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
+          TEXT_MAX,
+        ),
+        completedAt: this.now,
+      });
+      return;
+    }
+    this.closed.push({ key: step.key, outcome: "declined" });
+    const edge = returnEdges(scope, node.id)[0];
+    if (edge === undefined) {
+      Object.assign(step, {
+        status: "cancelled",
+        result: `Declined${said}`,
+        completedAt: this.now,
+      });
+      this.ended = { status: "declined", reason: `The person declined "${node.name}"${said}.` };
+      return;
+    }
+    const use = this.edgeUse(step.scope, edge);
+    if (use.used >= (edge.limit ?? 0)) {
+      Object.assign(step, { result: `Declined${said}` });
+      return this.hold(
+        step,
+        "exhausted",
+        `The work was sent back ${use.used} times, the limit. Retry to ask again, or stop the run.`,
+      );
+    }
+    use.used += 1;
+    Object.assign(step, { status: "completed", result: `Declined${said}`, completedAt: this.now });
+    this.rework(step.scope, edge.to, `The person declined "${node.name}"${said}`);
+  }
+
+  /** Ends the run: active work stops and private text goes. */
+  end(status: "completed" | "failed" | "cancelled") {
+    for (const step of this.state.steps) if (step.current) this.cancel(step);
+    this.state.status = status;
+    delete this.state.graph;
+    delete this.state.request;
+    delete this.state.scriptDigests;
+    for (const step of this.state.steps) {
+      delete step.input;
+      delete step.feedback;
+      delete step.resume;
+      if (step.result !== undefined) step.result = clip(step.result, ENDED_RESULT_MAX);
+    }
+  }
+}
+
+const finish = (run: Run): TeamFlowApplyResult => {
+  if (run.ended !== undefined) {
+    run.end(
+      run.ended.status === "completed"
+        ? "completed"
+        : run.ended.status === "failed"
+          ? "failed"
+          : "cancelled",
+    );
+    if (run.ended.status !== "completed") run.state.failure = clip(run.ended.reason, TEXT_MAX);
+  }
+  run.state.updatedAt = run.now;
+  return {
+    ok: true,
+    state: run.state,
+    opened: run.opened.filter((opened) =>
+      run.state.steps.some((step) => step.key === opened.key && step.status === "waiting-approval"),
+    ),
+    closed: run.closed,
+    ended: run.ended,
+  };
+};
+
+const rejected = (reason: string): TeamFlowApplyResult => ({ ok: false, reason });
+
+/**
+ * Applies one input. A stale or repeated input is refused and changes nothing, so a delivery
+ * that is retried after a restart cannot count twice.
+ */
+export function applyTeamFlowInput(
+  previous: OrchestrationV2TeamFlowRunState,
+  input: OrchestrationV2TeamFlowInput,
+  now: string,
+): TeamFlowApplyResult {
+  if (input.type === "begin") {
+    if (!teamFlowNeedsBegin(previous)) return rejected("The run has already begun.");
+    const issues = validateTeamFlow(input.graph);
+    const state = copyState(previous);
+    state.graph = input.graph;
+    state.request = input.request;
+    state.agentThreads = [...input.agentThreads];
+    if (input.scriptDigests !== undefined) state.scriptDigests = input.scriptDigests;
+    const run = new Run(state, input.graph, now);
+    if (issues.length > 0) {
+      run.fail(`The pinned version cannot run: ${issues.map((issue) => issue.message).join(" ")}`);
+      return finish(run);
+    }
+    const entry = input.graph.nodes.find((node) => node.id === input.graph.entry);
+    if (entry === undefined) run.fail("The graph has no start step.");
+    else run.create([], entry);
+    run.schedule();
+    return finish(run);
+  }
+  if (input.type === "stopped") {
+    const pending = previous.pendingStops;
+    const stopped = new Set(input.keys);
+    if (pending === undefined || !pending.some((key) => stopped.has(key))) {
+      return rejected("These steps have already stopped.");
+    }
+    const { pendingStops: _, ...rest } = previous;
+    const left = pending.filter((key) => !stopped.has(key));
+    return {
+      ok: true,
+      state: left.length === 0 ? rest : { ...rest, pendingStops: left },
+      opened: [],
+      closed: [],
+      ended: undefined,
+    };
+  }
+  if (TERMINAL_RUN.has(previous.status)) {
+    return input.type === "settle"
+      ? rejected("The run has already ended.")
+      : rejected("The run has ended.");
+  }
+  const graph = previous.graph;
+  const state = copyState(previous);
+  if (graph === undefined) {
+    if (input.type === "fail" || input.type === "settle") {
+      const run = new Run(state, NO_GRAPH, now);
+      if (input.type === "fail") run.fail(input.reason);
+      else run.end("cancelled");
+      return finish(run);
+    }
+    return rejected("The run has not begun.");
+  }
+  const run = new Run(state, graph, now);
+  switch (input.type) {
+    case "launched": {
+      const step = run.step(input.key);
+      if (step === undefined || !step.current || step.status !== "pending")
+        return rejected(`Step ${input.key} is not waiting to start.`);
+      const execution = teamFlowStepExecution(graph, step);
+      const node = teamFlowNodeOf(graph, step);
+      switch (execution) {
+        case "thread":
+          if (
+            input.threadId === undefined &&
+            (node?.context !== "compact" ||
+              step.input !== undefined ||
+              step.callerKey !== undefined ||
+              step.threadId !== undefined)
+          )
+            return rejected(`Step ${input.key} runs a full agent, which needs its thread.`);
+          break;
+        case "text":
+        case "script":
+          // Its launch id alone is recorded, before the work starts.
+          if (input.threadId !== undefined)
+            return rejected(`Step ${input.key} runs without a thread.`);
+          break;
+        case undefined:
+          return rejected(`Step ${input.key} has no work to start.`);
+      }
+      // A pause blocks new launches. A turn already starting still owns its pending step.
+      Object.assign(step, {
+        status: "running",
+        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+        turnId: input.turnId,
+        startedAt: step.startedAt ?? now,
+      });
+      if (input.usage !== undefined) step.usage = addTeamFlowUsage(step.usage, input.usage);
+      delete step.resume;
+      if (input.threadId !== undefined && node?.agentId !== undefined) {
+        state.agentThreads = [
+          ...state.agentThreads.filter((entry) => entry.agentId !== node.agentId),
+          { agentId: node.agentId, threadId: input.threadId },
+        ];
+      }
+      return finish(run);
+    }
+    case "finished": {
+      const step = run.step(input.key);
+      if (
+        step === undefined ||
+        !step.current ||
+        step.status !== "running" ||
+        step.turnId !== input.turnId ||
+        step.waitingOn !== undefined
+      )
+        return rejected(`Step ${input.key} is not waiting for that turn.`);
+      run.finished(step, input.outcome);
+      run.schedule();
+      return finish(run);
+    }
+    case "decision": {
+      const step = run.step(input.key);
+      if (step === undefined || !step.current || step.status !== "waiting-approval")
+        return rejected(`Step ${input.key} is not waiting for a decision.`);
+      run.decided(step, input.approve, input.note);
+      run.schedule();
+      return finish(run);
+    }
+    case "control": {
+      if (input.action === "pause") {
+        if (state.status === "running") state.status = "paused";
+        return finish(run);
+      }
+      if (input.action === "resume") {
+        const held = state.steps.filter((step) => step.current && HELD.has(step.status));
+        for (const step of held) {
+          if (!step.current) continue;
+          if (step.status === "failed") run.rerun(step);
+          else if (step.status === "exhausted") {
+            if (step.kind === "approval") run.rerun(step);
+            else Object.assign(step, { status: "completed", completedAt: now });
+          }
+        }
+        state.status = "running";
+        run.schedule();
+        return finish(run);
+      }
+      const step = input.key === undefined ? undefined : run.step(input.key);
+      if (step === undefined || !step.current || !HELD.has(step.status))
+        return rejected(`Step ${input.key ?? "(none)"} has not failed and cannot be retried.`);
+      run.rerun(step);
+      run.release();
+      run.schedule();
+      return finish(run);
+    }
+    case "fail":
+      run.fail(input.reason);
+      return finish(run);
+    case "recovered": {
+      if (!teamFlowHasWorkToRecover(previous)) return finish(run);
+      state.restarts += 1;
+      if (state.restarts > TEAM_FLOW_MAX_RESTARTS) {
+        run.fail(
+          `The server restarted ${state.restarts - 1} times while this team was working. Start a new run to continue.`,
+        );
+        return finish(run);
+      }
+      // A script or text answer that was under way may have had effects: never run it again
+      // on its own. It waits, failed, for a person to retry it.
+      const lost = new Set(teamFlowStepsExecuting(previous).map((step) => step.key));
+      for (const step of state.steps)
+        if (lost.has(step.key))
+          run.hold(
+            step,
+            "failed",
+            "The server restarted while this step ran, so it was not finished. It was not run again: retry it to run it.",
+          );
+      run.schedule();
+      return finish(run);
+    }
+    case "settle":
+      run.end("cancelled");
+      return finish(run);
+  }
+}

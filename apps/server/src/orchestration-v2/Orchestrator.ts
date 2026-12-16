@@ -74,6 +74,8 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  isTeamFlowApprovalRequestId,
+  parseTeamFlowPick,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
   orchestratorMcpQuestionBlocksSend,
@@ -115,6 +117,8 @@ import {
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import { teamFlowRunEvents } from "./teamFlowRunEvents.ts";
+import { applyTeamFlowInput } from "@t3tools/shared/teamFlowRuntime";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
@@ -294,6 +298,9 @@ export class OrchestratorThreadAlreadyExistsError extends Schema.TaggedError<Orc
     return `Thread ${this.threadId} already exists. Use a new thread id.`;
   }
 }
+
+export const SESSION_CHANGED_BEFORE_DISPATCH =
+  "The session changed before the step could continue.";
 
 export class OrchestratorCommandRejectedError extends Schema.TaggedError<OrchestratorCommandRejectedError>()(
   "OrchestratorCommandRejectedError",
@@ -476,9 +483,16 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  readonly expectedLatestRunId?: RunId;
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
-  | RunInterruptCommand;
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | RunInterruptCommand
+  | MessageDispatchCommand;
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
@@ -997,6 +1011,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "subagent.stop":
     case "run.interrupt":
     case "run.output.submit":
+    case "team-flow.apply":
+    case "team-flow.control":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queue.resume":
@@ -1894,13 +1910,17 @@ function queuedRunCancellationEvents(
   return events;
 }
 
+function latestByOrdinal(runs: ReadonlyArray<OrchestrationV2Run>) {
+  return runs.reduce<OrchestrationV2Run | undefined>(
+    (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+    undefined,
+  );
+}
+
 function latestStartedRun(runs: ReadonlyArray<OrchestrationV2Run>): OrchestrationV2Run | undefined {
-  return runs
-    .filter((run) => run.status !== "queued" && !cancelledBeforeStart(run))
-    .reduce<OrchestrationV2Run | undefined>(
-      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-      undefined,
-    );
+  return latestByOrdinal(
+    runs.filter((run) => run.status !== "queued" && !cancelledBeforeStart(run)),
+  );
 }
 
 function latestStableRun(
@@ -2039,7 +2059,8 @@ function completedRunsTokenUsage(
     for (const { status, turnTokenUsage: usage } of turns) {
       if (
         status !== "completed" ||
-        usage?.usageStatus !== "complete" ||
+        usage === undefined ||
+        usage.usageStatus !== "complete" ||
         usage.localCommand === true
       )
         return undefined;
@@ -6264,10 +6285,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         command.expectedLatestRunId !== undefined &&
-        projection.runs.reduce<OrchestrationV2Run | undefined>(
-          (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-          undefined,
-        )?.id !== command.expectedLatestRunId
+        latestByOrdinal(projection.runs)?.id !== command.expectedLatestRunId
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9255,16 +9273,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) =>
     agentTeamId === AGENT_TEAM_AUTO
       ? Effect.succeed(false)
-      : serverSettings.getSettings.pipe(
-          Effect.orDie,
-          Effect.map(
-            (settings) =>
-              chosenAgentTeam(agentTeamId, settings, message).agentTeamStrategy !== undefined,
-          ),
-        );
+      : parseTeamFlowPick(agentTeamId) !== undefined
+        ? Effect.succeed(true)
+        : serverSettings.getSettings.pipe(
+            Effect.orDie,
+            Effect.map(
+              (settings) =>
+                chosenAgentTeam(agentTeamId, settings, message).agentTeamStrategy !== undefined,
+            ),
+          );
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    command: MessageDispatchCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
@@ -9298,6 +9318,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    // A sibling may have queued work after a step read its source. Compare under the thread
+    // lock, after receipt replay, including turns which have not started yet.
+    if (
+      command.expectedLatestRunId !== undefined &&
+      latestByOrdinal(projection.runs)?.id !== command.expectedLatestRunId
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: SESSION_CHANGED_BEFORE_DISPATCH,
+      });
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -9352,6 +9384,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
+        source.teamFlow !== undefined ||
         (source.status !== "interrupted" &&
           !(source.status === "failed" && limited?.class === "usage_limit")) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
@@ -9740,6 +9773,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (freshContext ||
         command.outputSchema !== undefined ||
         (yield* startsTeamStrategy(agentTeamId, command)))
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
+    // The server, not a provider, runs a team flow's turn, so nothing can join it.
+    const joinedRunId =
+      dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active"
+        ? dispatchMode.targetRunId
+        : undefined;
+    if (
+      joinedRunId !== undefined &&
+      projection.runs.find((run) => run.id === joinedRunId)?.teamFlowRun !== undefined
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -15100,7 +15144,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand && target !== undefined && isLiveRun(target)
-        ? (yield* startsTeamStrategy(
+        ? target.teamFlowRun !== undefined ||
+          (yield* startsTeamStrategy(
             queuedMessage.agentTeamId ?? projection.thread.agentTeamId ?? AGENT_TEAM_AUTO,
             queuedMessage,
           )) ||
@@ -15420,6 +15465,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: thread,
         });
       }
+    }
+  });
+
+  const dispatchTeamFlowApply = Effect.fn("Orchestrator.dispatchTeamFlowApply")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "team-flow.apply" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const refuse = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const projection = yield* loadProjectionForCommand(
+      command,
+      ["runs", "attempts", "runtimeRequests"],
+      { runIds: [command.runId], runtimeRequestStatuses: ["pending"] },
+    );
+    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    const state = run?.teamFlowRun;
+    if (run === undefined || state === undefined) {
+      return yield* refuse(`Run ${command.runId} does not run a team flow.`);
+    }
+    if (!isActiveRun(run) && command.input.type !== "settle" && command.input.type !== "stopped") {
+      return yield* refuse(`Run ${command.runId} is ${run.status}.`);
+    }
+    const now = yield* DateTime.now;
+    const transition = applyTeamFlowInput(state, command.input, DateTime.formatIso(now));
+    if (!transition.ok) return yield* refuse(transition.reason);
+    const {
+      nodes: [rootNode],
+    } = yield* loadProjectionForCommand(command, ["nodes"], {
+      nodeIds: run.rootNodeId === null ? [] : [run.rootNodeId],
+    });
+    const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
+      turnItemTypes: ["approval_request"],
+      turnItemRunIds: [run.id],
+    });
+    const emitEvent = emit(events, command);
+    for (const event of teamFlowRunEvents({
+      run,
+      rootNode,
+      attempt: projection.attempts.find((candidate) => candidate.id === run.activeAttemptId),
+      transition,
+      requests: projection.runtimeRequests.filter((request) =>
+        isTeamFlowApprovalRequestId(request.id),
+      ),
+      approvalItems: turnItems.filter(
+        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }> =>
+          item.type === "approval_request",
+      ),
+      nextOrdinal: yield* nextTurnItemOrdinal(projection),
+      now,
+    })) {
+      yield* emitEvent(event);
     }
   });
 
@@ -20013,6 +20113,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
         break;
+      case "team-flow.apply":
+        yield* dispatchTeamFlowApply(command, events);
+        break;
+      case "team-flow.control":
+        // A person's control arrives through ThreadMessageIntake, which sends what it allows.
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Team flow controls go through the thread's message intake.",
+        });
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
         break;

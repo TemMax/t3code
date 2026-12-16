@@ -8,11 +8,12 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { type ClaudeSettings, TextGenerationError } from "@t3tools/contracts";
+import { type ClaudeSettings, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { deepMerge } from "@t3tools/shared/Struct";
 
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
@@ -39,6 +40,7 @@ import {
 } from "../provider/Drivers/ClaudeHome.ts";
 import { readClaudeUserSettings } from "../provider/Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { normalizeClaudeTurnTokenUsage } from "../provider/ClaudeTurnTokenUsage.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 
@@ -76,6 +78,19 @@ function investigationSettings(
   });
   return deny.length > 0 ? { ...settings, permissions: { deny: [...new Set(deny)] } } : settings;
 }
+
+// Keep the configured account and model route when Claude skips the user's settings and CLAUDE.md.
+const TEAM_TEXT_PROVIDER_SETTINGS = new Set([
+  "env",
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh",
+  "forceLoginMethod",
+  "forceLoginOrgUUID",
+  "availableModels",
+  "modelOverrides",
+]);
 
 const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 // Claude Code before 2.0.63 exits with this on stderr; those runs retry without the flag.
@@ -125,6 +140,37 @@ function claudeErrorResult(stdout: string): string | undefined {
     .findLast((result) => result.length > 0);
 }
 
+/** The result and the number of distinct model responses in stream-json output. */
+function claudeStreamReport(lines: ReadonlyArray<string>) {
+  const responseIds = new Set<string>();
+  let result: { readonly [key: string]: unknown } | undefined;
+  for (const line of lines) {
+    const message = Option.getOrUndefined(decodeJsonOption(line));
+    if (!Predicate.isObject(message)) continue;
+    if (message.type === "result") result = message;
+    if (message.type !== "assistant" || !Predicate.isObject(message.message)) continue;
+    // One response streams a message per content block under the same id; CLI notices and
+    // API errors arrive from "<synthetic>".
+    const { id, model } = message.message;
+    if (typeof id === "string" && model !== "<synthetic>") responseIds.add(id);
+  }
+  return { result, requests: responseIds.size };
+}
+
+interface ClaudeProcessRequest {
+  readonly operation: TextGenerationOperations.Operation | "generateTeamFlowText";
+  readonly cwd: string;
+  readonly prompt: string;
+  /** An encoded JSON Schema; undefined lets the model answer in plain text. */
+  readonly jsonSchema: string | undefined;
+  readonly modelSelection: ModelSelection;
+  readonly attachments?: TextGenerationOperations.Request<Schema.Top>["attachments"];
+  readonly investigate?: TextGenerationOperations.Request<Schema.Top>["investigate"];
+  readonly timeoutMs?: number | undefined;
+  /** Print every message as stream-json, not only the result. */
+  readonly streamOutput?: boolean | undefined;
+}
+
 export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(function* (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
@@ -161,7 +207,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation,
+    operation: ClaudeProcessRequest["operation"],
     value: unknown,
     detail: string,
   ): Effect.Effect<string, TextGenerationError> =>
@@ -206,20 +252,17 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     return blocks;
   });
 
-  const runClaudeJson = Effect.fn("runClaudeJson")(function* <S extends Schema.Top>({
+  const runClaudeProcess = Effect.fn("runClaudeProcess")(function* ({
     operation,
     cwd,
     prompt,
-    outputSchema: outputSchemaJson,
+    jsonSchema: jsonSchemaStr,
     modelSelection,
     investigate,
     timeoutMs,
     attachments,
-  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
-    S["Type"],
-    TextGenerationError,
-    S["DecodingServices"] | Scope.Scope
-  > {
+    streamOutput = false,
+  }: ClaudeProcessRequest) {
     // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
     const titleDirectory = path.join(serverConfig.providerStatusCacheDir, "claude-title");
     const workingDirectory =
@@ -236,11 +279,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ...modelSelection,
       model: resolveClaudeModelSlug(catalog, modelSelection.model),
     };
-    const jsonSchemaStr = yield* encodeJsonForOperation(
-      operation,
-      toJsonSchemaObject(outputSchemaJson),
-      "Failed to encode structured output schema.",
-    );
     const caps = getClaudeCatalogModelCapabilities(catalog, resolvedModelSelection.model);
     const descriptors = getProviderOptionDescriptors({
       caps,
@@ -258,6 +296,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       resolvedEffort,
       resolvedModelSelection.model,
     );
+    if (
+      operation === "generateTeamFlowText" &&
+      rawEffortSelection !== undefined &&
+      (resolvedEffort !== rawEffortSelection || cliEffort === undefined)
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "This Claude model does not support the selected effort for a text-only step.",
+      });
+    }
     const ultracode = findDescriptor("ultracode")?.currentValue;
     const thinkingDescriptor = findDescriptor("thinking");
     const fastModeDescriptor = findDescriptor("fastMode");
@@ -279,16 +327,27 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
     );
+    const teamText = operation === "generateTeamFlowText";
+    const isolateSettings = investigate !== undefined || teamText;
+    const userSettings = isolateSettings
+      ? yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        )
+      : undefined;
     const settings = {
       ...(investigate
-        ? investigationSettings(
-            yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            ),
-            launchArgSettings,
-          )
-        : launchArgSettings),
+        ? investigationSettings(userSettings, launchArgSettings)
+        : teamText
+          ? deepMerge(
+              Object.fromEntries(
+                Object.entries(userSettings ?? {}).filter(([key]) =>
+                  TEAM_TEXT_PROVIDER_SETTINGS.has(key),
+                ),
+              ),
+              launchArgSettings ?? {},
+            )
+          : launchArgSettings),
       disableAllHooks: true,
       ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
       ...(fastMode ? { fastMode: true } : {}),
@@ -300,7 +359,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       "Failed to encode Claude CLI settings.",
     );
     // The user's settings can hold credentials; a file keeps them out of the process list.
-    const settingsArgument = investigate
+    const settingsArgument = isolateSettings
       ? yield* fileSystem
           .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
           .pipe(
@@ -332,16 +391,28 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     ) {
       const streamJson = withImages && imageStdin !== undefined;
       const stdin = streamJson ? imageStdin : prompt;
-      const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+      const managedMcpConfig = yield* hasClaudeManagedMcpConfig().pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
+      if (
+        (operation === "generateTeamFlowProposal" || operation === "generateTeamFlowText") &&
+        managedMcpConfig
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            "The editor assistant cannot isolate Claude from managed MCP servers. Choose another model.",
+        });
+      }
       const spawnCommand = yield* resolveSpawnCommand(
         claudeSettings.binaryPath || "claude",
         [
           "-p",
-          ...(streamJson
-            ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+          ...(streamJson ? ["--input-format", "stream-json"] : []),
+          ...(streamJson || streamOutput
+            ? ["--output-format", "stream-json", "--verbose"]
             : ["--output-format", "json"]),
-          "--json-schema",
-          jsonSchemaStr,
+          ...(jsonSchemaStr === undefined ? [] : ["--json-schema", jsonSchemaStr]),
           "--model",
           apiModelId,
           ...(cliEffort ? ["--effort", cliEffort] : []),
@@ -357,7 +428,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
-          ...(investigate ? ["--setting-sources", ""] : []),
+          ...(isolateSettings ? ["--setting-sources", ""] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
@@ -399,8 +470,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       );
 
       // stream-json prints one message per line and ends with the result message.
+      const messages = streamJson || streamOutput ? stdout.trim().split("\n") : [];
       return {
-        stdout: streamJson ? (stdout.trim().split("\n").at(-1) ?? "") : stdout,
+        stdout: streamJson || streamOutput ? (messages.at(-1) ?? "") : stdout,
+        messages,
         stderr,
         exitCode,
       };
@@ -415,7 +488,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         ),
       );
 
-    const rawStdout = yield* runClaudeAttempt(true).pipe(
+    return yield* runClaudeAttempt(true).pipe(
       // Text-only models (custom models behind Anthropic-compatible endpoints) reject image blocks.
       Effect.filterOrElse(
         (result) => result.exitCode === 0 || imageStdin === undefined,
@@ -431,12 +504,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
             ),
           ),
       ),
-      Effect.flatMap(({ stdout, stderr, exitCode }) => {
-        if (exitCode === 0) return Effect.succeed(stdout);
+      Effect.flatMap(({ stdout, messages, stderr, exitCode }) => {
+        if (exitCode === 0) return Effect.succeed({ result: stdout, messages });
         const stderrDetail = stderr.trim();
-        const stdoutDetail = stdout.trim();
+        // Streamed output carries the model's words; only an error result may reach the detail.
+        const stdoutDetail = streamOutput ? "" : stdout.trim();
         const detail =
-          claudeErrorResult(stdoutDetail) ??
+          claudeErrorResult(stdout.trim()) ??
           (stderrDetail.length > 0 ? stderrDetail : stdoutDetail);
         return Effect.fail(
           new TextGenerationError({
@@ -460,6 +534,18 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         }),
       ),
     );
+  });
+
+  const runClaudeJson = Effect.fn("runClaudeJson")(function* <S extends Schema.Top>(
+    request: TextGenerationOperations.Request<S>,
+  ): Effect.fn.Return<S["Type"], TextGenerationError, S["DecodingServices"] | Scope.Scope> {
+    const { operation, outputSchema: outputSchemaJson } = request;
+    const jsonSchema = yield* encodeJsonForOperation(
+      operation,
+      toJsonSchemaObject(outputSchemaJson),
+      "Failed to encode structured output schema.",
+    );
+    const { result: rawStdout } = yield* runClaudeProcess({ ...request, jsonSchema });
 
     const output = yield* decodeClaudeOutput(rawStdout).pipe(
       Effect.catchTags({
@@ -492,10 +578,63 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
   });
 
-  return TextGenerationOperations.fromRunner(
-    "ClaudeTextGeneration",
-    <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
-      Effect.scoped(runClaudeJson(request)),
-    { enforcesOutputSchema: true },
-  );
+  const generateTeamFlowText: NonNullable<ProviderTextGeneration["generateTeamFlowText"]> =
+    Effect.fn("ClaudeTextGeneration.generateTeamFlowText")(function* (input) {
+      const operation = "generateTeamFlowText";
+      const jsonSchema = yield* TextGenerationOperations.teamFlowTextSchemaJson(input.outputSchema);
+      const { result: lastMessage, messages } = yield* Effect.scoped(
+        runClaudeProcess({
+          operation,
+          cwd: input.cwd,
+          prompt: input.prompt,
+          jsonSchema,
+          modelSelection: input.modelSelection,
+          timeoutMs: input.timeoutMs,
+          streamOutput: true,
+        }),
+      );
+      const { result, requests } = claudeStreamReport(messages);
+      if (result === undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "Claude CLI returned unexpected output format.",
+        });
+      }
+      if (result.is_error === true) {
+        const detail = claudeErrorResult(lastMessage);
+        return yield* new TextGenerationError({
+          operation,
+          detail: detail ? `Claude CLI command failed: ${detail}` : "Claude CLI command failed.",
+        });
+      }
+      const text = yield* TextGenerationOperations.teamFlowTextReply(
+        "Claude",
+        jsonSchema === undefined
+          ? { text: result.result }
+          : { structured: result.structured_output },
+      );
+      const usage = TextGenerationOperations.teamFlowTextUsage(
+        normalizeClaudeTurnTokenUsage(
+          {
+            subtype: result.subtype === "success" ? "success" : "error_during_execution",
+            usage: result.usage,
+          },
+          false,
+          "completed",
+          [],
+          requests > 0 ? { requests } : {},
+        ),
+      );
+      return usage === undefined ? { text } : { text, usage };
+    });
+
+  return {
+    ...TextGenerationOperations.fromRunner(
+      "ClaudeTextGeneration",
+      <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
+        Effect.scoped(runClaudeJson(request)),
+      { enforcesOutputSchema: true, toolFree: true },
+    ),
+    generateTeamFlowText,
+  } satisfies ProviderTextGeneration;
 });

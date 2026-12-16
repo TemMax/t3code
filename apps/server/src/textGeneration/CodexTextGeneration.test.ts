@@ -65,6 +65,7 @@ interface FakeCodexInput {
   requireCanonicalOutputPath?: boolean;
   requireDaybreakOff?: boolean;
   cliProbeVersion?: string | null | undefined;
+  stdout?: string;
 }
 
 function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
@@ -86,6 +87,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requireDaybreakOff: input.requireDaybreakOff ?? false,
     cliProbeVersion: input.cliProbeVersion === undefined ? "0.174.0" : input.cliProbeVersion,
     stderr: input.stderr ?? null,
+    stdout: input.stdout ?? null,
     output: input.output,
     exitCode: input.exitCode ?? 0,
   });
@@ -212,6 +214,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         '  fail("stdin contained forbidden content", 4);',
         "}",
         'if (check.stderr !== null) process.stderr.write(check.stderr + "\\n");',
+        "if (check.stdout !== null) process.stdout.write(check.stdout);",
         'if (outputPath !== null) NodeFS.writeFileSync(outputPath, check.output + "\\n");',
         "process.exitCode = check.exitCode;",
         "",
@@ -391,6 +394,119 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             expect(result.title).toBe("Remove default shapes");
           }),
       ),
+  );
+
+  const teamFlowText = (
+    textGeneration: TextGeneration.TextGeneration["Service"],
+    input: {
+      readonly modelSelection?: ModelSelection;
+      readonly outputSchema?: Record<string, Schema.Json>;
+    } = {},
+  ) =>
+    textGeneration.generateTeamFlowText?.({
+      cwd: process.cwd(),
+      prompt: "Summarize the findings.",
+      modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+      ...input,
+    }) ?? Effect.die("Codex offers no team flow text replies");
+  const execEvents = (...events: ReadonlyArray<unknown>) =>
+    events.map((event) => `${JSON.stringify(event)}\n`).join("");
+
+  it.effect("answers a team step in plain text with tools off, its own effort and usage", () =>
+    withFakeCodexEnv(
+      {
+        output: "  Three findings, all fixed.  ",
+        stdout: execEvents(
+          { type: "thread.started", thread_id: "thread" },
+          { type: "item.completed", item: { type: "agent_message", text: "draft" } },
+          {
+            type: "turn.completed",
+            usage: { input_tokens: 1200, cached_input_tokens: 1000, output_tokens: 30 },
+          },
+        ),
+        cliVersion: "0.174.0",
+        requireArg:
+          '--config web_search="disabled" --config approval_policy="never" --config project_doc_max_bytes=0 --config developer_instructions="" --config features.memories=false --json --output-last-message',
+        forbidArg: "--output-schema",
+        forbidReasoningEffort: true,
+        stdinMustContain: "Summarize the findings.",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          expect(yield* teamFlowText(textGeneration)).toEqual({
+            text: "Three findings, all fixed.",
+            usage: { inputTokens: 1200, cachedInputTokens: 1000, outputTokens: 30 },
+          });
+        }),
+    ),
+  );
+
+  it.effect("returns a team step's structured reply as JSON with the chosen effort", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ decision: "approve" }),
+        requireArg: "--output-schema",
+        requireReasoningEffort: "high",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          expect(
+            yield* teamFlowText(textGeneration, {
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("codex"),
+                "gpt-5.4-mini",
+                [{ id: "reasoningEffort", value: "high" }],
+              ),
+              outputSchema: {
+                type: "object",
+                properties: { decision: { type: "string" } },
+                required: ["decision"],
+                additionalProperties: false,
+              },
+            }),
+          ).toEqual({ text: '{"decision":"approve"}' });
+        }),
+    ),
+  );
+
+  it.effect("refuses a team step whose model this account cannot run instead of substituting", () =>
+    withFakeCodexEnv(
+      {
+        output: "Should not run.",
+        models: ["gpt-6-astra"],
+        defaultModel: "gpt-6-astra",
+        exitCode: 99,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            teamFlowText(textGeneration, {
+              modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna"),
+            }),
+          );
+          expect(error.detail).toBe(
+            "Codex does not offer gpt-6-luna on this account. Choose another model.",
+          );
+        }),
+    ),
+  );
+
+  it.effect("keeps a failed team step's words out of the error but keeps Codex's reason", () =>
+    withFakeCodexEnv(
+      {
+        output: "",
+        stdout: execEvents(
+          { type: "item.completed", item: { type: "agent_message", text: "private draft" } },
+          { type: "turn.failed", error: { message: "Usage limit reached." } },
+        ),
+        exitCode: 1,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(teamFlowText(textGeneration));
+          expect(error.detail).toBe("Codex CLI command failed: Usage limit reached.");
+        }),
+    ),
   );
 
   it.effect("does not generate when Codex cannot list its MCP servers", () =>

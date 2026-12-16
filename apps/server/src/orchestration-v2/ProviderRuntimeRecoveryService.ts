@@ -2,6 +2,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
+  isTeamFlowApprovalRequestId,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -179,6 +180,30 @@ const cancelledItem = (
         completedAt: now,
         updatedAt: now,
       };
+
+/**
+ * A team flow run has no provider turn to lose: the team flow runtime goes on with it after a
+ * restart, so recovery leaves it, its approvals and its items alone.
+ */
+function withoutTeamFlowRuns(
+  projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+): ProjectionStore.ProjectionRuntimeRecoveryState {
+  const flowRunIds = new Set(
+    projection.runs.flatMap((run) => (run.teamFlowRun === undefined ? [] : [run.id])),
+  );
+  if (flowRunIds.size === 0) return projection;
+  const outside = (runId: RunId | null) => runId === null || !flowRunIds.has(runId);
+  return {
+    ...projection,
+    runs: projection.runs.filter((run) => !flowRunIds.has(run.id)),
+    attempts: projection.attempts.filter((attempt) => !flowRunIds.has(attempt.runId)),
+    nodes: projection.nodes.filter((node) => outside(node.runId)),
+    runtimeRequests: projection.runtimeRequests.filter(
+      (request) => !isTeamFlowApprovalRequestId(request.id),
+    ),
+    turnItems: projection.turnItems.filter((item) => outside(item.runId)),
+  };
+}
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -1205,7 +1230,12 @@ export const make = Effect.gen(function* () {
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            withoutTeamFlowRuns(projection),
+            trigger,
+            enabled,
+            stoppedThisPass,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
@@ -1294,7 +1324,7 @@ export const make = Effect.gen(function* () {
           )
             return;
           const run = restartContinuationRun(
-            yield* rewindUnacceptedRuns(projection),
+            yield* rewindUnacceptedRuns(withoutTeamFlowRuns(projection)),
             yield* DateTime.now,
           );
           if (!run) return;

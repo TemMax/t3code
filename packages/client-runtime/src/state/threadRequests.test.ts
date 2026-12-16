@@ -8,6 +8,7 @@ import {
   type ScopedThreadRef,
   NodeId,
   ProviderSessionId,
+  teamFlowApprovalRequestId,
   RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2ThreadProjection,
@@ -23,6 +24,7 @@ import {
   type PendingThreadRequests,
   derivePendingThreadRequests,
   approvalTextParts,
+  approvalsForRedirect,
   declinePendingApprovals,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
@@ -78,6 +80,16 @@ describe("declining approvals before sending", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps a team decision open when a new message redirects a provider", () => {
+    const gate = {
+      ...approval,
+      requestId: teamFlowApprovalRequestId("run", "confirm#1"),
+      supportsFeedback: true,
+    };
+    expect(approvalsForRedirect([gate])).toEqual([]);
+    expect(approvalsForRedirect([approval, gate, second])).toEqual([approval, second]);
+  });
 
   it("skips approvals the provider can no longer answer", async () => {
     const respond = vi.fn(async () => AsyncResult.success(undefined));

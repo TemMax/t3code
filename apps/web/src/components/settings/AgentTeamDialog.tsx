@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   ModelSelection,
   OrchestratorMcpTaskRole,
+  ProviderDriverKind,
   ProviderInstanceId,
   RuntimeMode,
   ServerProvider,
@@ -905,7 +906,7 @@ function MemberRow({
 }
 
 /** The permission modes the member's provider offers. */
-function memberModes(
+export function memberModes(
   providers: ReadonlyArray<ServerProvider>,
   instanceId: ProviderInstanceId | undefined,
 ): ReadonlyArray<RuntimeMode> {
@@ -977,12 +978,13 @@ function MemberModeField({
 }
 
 /** The provider, model and options picker, showing a model that can't run as it was saved. */
-function TeamModelField({
+export function TeamModelField({
   environmentId,
   label,
   selection,
   suggestedModel,
   hiddenModels,
+  drivers,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
@@ -990,13 +992,17 @@ function TeamModelField({
   readonly selection: ModelSelection | null;
   readonly suggestedModel?: string | undefined;
   readonly hiddenModels: "usable" | "unusable";
+  /** Offers only these providers' models. */
+  readonly drivers?: ReadonlyArray<ProviderDriverKind>;
   readonly onChange: (selection: ModelSelection) => void;
 }) {
   const gt = useGT();
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const entries = providerInstanceEntriesFor(providers, settings, null);
+  const entries = providerInstanceEntriesFor(providers, settings, null).filter(
+    (candidate) => drivers === undefined || drivers.includes(candidate.driverKind),
+  );
   const modelOptionsByInstance = getCustomModelOptionsByInstance(
     settings,
     providers,

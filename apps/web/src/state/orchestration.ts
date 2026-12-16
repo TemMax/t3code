@@ -13,3 +13,9 @@ export const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntim
   label: "environment-data:orchestration:thread-titles-read",
   tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
 });
+
+// The server takes this from a signed-in person only; `stop` is the run's ordinary Stop.
+export const teamFlowControl = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:orchestration:team-flow-control",
+  tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+});

@@ -148,6 +148,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         } as never);
 
         expect(verified.sessionId).toBe(bearer.sessionId);
+        expect(verified.person).toBeUndefined();
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
@@ -717,6 +718,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         expect(verified.scopes).toEqual(AuthAdministrativeClientScopes);
         expect(verified.subject).toBe("administrative-bootstrap");
+        expect(verified.person).toBe(true);
+
+        const upgrade = Effect.fnUntraced(function* (session: typeof verified) {
+          const ticket = yield* serverAuth.issueWebSocketTicket(session, { use: "rpc" });
+          return yield* serverAuth.authenticateWebSocketUpgrade(
+            {
+              method: "GET",
+              url: `/ws?orchestrationProtocol=2&wsTicket=${Redacted.value(ticket.ticket)}`,
+              headers: { host: "127.0.0.1:3773" },
+              cookies: {},
+            } as never,
+            "rpc",
+          );
+        });
+        expect((yield* upgrade(verified)).person).toBe(true);
+        const issued = yield* serverAuth.issueSession({
+          subject: "cli",
+          scopes: AuthAdministrativeClientScopes,
+        });
+        const cli = yield* serverAuth.authenticateHttpRequest(makeBearerRequest(issued.token));
+        expect((yield* upgrade(cli)).person).toBeUndefined();
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
@@ -989,6 +1011,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           key.sign({ method: "GET", url: socketUrl, token: Redacted.value(rpc.ticket), iat }),
         );
         expect(signed.sessionId).toBe(session.sessionId);
+        expect(signed.person).toBe(true);
 
         const wrongKey = yield* Effect.flip(
           upgrade(
