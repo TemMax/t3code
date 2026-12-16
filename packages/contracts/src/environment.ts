@@ -270,6 +270,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * each attempt's usage. Where absent, refuse to save or import a graph that uses them.
    */
   teamFlowExecution: Schema.optionalKey(Schema.Boolean),
+  teamFlowMigration: Schema.optionalKey(Schema.Boolean),
+  /** Team proposals read screenshots sent with the request. Where absent, send no `images`. */
+  teamFlowProposalImages: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */

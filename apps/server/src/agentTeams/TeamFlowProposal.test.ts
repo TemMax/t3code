@@ -115,6 +115,51 @@ const mapAgent = (
   agents: graph.agents.map((agent) => (agent.id === id ? change(agent) : agent)),
 });
 
+const PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const screenshot = (base64 = PNG_BASE64, extra: Record<string, unknown> = {}) => ({
+  type: "image" as const,
+  name: "../../screen.png",
+  mimeType: "image/jpeg",
+  sizeBytes: 1,
+  dataUrl: `data:image/jpeg;base64,${base64}`,
+  ...extra,
+});
+const padded = (bytes: number) => {
+  const png = Buffer.from(PNG_BASE64, "base64");
+  return Buffer.concat([png, Buffer.alloc(bytes - png.length)]).toString("base64");
+};
+
+it("reads a request's screenshots by their bytes, never their name, size or declared type", () => {
+  const decoded = TeamFlowProposal.decodeTeamFlowProposalImages(input({ images: [screenshot()] }));
+  assert.isTrue(decoded.ok);
+  const images = decoded.ok ? decoded.images : [];
+  assert.strictEqual(images[0]?.mimeType, "image/png");
+  assert.strictEqual(Buffer.from(images[0]!.bytes).toString("base64"), PNG_BASE64);
+  assert.deepEqual(TeamFlowProposal.decodeTeamFlowProposalImages(input()), {
+    ok: true,
+    images: [],
+  });
+
+  const oneMegabyteAndAHalf = padded(1.5 * 1024 * 1024);
+  const refused = [
+    [screenshot(Buffer.from("plain text, not pixels").toString("base64"))],
+    [screenshot(padded(2 * 1024 * 1024 + 3))],
+    [1, 2, 3].map(() => screenshot(oneMegabyteAndAHalf)),
+    [screenshot(PNG_BASE64, { dataUrl: "https://example.com/screen.png" })],
+  ].map((images) => TeamFlowProposal.decodeTeamFlowProposalImages(input({ images })));
+  assert.deepEqual(
+    refused.map((result) => (result.ok ? "ok" : result.error.detail)),
+    [
+      "Image 1 is not a PNG, JPEG, GIF or WebP image.",
+      "Image 1 is larger than 2 MB.",
+      "The images total more than 4 MB.",
+      "Image 1 could not be read.",
+    ],
+  );
+  assert.throws(() => input({ images: [1, 2, 3, 4, 5].map(() => screenshot()) }));
+});
+
 it("accepts a valid change, keeps canvas positions and leaves the input untouched", () => {
   const request = input();
   const before = JSON.stringify(request);
@@ -741,6 +786,69 @@ it.layer(layerRunners)("TeamFlowProposals", (it) => {
       ),
   );
 
+  it.effect(
+    "shows Claude a proposal's screenshots as image blocks on stdin and never answers without them",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const platform = yield* HostProcess.Platform;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-team-flow-claude-" });
+          const fixture = yield* path.fromFileUrl(
+            new URL("../textGeneration/testing/ClaudeTextGeneration.fixture.mjs", import.meta.url),
+          );
+          const binary = writeFakeCli({
+            directory: path.join(dir, "bin"),
+            name: "claude",
+            platform,
+            source: yield* fs.readFileString(fixture),
+          });
+          const attempts = path.join(dir, "image-attempts.log");
+          const generation = (extra: Record<string, string>) =>
+            makeClaudeTextGeneration(
+              decodeClaudeSettings({ binaryPath: binary }),
+              {
+                ...process.env,
+                T3_FAKE_CLAUDE_OUTPUT: `${JSON.stringify({
+                  type: "result",
+                  structured_output: reply(undefined, "The screenshot shows the review step."),
+                })}\n`,
+                T3_FAKE_CLAUDE_EXPECTED_TOOLS: "",
+                T3_FAKE_CLAUDE_ARGS_MUST_CONTAIN: "--input-format stream-json",
+                T3_FAKE_CLAUDE_ARGS_MUST_NOT_CONTAIN: PNG_BASE64.slice(0, 24),
+                T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"${PNG_BASE64}"}}`,
+                T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: process.cwd(),
+                ...extra,
+              },
+              Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+            );
+          const snapshot = providerSnapshot(claude, "claudeAgent", SYNTHETIC_CLAUDE_STANDARD_MODEL);
+          const request = input({ images: [screenshot()] });
+
+          const proposal = yield* propose(request).pipe(
+            Effect.provide(serviceLayer([fakeInstance(snapshot, yield* generation({}))])),
+          );
+          assert.deepEqual(proposal, { explanation: "The screenshot shows the review step." });
+
+          const rejecting = yield* generation({
+            T3_FAKE_CLAUDE_IMAGE_REJECTION: "image input is not supported by this model",
+            T3_FAKE_CLAUDE_IMAGE_ATTEMPT_LOG: attempts,
+            // A text-only retry would pass every other check and answer.
+            T3_FAKE_CLAUDE_ARGS_MUST_CONTAIN: "--tools",
+            T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: "twice at most",
+          });
+          const error = yield* propose(request).pipe(
+            Effect.flip,
+            Effect.provide(serviceLayer([fakeInstance(snapshot, rejecting)])),
+          );
+          assert.strictEqual(error.reason, "failed");
+          assert.notInclude(error.detail, PNG_BASE64.slice(0, 24));
+          assert.strictEqual((yield* fs.readFileString(attempts)).trim(), "image");
+        }),
+      ),
+  );
+
   it.effect("turns off Codex's shell and other tools for a proposal only", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -789,6 +897,82 @@ it.layer(layerRunners)("TeamFlowProposals", (it) => {
           "--ephemeral",
         ])
           assert.include(args, flag);
+      }),
+    ),
+  );
+
+  it.effect("gives Codex a proposal's screenshots as server-named files it removes after", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-team-flow-codex-" });
+        const runLog = path.join(dir, "run.json");
+        const binary = writeFakeCli({
+          directory: path.join(dir, "bin"),
+          name: "codex",
+          source: [
+            'import * as NodeFS from "node:fs";',
+            "const args = process.argv.slice(2);",
+            'if (args.includes("--version")) { console.log("codex-cli 0.177.0"); process.exit(0); }',
+            'if (args.includes("mcp")) { process.stdout.write("[]"); process.exit(0); }',
+            "const chunks = [];",
+            "for await (const chunk of process.stdin) chunks.push(chunk);",
+            "const images = args.flatMap((arg, index) => args[index - 1] === '--image' ? [arg] : []);",
+            `NodeFS.writeFileSync(${JSON.stringify(runLog)}, JSON.stringify({`,
+            "  args,",
+            "  images: images.map((file) => ({ file, data: NodeFS.readFileSync(file).toString('base64') })),",
+            "  stdin: Buffer.concat(chunks).toString('utf8'),",
+            "}));",
+            "if (process.env.T3_FAKE_CODEX_FAIL) { process.stderr.write('boom\\n'); process.exit(1); }",
+            'const output = args[args.indexOf("--output-last-message") + 1];',
+            `NodeFS.writeFileSync(output, ${JSON.stringify(JSON.stringify(reply(undefined, "I see the canvas.")))});`,
+          ].join("\n"),
+        });
+        const snapshot = providerSnapshot(codex, "codex", "gpt-5.5");
+        const request = input({
+          modelSelection: { instanceId: codex, model: "gpt-5.5" },
+          images: [screenshot(), screenshot()],
+        });
+        const instance = (environment: NodeJS.ProcessEnv) =>
+          makeCodexTextGeneration(
+            decodeCodexSettings({ binaryPath: binary }),
+            environment,
+            Effect.succeed({ models: snapshot.models, version: "0.177.0" }),
+          ).pipe(Effect.map((generation) => serviceLayer([fakeInstance(snapshot, generation)])));
+        const readRun = Effect.gen(function* () {
+          const logged: {
+            args: ReadonlyArray<string>;
+            images: ReadonlyArray<{ file: string; data: string }>;
+            stdin: string;
+          } = JSON.parse(yield* fs.readFileString(runLog));
+          assert.deepEqual(
+            logged.images.map((image) => [path.basename(image.file), image.data]),
+            [
+              ["image-1.png", PNG_BASE64],
+              ["image-2.png", PNG_BASE64],
+            ],
+          );
+          // Several values follow `--image`; the prompt's "-" comes after another flag.
+          assert.deepEqual(logged.args.slice(-3, -2), ["--output-last-message"]);
+          assert.notInclude(logged.args.join(" "), PNG_BASE64.slice(0, 24));
+          assert.notInclude(logged.stdin, PNG_BASE64.slice(0, 24));
+          assert.include(logged.stdin, "twice at most");
+          for (const image of logged.images) assert.isFalse(yield* fs.exists(image.file));
+          assert.isFalse(yield* fs.exists(path.dirname(logged.images[0]!.file)));
+        });
+
+        const answered = yield* propose(request).pipe(Effect.provide(yield* instance(process.env)));
+        assert.deepEqual(answered, { explanation: "I see the canvas." });
+        yield* readRun;
+
+        const error = yield* propose(request).pipe(
+          Effect.flip,
+          Effect.provide(yield* instance({ ...process.env, T3_FAKE_CODEX_FAIL: "1" })),
+        );
+        assert.strictEqual(error.reason, "failed");
+        assert.notInclude(error.detail, PNG_BASE64.slice(0, 24));
+        yield* readRun;
       }),
     ),
   );

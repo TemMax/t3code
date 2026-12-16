@@ -28,24 +28,24 @@ Pick an option next to the model. Your choice applies to this thread starting wi
 
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
-- **A team**: the agent leads, and delegates by role to the models you saved for the team.
+- **An existing team without a version** lets the lead delegate by role to the models you saved.
 - **A team graph** runs the steps you drew in the order you chose. See [Team graphs](#team-graphs).
 
 Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. A named team finishes its current task. A team graph stops when it next tries to start an agent step. Your teams and thread selections are saved for when you turn the feature back on.
 
 ### Create your first team
 
-On web or desktop, you can start in a chat while writing a message.
+On web or desktop, choose **New team** in the chat's team menu or in **Settings → Agent teams**. This opens the [graph editor](#create-a-team-graph). Give the team a name, check the lead model and add the steps you want. Choose **Publish**, then select the team next to the model in chat.
 
-1. Open the team menu next to the model. Choose **Implement a spec** or **Complex debugging**, or start from scratch.
-2. Check the roles and models. Both templates keep your current model as lead. If a suggested model and effort are missing or available on several accounts, choose which model to use.
-3. Choose **Create and use**. Your draft stays in the composer until you send it. This thread now uses the team. Other threads keep their own choices.
+### Edit an existing team
 
-Go to **Settings → Agent teams** on web or desktop to edit the team or create more.
+Choose **Edit graph** in the selected team's chat menu or next to its name under **Saved teams**. A team you made with the earlier form opens as a graph automatically. Required members run in parallel after the lead's first step. Other members are available for the lead to call up to twice each. If the team used the chat's model as lead, check the suggested model before publishing.
 
-You can also choose a specific lead model. The composer selects it when you pick the team, and you can change it later.
+Opening a team leaves it unchanged. The first publication turns its entry into version 1. New chats can pick that graph. Chats already using the original team keep working as before until you choose the versioned team there. To make an independent team instead, choose **Duplicate as a new team** in the editor.
 
-### Choose when a member helps
+### How older teams choose members
+
+On environments that only support the earlier form, **New team** still opens that form. The following settings apply to those teams and to chats still using an original team.
 
 By default, the lead brings in members as needed. It can answer a quick question on its own, ask a researcher to find missing information, or bring in a reviewer once a change is ready.
 
@@ -61,7 +61,7 @@ Open a member's **Details** to adjust how the lead uses that role.
 
 If a member marked **Always involve** doesn't finish its part, T3 Code shows an **Agent team incomplete** warning. This check covers participation only. You can ask the lead for the missing work. Nothing restarts automatically.
 
-### How the team works
+### How the original team works
 
 - A member always runs on its saved model and options. The agent cannot change them, so an `@model` mention does not override the team. The member's permissions are the narrowest of its own, the thread's, and what the agent asked for.
 - A role the team lacks, a deleted team, or an unavailable model is refused. T3 Code never substitutes another model.
@@ -81,7 +81,7 @@ Good to know:
 
 ## Use a skill for one task
 
-A team works without a skill. To offer a workflow such as `orchestration:multi-model`, add a skill in the team editor. Select an installed skill or type its exact name without `$`. The lead's provider must offer it in the thread's project. Saving a team doesn't install or run the skill.
+A team can offer a workflow such as `orchestration:multi-model` as a shortcut. An existing shortcut stays optional when you publish the team as a graph. To set up a shortcut in the earlier form, add a skill in the team editor. Select an installed skill or type its exact name without `$`. The lead's provider must offer it in the thread's project. Saving a team doesn't install or run the skill.
 
 1. Pick the team next to the model on web, desktop, or mobile.
 2. Open the team menu again and choose the skill, for example **Use Multi-model**. Its full name appears at the start of your draft. Keep it first and add your request, or remove it from the same menu.
@@ -103,11 +103,8 @@ Team graphs use the same **Enable agent teams** switch, which is off by default.
 
 On web or desktop, open **Settings → Agent teams**. Your graphs are listed under **Saved teams**.
 
-1. Choose **New team** and a starting point.
-   - **Starter team** answers questions in chat. For code changes, it builds first, then tests and reviews in parallel.
-   - **From scratch** is one agent that works on the message and answers.
-   - **Copy a named team** creates an independent graph from a team you already use. The original stays as it is.
-2. Check the model for each agent and change any you want before publishing.
+1. Choose **New team** to open a graph with one agent that works on the message and answers. For a starting example, choose **Templates**. The **Starter team** answers questions in chat. For code changes, it builds first, then tests and reviews in parallel.
+2. Give the team a name and check the model for each agent. When a role template's suggested model is unavailable, the editor starts with the lead model for that role.
 3. Edit the graph on the canvas. Drag steps, connect them, and select a step or connection to change it in the side panel. **Simulate** shows which path the team takes with choices you make. No model runs and nothing is sent.
 4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Unpublished changes live only in this window. On desktop, choose **Keep Editing** when prompted to keep the draft. Automatic updates wait until you publish or discard it.
 
@@ -177,7 +174,7 @@ Only a person signed in to T3 Code with permission to run commands on this machi
 
 If T3 Code stops or restarts while a script runs, the step fails and the script isn't run again on its own. Retry it to be asked again.
 
-Choose how the steps work together.
+Select a step and open one of its **Connections** to change the destination. Choose **Add a connection** to keep the current route and add another.
 
 - **Next** hands the result on. Several from one step run in parallel, and a step waits for all that ran.
 - A **Router** step picks exactly one branch by its label.
@@ -192,6 +189,8 @@ An agent can run several steps. Editing it changes every step it runs. To change
 ### Ask the editor to change the graph
 
 In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step first to ask about that step only.
+
+To show the editor an example, attach a screenshot with the paperclip, paste it or drop it in the message box. Describe what you want to change. You can include up to four images. Only that request sends the images to the model.
 
 When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, the proposal is marked out of date. Ask again using the new draft.
 
@@ -240,7 +239,7 @@ On web or desktop, choose **Review in the editor** on a finished run to ask the 
 
 ### Limits and compatibility
 
-- Your named teams keep working as before, even one with the same name as a graph.
+- Archiving the published graph takes it out of the team menu for new chats. Choose **Restore** in **Saved teams** to offer it again.
 - A run allows up to 128 agent turns and script attempts combined, including retries. It can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
 - People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
 - On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.

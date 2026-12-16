@@ -255,12 +255,12 @@ export interface TeamFlowLabels {
 /** A graph with one agent that works on the message and answers: where a team from scratch starts. */
 export function blankTeamFlow(
   name: string,
-  model: ModelSelection,
+  model: ModelSelection | null,
   labels: TeamFlowLabels,
 ): TeamFlow {
   return {
     name,
-    agents: [{ id: "lead", name: labels.lead, modelSelection: model }],
+    agents: model ? [{ id: "lead", name: labels.lead, modelSelection: model }] : [],
     entry: "start",
     nodes: [
       { id: "start", name: labels.start, kind: "start", position: { x: 0, y: 0 } },
@@ -268,8 +268,7 @@ export function blankTeamFlow(
         id: "work",
         name: labels.work,
         kind: "agent",
-        agentId: "lead",
-        context: "thread",
+        ...(model ? { agentId: "lead", context: "thread" as const } : {}),
         icon: "bot",
         tone: "blue",
         position: { x: 0, y: 132 },
@@ -278,8 +277,7 @@ export function blankTeamFlow(
         id: "output",
         name: labels.output,
         kind: "output",
-        agentId: "lead",
-        context: "thread",
+        ...(model ? { agentId: "lead", context: "thread" as const } : {}),
         icon: "check-check",
         tone: "green",
         position: { x: 0, y: 264 },
@@ -293,9 +291,9 @@ export function blankTeamFlow(
 }
 
 /**
- * A named team as a graph, for an explicit independent copy: the lead works on the message, members
+ * A named team as a graph: the lead works on the message, members
  * it always involves run after it in parallel, the others take subtasks it hands them, and the
- * lead answers. The named team itself stays as it is.
+ * lead answers.
  */
 export function teamFlowOfAgentTeam(
   team: AgentTeam,
@@ -326,7 +324,7 @@ export function teamFlowOfAgentTeam(
     kind: "agent" as const,
     agentId: member.role,
     context: "fresh" as const,
-    ...(member.useWhen === undefined ? {} : { task: member.useWhen }),
+    ...(member.required || member.useWhen === undefined ? {} : { task: member.useWhen }),
     icon: "bot",
     tone: member.required ? ("purple" as const) : ("muted" as const),
   });

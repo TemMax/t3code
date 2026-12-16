@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import {
   AgentTeamStrategySkill,
   isTextOnlyTeamFlowAgent,
@@ -21,6 +22,7 @@ import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CopyIcon,
   LinkIcon,
@@ -52,6 +54,7 @@ import {
   agentUses,
   applyLinkedAgentUpdate,
   connect,
+  connectionChoices,
   detachAgent,
   hasTextOnlyEffects,
   importAgent,
@@ -101,6 +104,7 @@ export interface TeamFlowInspectorProps {
   readonly environmentId: EnvironmentId;
   /** The team being edited, so its own agents aren't offered for import. */
   readonly flowId: string | null;
+  readonly migratingTeamId: string | undefined;
   readonly graph: TeamFlow;
   readonly subflowId: string | null;
   readonly selection: TeamFlowSelection;
@@ -314,6 +318,7 @@ function useKindLabels() {
 function TeamPanel({
   environmentId,
   flowId,
+  migratingTeamId,
   graph,
   subflowId,
   issues,
@@ -421,11 +426,11 @@ function TeamPanel({
                 <li key={agent.id} className="flex items-center gap-1">
                   <button
                     type="button"
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent"
+                    className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     onClick={() => onSelect({ type: "agent", id: agent.id })}
                   >
                     <span className="grid min-w-0 flex-1">
-                      <span className="truncate text-sm">{agent.name}</span>
+                      <span className="truncate text-sm font-medium">{agent.name}</span>
                       <span
                         className={cn(
                           "truncate text-xs",
@@ -443,6 +448,10 @@ function TeamPanel({
                     {agent.origin?.kind === "link" ? (
                       <LinkIcon aria-label={gt`Linked to another team`} className="size-3.5" />
                     ) : null}
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground rtl:rotate-180"
+                    />
                   </button>
                   {uses.length === 0 && !readOnly ? (
                     <Button
@@ -463,6 +472,7 @@ function TeamPanel({
             <AgentSources
               environmentId={environmentId}
               flowId={flowId}
+              migratingTeamId={migratingTeamId}
               onEdit={onEdit}
               onSelect={onSelect}
             />
@@ -508,11 +518,13 @@ function TeamPanel({
 function AgentSources({
   environmentId,
   flowId,
+  migratingTeamId,
   onEdit,
   onSelect,
 }: {
   readonly environmentId: EnvironmentId;
   readonly flowId: string | null;
+  readonly migratingTeamId: string | undefined;
   readonly onEdit: TeamFlowInspectorProps["onEdit"];
   readonly onSelect: TeamFlowInspectorProps["onSelect"];
 }) {
@@ -526,7 +538,9 @@ function AgentSources({
       ),
     ) ?? [];
   const sources = catalog.filter((flow) => flow.id !== flowId);
-  const legacy = settings.agentTeams;
+  const legacy = unmigratedAgentTeams(settings.agentTeams, catalog).filter(
+    (team) => team.id !== migratingTeamId,
+  );
   const [source, setSource] = useState<string>("");
   const pickedFlow = sources.find((flow) => `flow:${flow.id}` === source);
   const pickedTeam = legacy.find((team) => `team:${team.id}` === source);
@@ -576,7 +590,7 @@ function AgentSources({
             <SelectTrigger
               size="sm"
               aria-label={gt`Add an agent from another team`}
-              className="min-w-0 flex-1"
+              className="min-w-0 flex-1 basis-60"
             >
               <SelectValue />
             </SelectTrigger>
@@ -720,11 +734,8 @@ function NodePanel({
   const problemText = useEditProblemText();
   const models = useTeamFlowModels(environmentId);
   const executionSupported = useTeamFlowExecutionSupported(environmentId);
-  const connectId = useId();
   const scope = scopeOf(graph, subflowId);
   const node = scope?.nodes.find((candidate) => candidate.id === nodeId);
-  const [target, setTarget] = useState("");
-  const [kind, setKind] = useState<TeamFlowEdgeKind>("next");
   if (scope === undefined || node === undefined)
     return (
       <div className="p-3 text-sm text-muted-foreground">
@@ -768,10 +779,7 @@ function NodePanel({
   const outgoing = scope.edges
     .map((edge, index) => ({ edge, index }))
     .filter(({ edge }) => edge.from === node.id);
-  const targets = scope.nodes.filter(
-    (candidate) => candidate.id !== node.id && candidate.kind !== "start",
-  );
-  const edgeKinds: ReadonlyArray<TeamFlowEdgeKind> = ["next", "return", "consult", "delegate"];
+  const choices = connectionChoices(scope, node, agent);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader
@@ -1024,103 +1032,64 @@ function NodePanel({
           />
         ) : null}
 
-        <section className="grid gap-1.5" aria-label={gt`Connections from ${{ step: node.name }}`}>
-          <h4 className="text-xs font-medium text-muted-foreground">
-            <T>Connections</T>
-          </h4>
-          {outgoing.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              <T>Nothing follows this step yet.</T>
-            </p>
-          ) : (
-            <ul className="grid gap-1">
-              {outgoing.map(({ edge, index }) => {
-                const to = scope.nodes.find((candidate) => candidate.id === edge.to);
-                return (
-                  <li key={`${edge.kind}-${edge.to}`}>
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-start text-sm hover:bg-accent"
-                      onClick={() => onSelect({ type: "edge", index })}
-                    >
-                      <span className="min-w-0 flex-1 truncate">
-                        {labels.edge(edge.kind)} → {to?.name ?? edge.to}
-                      </span>
-                      {edge.when === undefined ? null : (
-                        <Badge variant="outline" size="sm">
-                          {edge.when}
-                        </Badge>
-                      )}
-                      {edge.limit === undefined ? null : (
-                        <Badge variant="warning" size="sm">
-                          ×{edge.limit}
-                        </Badge>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {readOnly || node.kind === "output" || targets.length === 0 ? null : (
-            <div className="grid gap-1.5" role="group" aria-labelledby={connectId}>
-              <span id={connectId} className="sr-only">
-                <T>Add a connection</T>
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Select
-                  items={edgeKinds.map((value) => ({ value, label: labels.edge(value) }))}
-                  value={kind}
-                  onValueChange={(value) => (value === null ? undefined : setKind(value))}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Kind of connection`} className="w-auto">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {edgeKinds.map((value) => (
-                      <SelectItem key={value} value={value}>
-                        {labels.edge(value)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                <Select
-                  items={[
-                    { value: "", label: gt`Choose a step…` },
-                    ...targets.map((candidate) => ({ value: candidate.id, label: candidate.name })),
-                  ]}
-                  value={target}
-                  onValueChange={(value) => setTarget(value ?? "")}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Connect to`} className="min-w-0 flex-1">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="">{gt`Choose a step…`}</SelectItem>
-                    {targets.map((candidate) => (
-                      <SelectItem key={candidate.id} value={candidate.id}>
-                        {candidate.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={target === ""}
-                  onClick={() => {
-                    onEdit?.((current) => connect(current, subflowId, node.id, target, kind));
-                    setTarget("");
-                  }}
-                >
-                  <PlusIcon aria-hidden />
-                  <T context="verb, adds a connection between steps">Connect</T>
-                </Button>
-              </div>
-            </div>
-          )}
-        </section>
+        {node.kind === "output" && outgoing.length === 0 && choices.length === 0 ? null : (
+          <section
+            className="grid min-w-0 gap-2"
+            aria-label={gt`Connections from ${{ step: node.name }}`}
+          >
+            <h4 className="text-xs font-medium text-muted-foreground">
+              <T>Connections</T>
+            </h4>
+            {outgoing.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Nothing follows this step yet.</T>
+              </p>
+            ) : (
+              <ul className="grid gap-1">
+                {outgoing.map(({ edge, index }) => {
+                  const to = scope.nodes.find((candidate) => candidate.id === edge.to);
+                  return (
+                    <li key={`${edge.kind}-${edge.to}`}>
+                      <button
+                        type="button"
+                        className="group flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-start text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={() => onSelect({ type: "edge", index })}
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          <span className="text-muted-foreground">{labels.edge(edge.kind)} →</span>{" "}
+                          <span className="font-medium">{to?.name ?? edge.to}</span>
+                        </span>
+                        {edge.when === undefined ? null : (
+                          <Badge variant="outline" size="sm">
+                            {edge.when}
+                          </Badge>
+                        )}
+                        {edge.limit === undefined ? null : (
+                          <Badge variant="warning" size="sm">
+                            ×{edge.limit}
+                          </Badge>
+                        )}
+                        <ChevronRightIcon
+                          aria-hidden
+                          className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground rtl:rotate-180"
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {onEdit && (
+              <AddConnection
+                key={node.id}
+                choices={choices}
+                onConnect={(target, kind) =>
+                  onEdit((current) => connect(current, subflowId, node.id, target, kind))
+                }
+              />
+            )}
+          </section>
+        )}
 
         {readOnly || node.kind === "start" ? null : (
           <div className="grid justify-items-start gap-1">
@@ -1605,6 +1574,134 @@ function LinkedAgent({
   );
 }
 
+function ConnectionTarget({
+  targets,
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly targets: ReadonlyArray<TeamFlowNode>;
+  readonly value: string;
+  readonly disabled?: boolean;
+  readonly onChange: (id: string) => void;
+}) {
+  const gt = useGT();
+  const items = targets.map((candidate) => ({ value: candidate.id, label: candidate.name }));
+  return (
+    <Select
+      items={items}
+      value={value || null}
+      disabled={disabled ?? false}
+      onValueChange={(next) => {
+        if (next !== null) onChange(next);
+      }}
+    >
+      <SelectTrigger size="sm" aria-label={gt`Connect to`} className="min-w-0 w-full">
+        <SelectValue placeholder={gt`Choose a step…`} />
+      </SelectTrigger>
+      <SelectPopup>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
+function AddConnection({
+  choices,
+  onConnect,
+}: {
+  readonly choices: ReturnType<typeof connectionChoices>;
+  readonly onConnect: (to: string, kind: TeamFlowEdgeKind) => void;
+}) {
+  const gt = useGT();
+  const labels = useKindLabels();
+  const connectId = useId();
+  const [kind, setKind] = useState<TeamFlowEdgeKind | null>(null);
+  const [target, setTarget] = useState("");
+  const choice = choices.find((item) => item.kind === kind);
+  const first = choices[0];
+  if (!first) return null;
+  if (!choice)
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="justify-self-start"
+        onClick={() => {
+          setTarget("");
+          setKind(first.kind);
+        }}
+      >
+        <PlusIcon aria-hidden />
+        <T>Add a connection</T>
+      </Button>
+    );
+  const destination = choice.targets.find((candidate) => candidate.id === target);
+  return (
+    <div
+      className="grid min-w-0 gap-2 rounded-lg border p-2.5"
+      role="group"
+      aria-labelledby={connectId}
+    >
+      <span id={connectId} className="text-sm font-medium">
+        <T>Add a connection</T>
+      </span>
+      {choices.length > 1 ? (
+        <Select
+          items={choices.map((item) => ({ value: item.kind, label: labels.edge(item.kind) }))}
+          value={choice.kind}
+          onValueChange={(value) => {
+            if (value !== null) {
+              setTarget("");
+              setKind(value);
+            }
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Kind of connection`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup>
+            {choices.map((item) => (
+              <SelectItem key={item.kind} value={item.kind}>
+                {labels.edge(item.kind)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      ) : (
+        <span className="text-xs text-muted-foreground">{labels.edge(choice.kind)}</span>
+      )}
+      <ConnectionTarget
+        targets={choice.targets}
+        value={destination?.id ?? ""}
+        onChange={setTarget}
+      />
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button type="button" variant="ghost" size="sm" onClick={() => setKind(null)}>
+          <T>Cancel</T>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={!destination}
+          onClick={() => {
+            if (!destination) return;
+            onConnect(destination.id, choice.kind);
+            setKind(null);
+          }}
+        >
+          <T context="verb, adds a connection between steps">Connect</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function EdgePanel({
   graph,
   subflowId,
@@ -1625,7 +1722,21 @@ function EdgePanel({
   const readOnly = onEdit === undefined;
   const from = scope.nodes.find((node) => node.id === edge.from);
   const to = scope.nodes.find((node) => node.id === edge.to);
-  const kinds: ReadonlyArray<TeamFlowEdgeKind> = ["next", "return", "consult", "delegate"];
+  const choices = from
+    ? connectionChoices(
+        scope,
+        from,
+        graph.agents.find((agent) => agent.id === from.agentId),
+        edge,
+      )
+    : [];
+  const targets = choices.find((choice) => choice.kind === edge.kind)?.targets ?? [];
+  const kinds = choices
+    .filter(
+      (choice) =>
+        choice.kind === edge.kind || choice.targets.some((target) => target.id === edge.to),
+    )
+    .map((choice) => choice.kind);
   const bounded = edge.kind !== "next";
   const labeled = edge.kind === "return" || (edge.kind === "next" && from?.kind === "router");
   const limits = Array.from({ length: TEAM_FLOW_LIMITS.edgeLimit }, (_, position) => position + 1);
@@ -1637,11 +1748,19 @@ function EdgePanel({
         backLabel={gt`Back`}
       />
       <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-3">
+        <Field label={<T>Connect to</T>}>
+          <ConnectionTarget
+            targets={targets}
+            value={edge.to}
+            disabled={readOnly || targets.length < 2}
+            onChange={(to) => onEdit?.((current) => updateEdge(current, subflowId, index, { to }))}
+          />
+        </Field>
         <Field label={<T>Kind</T>}>
           <Select
             items={kinds.map((value) => ({ value, label: labels.edge(value) }))}
             value={edge.kind}
-            disabled={readOnly}
+            disabled={readOnly || kinds.length < 2}
             onValueChange={(value) =>
               value === null
                 ? undefined

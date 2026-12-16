@@ -135,12 +135,20 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+/** An image the server decoded and checked; its type comes from its bytes, never from a client. */
+export interface TextGenerationImage {
+  readonly mimeType: string;
+  readonly bytes: Uint8Array;
+}
+
 export interface TeamFlowProposalGenerationInput {
   /** An empty folder: the assistant reads nothing of the project. */
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;
   timeoutMs?: number | undefined;
+  /** Shown to the model as images; a model that cannot read them fails the request. */
+  images?: ReadonlyArray<TextGenerationImage> | undefined;
 }
 
 /** `graph` is the proposed team as a JSON string, empty when the reply changes nothing. */
@@ -149,7 +157,10 @@ export interface TeamFlowProposalGenerationResult {
   graph: string;
 }
 
-export interface TeamFlowTextGenerationInput extends TeamFlowProposalGenerationInput {
+export interface TeamFlowTextGenerationInput extends Omit<
+  TeamFlowProposalGenerationInput,
+  "images"
+> {
   /** A JSON Schema whose root is an object; absent asks for a plain-text reply. */
   outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
 }

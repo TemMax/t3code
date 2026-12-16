@@ -264,7 +264,7 @@ import {
   ComposerAttachmentFileList,
   ComposerAttachmentMediaRow,
   ComposerFilePreviewDialog,
-  ComposerQueuedAttachmentRow,
+  ComposerAttachmentRow,
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
@@ -4859,7 +4859,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               {!isComposerCollapsedMobile &&
                 activeEditingQueuedAttachments !== null &&
                 activeEditingQueuedAttachments.length > 0 && (
-                  <ComposerQueuedAttachmentRow
+                  <ComposerAttachmentRow
                     attachments={activeEditingQueuedAttachments}
                     onRemove={onRemoveEditingQueuedAttachment}
                   />

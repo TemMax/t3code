@@ -1,5 +1,10 @@
+import { offeredTeamSkill } from "@t3tools/client-runtime/providerSkills";
 import { useAtomValue } from "@effect/atom-react";
-import { latestTeamFlowPick, pickableTeamFlows } from "@t3tools/client-runtime/team-flows";
+import {
+  latestTeamFlowPick,
+  pickableTeamFlows,
+  unmigratedAgentTeams,
+} from "@t3tools/client-runtime/team-flows";
 import {
   type AgentTeam,
   AuthSettingsWriteScope,
@@ -109,6 +114,7 @@ export interface ComposerAgentTeam {
   readonly onSelect: (agentTeamId: string) => void;
   /** This connection may save one more team here. */
   readonly canCreate: boolean;
+  readonly graphEditor: boolean;
   /** Ready-made teams to start from. Empty on a server that doesn't keep all of their fields. */
   readonly templates: ReadonlyArray<AgentTeamTemplate>;
   readonly creation: ComposerAgentTeamCreation | null;
@@ -212,10 +218,7 @@ export function useComposerAgentTeam(input: {
   const flowsOn = teamFlowsEnabled(config);
   const catalog = useTeamFlowCatalog(environmentId, flowsOn);
   const choice = resolveAgentTeamChoice(selectedId, config, catalog);
-  const skillName =
-    choice.kind === "team" && config?.environment.capabilities.agentTeamStrategies === true
-      ? choice.team.strategySkill
-      : undefined;
+  const skillName = offeredTeamSkill(config, selectedId, catalog) ?? undefined;
   // Read here, so the team controls don't render again on every keystroke.
   const skillAdded = useComposerDraftStore(
     (store) =>
@@ -261,12 +264,13 @@ export function useComposerAgentTeam(input: {
       ? m(msg("Some members' models aren't available now."))
       : null;
 
-  const options = (enabled && config ? config.settings.agentTeams : []).map((team) => ({
+  const teams = enabled && config ? config.settings.agentTeams : [];
+  const options = unmigratedAgentTeams(teams, catalog).map((team) => ({
     team,
     disabledReason: leadBlockReason(team),
     warning: memberWarning(team),
   }));
-  const namedIds = new Set(options.map((option) => option.team.id));
+  const namedIds = new Set(teams.map((team) => team.id));
   const pinned = choice.kind === "flow" ? choice.status : null;
   const flowOptions: ReadonlyArray<ComposerTeamFlowOption> = flowsOn
     ? [
@@ -370,7 +374,7 @@ export function useComposerAgentTeam(input: {
     enabled &&
     supported &&
     canWriteSettings &&
-    config.settings.agentTeams.length < MAX_AGENT_TEAMS &&
+    (flowsOn || config.settings.agentTeams.length < MAX_AGENT_TEAMS) &&
     !(config.managedPolicy && isManagedSettingPath(config.managedPolicy, "agentTeams"));
   const onCreate = useStableCallback((template: AgentTeamTemplate | null) => {
     if (input.disabled || !canCreate) return;
@@ -409,6 +413,7 @@ export function useComposerAgentTeam(input: {
     disabled: input.disabled,
     onSelect,
     canCreate,
+    graphEditor: flowsOn,
     templates:
       config?.environment.capabilities.agentTeamStrategies === true ? AGENT_TEAM_TEMPLATES : [],
     creation,

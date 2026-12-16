@@ -20,6 +20,8 @@ import {
   type TeamFlowRunEvidenceStep,
   type TeamFlowUsage,
 } from "@t3tools/contracts";
+import type { TextGenerationImage } from "@t3tools/provider-core/server/textGeneration";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
@@ -31,6 +33,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import { parseBase64DataUrl } from "../imageMime.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -179,6 +182,45 @@ export function checkTeamFlowProposalInput(
   if (input.evidence !== undefined && input.graph === undefined)
     return fail("invalid-input", "A run review needs the graph that ran.");
   return undefined;
+}
+
+/**
+ * The request's screenshots as checked bytes. Only the bytes count: the name, id and declared
+ * size or type come from the client, and an error names an image by its place, never its data.
+ */
+export function decodeTeamFlowProposalImages(
+  input: Pick<TeamFlowProposalInput, "images">,
+):
+  | { readonly ok: true; readonly images: ReadonlyArray<TextGenerationImage> }
+  | { readonly ok: false; readonly error: TeamFlowProposalError } {
+  const uploads = input.images ?? [];
+  const limits = TEAM_FLOW_PROPOSAL_LIMITS;
+  const invalid = (detail: string) => ({
+    ok: false as const,
+    error: fail("invalid-input", detail),
+  });
+  if (uploads.length > limits.images)
+    return invalid(`Attach up to ${limits.images} images to one request.`);
+  const images: TextGenerationImage[] = [];
+  let total = 0;
+  for (const [index, upload] of uploads.entries()) {
+    const label = `Image ${index + 1}`;
+    const parsed = parseBase64DataUrl(upload.dataUrl);
+    if (parsed === null) return invalid(`${label} could not be read.`);
+    const padding = parsed.base64.endsWith("==") ? 2 : parsed.base64.endsWith("=") ? 1 : 0;
+    // Checked before decoding, so an oversized upload is never copied into memory again.
+    const size = (parsed.base64.length / 4) * 3 - padding;
+    if (size > limits.imageBytes)
+      return invalid(`${label} is larger than ${limits.imageBytes / (1024 * 1024)} MB.`);
+    total += size;
+    if (total > limits.totalImageBytes)
+      return invalid(`The images total more than ${limits.totalImageBytes / (1024 * 1024)} MB.`);
+    const bytes = new Uint8Array(Buffer.from(parsed.base64, "base64"));
+    const mimeType = imageMimeTypeFromBytes(bytes);
+    if (mimeType === null) return invalid(`${label} is not a PNG, JPEG, GIF or WebP image.`);
+    images.push({ mimeType, bytes });
+  }
+  return { ok: true, images };
 }
 
 /** Models a proposal may give its agents: those in the request, and nothing it invents. */
@@ -474,6 +516,8 @@ export const make = Effect.gen(function* () {
       return yield* fail("forbidden", "Agent teams are turned off in this environment.");
     const invalid = checkTeamFlowProposalInput(input);
     if (invalid !== undefined) return yield* invalid;
+    const decoded = decodeTeamFlowProposalImages(input);
+    if (!decoded.ok) return yield* decoded.error;
 
     const selection = input.modelSelection;
     const instance = yield* registry.getInstance(selection.instanceId);
@@ -518,6 +562,7 @@ export const make = Effect.gen(function* () {
       prompt: buildTeamFlowProposalPrompt(input),
       modelSelection: selection,
       timeoutMs: PROPOSAL_TIMEOUT_MS,
+      ...(decoded.images.length === 0 ? {} : { images: decoded.images }),
     }).pipe(Effect.mapError((cause) => fail("failed", cause.detail)));
     const checked = checkTeamFlowProposalReply(
       input,

@@ -13,6 +13,7 @@ import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
 import type {
   ProviderTextGeneration,
+  TextGenerationImage,
   TeamFlowTextGenerationInput,
   TeamFlowTextUsage,
 } from "./textGeneration.ts";
@@ -121,6 +122,8 @@ export interface Request<S extends Schema.Top> {
   readonly outputSchema: S;
   readonly modelSelection: ModelSelection;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  /** Images held in memory; unlike stored attachments, a runner never answers without them. */
+  readonly images?: ReadonlyArray<TextGenerationImage> | undefined;
   /** Bounds the model's answer; a runner that times it itself excludes its provider's startup. */
   readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
   /** Investigate cwd with read-only tools across turns; fail if the runner cannot guarantee read-only access. */
@@ -365,6 +368,7 @@ export function fromRunner(
       outputSchema: TeamFlowProposalOutput,
       modelSelection: input.modelSelection,
       timeoutMs: input.timeoutMs,
+      images: input.images,
     });
   });
 

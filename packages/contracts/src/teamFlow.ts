@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { AgentTeamStrategySkill, ThreadAgentTeamId, type AgentTeam } from "./agentTeam.ts";
+import { AgentTeam, AgentTeamId, AgentTeamStrategySkill, ThreadAgentTeamId } from "./agentTeam.ts";
 import {
   IsoDateTime,
   NonNegativeInt,
@@ -272,6 +272,7 @@ export type TeamFlow = typeof TeamFlow.Type;
 
 export const TeamFlowVersion = Schema.Struct({
   id: TeamFlowId,
+  migratedFrom: Schema.optionalKey(AgentTeamId),
   version: PositiveInt,
   publishedAt: IsoDateTime,
   graph: TeamFlow,
@@ -289,6 +290,8 @@ export type TeamFlowVersionInfo = typeof TeamFlowVersionInfo.Type;
 /** What the catalog shows of a team: no instructions, models or steps. */
 export const TeamFlowSummary = Schema.Struct({
   id: TeamFlowId,
+  /** Existing threads keep this named team's settings. New threads use the graph. */
+  migratedFrom: Schema.optionalKey(AgentTeamId),
   name: Name,
   /** The latest version. */
   version: PositiveInt,
@@ -1193,6 +1196,8 @@ export type TeamFlowGetInput = typeof TeamFlowGetInput.Type;
  */
 export const TeamFlowPublishInput = Schema.Struct({
   graph: TeamFlow,
+  /** Only on the first publish. Reject a draft based on a changed or removed team. */
+  migrateFrom: Schema.optionalKey(AgentTeam),
   id: Schema.optionalKey(TeamFlowId),
   expectedVersion: Schema.optionalKey(PositiveInt),
   formatVersion: TeamFlowReaderFormatVersion,

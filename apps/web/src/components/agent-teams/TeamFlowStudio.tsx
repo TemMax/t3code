@@ -166,6 +166,9 @@ export function TeamFlowStudio({
   const session = useTeamFlowDraft(draftKey);
   const models = useTeamFlowModels(environmentId);
   const executionSupported = useTeamFlowExecutionSupported(environmentId);
+  const migrationSupported =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .teamFlowMigration === true;
   const problemText = useEditProblemText();
   const publishCommand = useAtomCommand(serverEnvironment.publishTeamFlow, {
     reportFailure: false,
@@ -190,7 +193,9 @@ export function TeamFlowStudio({
     return nodeId === undefined ? null : { type: "node", id: nodeId };
   });
   const [subflowId, setSubflowId] = useState<string | null>(null);
-  const [pane, setPane] = useState<PaneMode>("chat");
+  const [pane, setPane] = useState<PaneMode>(
+    session?.base === null && !session.proposal && !session.chat.length ? "settings" : "chat",
+  );
   const [paneOpen, setPaneOpen] = useState(true);
   const [paneWidth, setPaneWidth] = useState(rememberedPaneWidth);
   const [compareSide, setCompareSide] = useState<"before" | "after">("after");
@@ -241,9 +246,11 @@ export function TeamFlowStudio({
     managedReason ??
     (!canPublish || !canWriteSettings
       ? gt`This connection can't change teams on this environment.`
-      : archived
-        ? gt`This team is archived. Restore it to edit.`
-        : undefined);
+      : session.migration && !migrationSupported
+        ? gt`Update T3 Code on this environment to publish this team as a graph.`
+        : archived
+          ? gt`This team is archived. Restore it to edit.`
+          : undefined);
   const proposal = session.proposal;
   const seed = seedRequest ?? session.review?.request;
   const comparing = proposal !== null;
@@ -470,6 +477,7 @@ export function TeamFlowStudio({
       environmentId,
       input: {
         graph: session.draft,
+        ...(session.migration && { migrateFrom: session.migration }),
         ...(session.flowId === null
           ? {}
           : { id: session.flowId, expectedVersion: expectedVersion ?? 1 }),
@@ -621,24 +629,32 @@ export function TeamFlowStudio({
   const paneTabs = (
     <ToggleGroup
       aria-label={gt`Side panel`}
+      className="w-full"
+      size="default"
       value={[pane === "simulation" ? "chat" : pane]}
       onValueChange={(values) => {
         const next = values[0];
         if (next === "chat" || next === "settings" || next === "history") setPane(next);
       }}
     >
-      <ToggleGroupItem value="chat" size="xs">
-        <MessageSquareTextIcon aria-hidden />
-        <T context="the team editor's chat tab">Chat</T>
+      <ToggleGroupItem value="chat" className="min-w-0 flex-auto">
+        <MessageSquareTextIcon aria-hidden className="hidden @min-[19rem]/pane-tabs:block" />
+        <span className="truncate">
+          <T context="the team editor's chat tab">Chat</T>
+        </span>
       </ToggleGroupItem>
-      <ToggleGroupItem value="settings" size="xs">
-        <SlidersHorizontalIcon aria-hidden />
-        <T context="the team editor's settings tab">Settings</T>
+      <ToggleGroupItem value="settings" className="min-w-0 flex-auto">
+        <SlidersHorizontalIcon aria-hidden className="hidden @min-[19rem]/pane-tabs:block" />
+        <span className="truncate">
+          <T context="the team editor's settings tab">Settings</T>
+        </span>
       </ToggleGroupItem>
       {session.flowId === null ? null : (
-        <ToggleGroupItem value="history" size="xs">
-          <HistoryIcon aria-hidden />
-          <T context="the team editor's versions tab">Versions</T>
+        <ToggleGroupItem value="history" className="min-w-0 flex-auto">
+          <HistoryIcon aria-hidden className="hidden @min-[19rem]/pane-tabs:block" />
+          <span className="truncate">
+            <T context="the team editor's versions tab">Versions</T>
+          </span>
         </ToggleGroupItem>
       )}
     </ToggleGroup>
@@ -651,7 +667,7 @@ export function TeamFlowStudio({
       role="region"
       aria-label={gt`Team editor: ${{ team: session.draft.name }}`}
     >
-      <header className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
         <Button
           type="button"
           size="icon-sm"
@@ -663,7 +679,7 @@ export function TeamFlowStudio({
         </Button>
         <button
           type="button"
-          className="min-w-0 max-w-64 truncate rounded-md px-1.5 py-1 text-sm font-semibold hover:bg-accent"
+          className="min-w-0 max-w-64 truncate rounded-md px-1.5 py-1 text-sm font-semibold hover:bg-accent @max-2xl:max-w-[45%]"
           onClick={() => {
             setSubflowId(null);
             openSettingsFor(null);
@@ -671,8 +687,8 @@ export function TeamFlowStudio({
         >
           {session.draft.name}
         </button>
-        <Badge variant="outline">{versionLabel}</Badge>
-        {dirty && session.base !== null ? (
+        {session.migration ? null : <Badge variant="outline">{versionLabel}</Badge>}
+        {dirty && (session.base !== null || session.migration) ? (
           <Badge variant="info">
             <T context="unpublished changes to a team">Draft</T>
           </Badge>
@@ -716,12 +732,15 @@ export function TeamFlowStudio({
             <Redo2Icon aria-hidden />
           </Button>
         </div>
+        <span className="basis-full @2xl:hidden" aria-hidden />
         <Menu>
           <MenuTrigger
             render={<Button type="button" size="sm" variant="outline" disabled={!editable} />}
           >
             <PlusIcon aria-hidden />
-            <T context="verb, adds a step to a team graph">Add step</T>
+            <span className="@max-sm:sr-only">
+              <T context="verb, adds a step to a team graph">Add step</T>
+            </span>
           </MenuTrigger>
           <MenuPopup align="end">
             {(
@@ -854,6 +873,7 @@ export function TeamFlowStudio({
             )}
           </MenuPopup>
         </Menu>
+        <span className="flex-1 @2xl:hidden" aria-hidden />
         <Button
           type="button"
           size="sm"
@@ -874,7 +894,9 @@ export function TeamFlowStudio({
           }}
         >
           <FlaskConicalIcon aria-hidden />
-          <T context="verb, walks through a team graph locally">Simulate</T>
+          <span className="@max-md:sr-only">
+            <T context="verb, walks through a team graph locally">Simulate</T>
+          </span>
         </Button>
         <Button
           type="button"
@@ -889,7 +911,12 @@ export function TeamFlowStudio({
         <Button
           type="button"
           size="sm"
-          disabled={!dirty || readOnlyReason !== undefined || publishing || comparing}
+          disabled={
+            (!dirty && session.base !== null) ||
+            readOnlyReason !== undefined ||
+            publishing ||
+            comparing
+          }
           onClick={() => void publish(session.base?.version)}
         >
           {publishing ? <Spinner size="sm" /> : null}
@@ -920,6 +947,13 @@ export function TeamFlowStudio({
             </Button>
           ) : null}
         </p>
+      ) : session.migration ? (
+        <p
+          className="shrink-0 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
+          role="note"
+        >
+          <T>Publish to use this graph in new chats. Existing chats keep their team.</T>
+        </p>
       ) : newer ? (
         <p
           className="flex items-center gap-2 border-b bg-info/8 px-3 py-1.5 text-xs text-info-foreground"
@@ -941,7 +975,13 @@ export function TeamFlowStudio({
 
       <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
         <TeamFlowCanvas
-          className="h-[26rem] shrink-0 @3xl:h-auto @3xl:flex-1"
+          className={cn(
+            "min-h-0 min-w-0 flex-1",
+            paneOpen &&
+              (pane === "chat"
+                ? "max-h-[clamp(7rem,100%_-_24rem,42%)] @3xl:max-h-none"
+                : "max-h-[47%] @3xl:max-h-none"),
+          )}
           graph={shownGraph}
           subflowId={subflowId}
           viewKey={previewing ? `v${preview}` : comparing ? `proposal-${proposal.id}` : ""}
@@ -1053,7 +1093,7 @@ export function TeamFlowStudio({
         {/* Collapsed, the panel stays mounted so the chat keeps its text and request. */}
         <aside
           className={cn(
-            "flex min-h-[28rem] min-w-0 flex-1 flex-col border-t @3xl:min-h-0 @3xl:w-(--pane) @3xl:flex-none @3xl:border-t-0",
+            "flex min-h-0 min-w-0 flex-1 flex-col border-t @3xl:w-(--pane) @3xl:flex-none @3xl:border-t-0",
             !paneOpen && "hidden",
           )}
           style={{ "--pane": `${paneWidth}px` } as CSSProperties}
@@ -1071,7 +1111,7 @@ export function TeamFlowStudio({
               }}
             />
           ) : (
-            <div className="flex items-center gap-1.5 border-b px-2 py-1.5">{paneTabs}</div>
+            <div className="@container/pane-tabs shrink-0 border-b px-3 py-2">{paneTabs}</div>
           )}
           {/* Another tab only hides the chat; unmounting it would abort its request. */}
           <div className={cn("flex min-h-0 flex-1 flex-col", pane !== "chat" && "hidden")}>
@@ -1097,6 +1137,7 @@ export function TeamFlowStudio({
             <TeamFlowInspector
               environmentId={environmentId}
               flowId={session.flowId}
+              migratingTeamId={session.migration?.id}
               graph={shownGraph}
               subflowId={subflowId}
               selection={selection}

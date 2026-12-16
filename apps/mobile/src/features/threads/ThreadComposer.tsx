@@ -802,7 +802,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const teamConfig =
     queuedEdit === null && offersAgentTeams(props.serverConfig) ? props.serverConfig : null;
-  const teamSkill = offeredTeamSkill(teamConfig, agentTeamId);
+  const teamSkill = offeredTeamSkill(teamConfig, agentTeamId, teamFlows);
   const pinnedFlow =
     teamConfig === null || teamBlockReason !== null
       ? undefined

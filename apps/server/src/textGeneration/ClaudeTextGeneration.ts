@@ -165,6 +165,7 @@ interface ClaudeProcessRequest {
   readonly jsonSchema: string | undefined;
   readonly modelSelection: ModelSelection;
   readonly attachments?: TextGenerationOperations.Request<Schema.Top>["attachments"];
+  readonly images?: TextGenerationOperations.Request<Schema.Top>["images"];
   readonly investigate?: TextGenerationOperations.Request<Schema.Top>["investigate"];
   readonly timeoutMs?: number | undefined;
   /** Print every message as stream-json, not only the result. */
@@ -261,6 +262,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     investigate,
     timeoutMs,
     attachments,
+    images = [],
     streamOutput = false,
   }: ClaudeProcessRequest) {
     // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
@@ -372,7 +374,23 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     // `claude -p` accepts images only as content blocks of a stream-json user message.
     const apiModelId = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
-    const imageBlocks = textOnlyModels.has(apiModelId) ? [] : yield* readImageBlocks(attachments);
+    if (images.length > 0 && textOnlyModels.has(apiModelId)) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "This Claude model cannot read images. Choose another model.",
+      });
+    }
+    const imageBlocks = [
+      ...(textOnlyModels.has(apiModelId) ? [] : yield* readImageBlocks(attachments)),
+      ...images.map((image) => ({
+        type: "image" as const,
+        source: {
+          type: "base64" as const,
+          media_type: image.mimeType,
+          data: Buffer.from(image.bytes).toString("base64"),
+        },
+      })),
+    ];
     const imageStdin =
       imageBlocks.length > 0
         ? `${yield* encodeJsonForOperation(
@@ -490,8 +508,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     return yield* runClaudeAttempt(true).pipe(
       // Text-only models (custom models behind Anthropic-compatible endpoints) reject image blocks.
+      // A request's own images are what it asks about, so it never answers without them.
       Effect.filterOrElse(
-        (result) => result.exitCode === 0 || imageStdin === undefined,
+        (result) => result.exitCode === 0 || imageStdin === undefined || images.length > 0,
         (imageResult) =>
           runClaudeAttempt(false).pipe(
             Effect.tap((result) =>

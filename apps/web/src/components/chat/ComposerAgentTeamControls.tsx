@@ -8,11 +8,13 @@ import {
   TriangleAlertIcon,
   UserIcon,
   UsersIcon,
+  WorkflowIcon,
   XIcon,
 } from "lucide-react";
 import { lazy, type ReactNode, Suspense } from "react";
 
 import { AUTO_AGENT_TEAM_ID, SOLO_AGENT_TEAM_ID } from "../../agentTeams";
+import { useOpenTeamGraph } from "../agent-teams/useOpenTeamGraph";
 import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import {
   Menu,
@@ -213,7 +215,9 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
       {supported ? (
         <>
           <MenuSeparator />
-          {!agentTeam.canCreate ? null : options.length === 0 && flowOptions.length === 0 ? (
+          {!agentTeam.canCreate ? null : agentTeam.graphEditor ? (
+            <TeamGraphItems agentTeam={agentTeam} />
+          ) : options.length === 0 && flowOptions.length === 0 ? (
             <MenuGroup>
               <MenuGroupLabel>
                 <T>Try a team</T>
@@ -233,7 +237,10 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
               </MenuSubPopup>
             </MenuSub>
           )}
-          {agentTeam.canCreate && options.length === 0 && flowOptions.length === 0 ? null : (
+          {!agentTeam.graphEditor &&
+          agentTeam.canCreate &&
+          options.length === 0 &&
+          flowOptions.length === 0 ? null : (
             <MenuItem
               onClick={() =>
                 void navigate({
@@ -249,6 +256,38 @@ export function ComposerAgentTeamSection({ agentTeam }: { readonly agentTeam: Co
         </>
       ) : null}
     </div>
+  );
+}
+
+function TeamGraphItems({ agentTeam }: { readonly agentTeam: ComposerAgentTeam }) {
+  const navigate = useNavigate();
+  const openGraph = useOpenTeamGraph(agentTeam.environmentId);
+  const { choice } = agentTeam;
+  const current =
+    choice.kind === "flow"
+      ? choice.status.summary
+      : choice.kind === "team"
+        ? (agentTeam.flowOptions.find(({ summary }) => summary.migratedFrom === choice.team.id)
+            ?.summary ?? choice.team)
+        : undefined;
+  const open = async (edit: boolean) => {
+    if (await openGraph(edit ? current : undefined)) {
+      void navigate({ to: "/settings/agent-teams", search: { machine: agentTeam.environmentId } });
+    }
+  };
+  return (
+    <>
+      {current && (
+        <MenuItem disabled={agentTeam.disabled} onClick={() => void open(true)}>
+          <WorkflowIcon aria-hidden />
+          <T>Edit graph</T>
+        </MenuItem>
+      )}
+      <MenuItem disabled={agentTeam.disabled} onClick={() => void open(false)}>
+        <PlusIcon aria-hidden />
+        <T>New team</T>
+      </MenuItem>
+    </>
   );
 }
 

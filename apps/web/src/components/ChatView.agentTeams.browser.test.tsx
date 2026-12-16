@@ -43,6 +43,8 @@ import {
   editTeamFlowDraft,
   ensurePublishedDraft,
   getTeamFlowDraft,
+  isTeamFlowDraftDirty,
+  namedTeamDraftKey,
   openTeamFlowStudio,
   teamFlowDraftKey,
 } from "./agent-teams/teamFlowDrafts";
@@ -988,6 +990,134 @@ describe("Team studio", () => {
     expect(page.getByRole("button", { name: "Import", exact: true }).elements()).toEqual([]);
   });
 
+  it("edits a named team directly as one graph, keeps its draft and publishes once", async () => {
+    const source = { ...crew, strategySkill: "orchestration:ship" };
+    await using _environment = await install([source], true, { versions: [published] });
+    const { app, router } = await openApp(`/settings/agent-teams?machine=${ENVIRONMENT_ID}`);
+    await using _app = app;
+    const key = namedTeamDraftKey(ENVIRONMENT_ID, crew.id);
+    const overlay = Object.getOwnPropertyDescriptor(navigator, "windowControlsOverlay");
+    Object.defineProperty(navigator, "windowControlsOverlay", {
+      configurable: true,
+      value: Object.assign(new EventTarget(), {
+        visible: true,
+        getTitlebarAreaRect: () => new DOMRect(0, 0, window.innerWidth, 52),
+      }),
+    });
+    try {
+      const edit = page.getByRole("button", { name: "Edit Feature crew" });
+      await edit.click();
+      await expect.element(step("Careful reviewer")).toBeVisible();
+      const initial = getTeamFlowDraft(key)!;
+      expect(initial.draft.agents[0]?.modelSelection).toEqual(lead);
+      expect(initial.draft.agents[0]?.skills).toBeUndefined();
+      expect(isTeamFlowDraftDirty(initial)).toBe(false);
+      const region = studio().element().getBoundingClientRect();
+      expect(region.top).toBeGreaterThanOrEqual(52 + 12);
+      expect(region.left).toBeGreaterThanOrEqual(32);
+      await studio().getByLabelText("Add an agent from another team").click();
+      await expect.element(page.getByRole("option", { name: /Review crew/ })).toBeVisible();
+      await expect
+        .element(page.getByRole("option", { name: "Feature crew" }))
+        .not.toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+      await expect
+        .element(studio().getByRole("button", { name: "Publish", exact: true }))
+        .toBeEnabled();
+      await studio().getByLabelText("Team name").fill("Updated crew");
+      await userEvent.keyboard("{Tab}");
+      await studio().getByRole("button", { name: "Close the editor" }).click();
+      await edit.click();
+      await expect.element(studio().getByLabelText("Team name")).toHaveValue("Updated crew");
+      await studio().getByRole("button", { name: "Publish", exact: true }).click();
+      await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+      await studio().getByRole("button", { name: "Close the editor" }).click();
+      await expect.element(page.getByRole("button", { name: "Open Updated crew" })).toBeVisible();
+      expect(edit.elements()).toEqual([]);
+      expect(getTeamFlowDraft(key)).toBeUndefined();
+      await router.navigate({ href: `/${ENVIRONMENT_ID}/${fourth.id}` });
+      await teamChip("Auto").click();
+      expect(page.getByRole("menuitemradio", { name: /Feature crew/ }).elements()).toEqual([]);
+      await expect.element(page.getByRole("menuitemradio", { name: /Updated crew/ })).toBeVisible();
+      await page.getByRole("menuitemradio", { name: /Updated crew/ }).click();
+      await teamChip("Updated crew v1").click();
+      await page.getByRole("menuitem", { name: "Edit graph" }).click();
+      await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeDisabled();
+    } finally {
+      if (overlay) Object.defineProperty(navigator, "windowControlsOverlay", overlay);
+      else Reflect.deleteProperty(navigator, "windowControlsOverlay");
+      useComposerDraftStore
+        .getState()
+        .releaseAgentTeam(scopeThreadRef(ENVIRONMENT_ID, fourth.id), teamFlowPick("flow-2", 1));
+      openTeamFlowStudio(null);
+      discardTeamFlowDraft(key);
+      discardTeamFlowDraft(teamFlowDraftKey(ENVIRONMENT_ID, "flow-2"));
+    }
+  });
+
+  it("opens a new graph in one click from settings and from the chat menu", async () => {
+    await using _environment = await install([], true, { versions: [] });
+    const { app, router } = await openApp(`/settings/agent-teams?machine=${ENVIRONMENT_ID}`);
+    await using _app = app;
+    for (const entry of ["settings", "chat"]) {
+      if (entry === "chat") {
+        await router.navigate({ href: `/${ENVIRONMENT_ID}/${fourth.id}` });
+        await teamChip("Auto").click();
+        await page.getByRole("menuitem", { name: "New team", exact: true }).click();
+      } else {
+        await page.getByRole("button", { name: "New team", exact: true }).click();
+      }
+      await expect.element(step("Work on it")).toBeVisible();
+      await expect.element(studio().getByLabelText("Team name")).toBeVisible();
+      if (entry === "settings") {
+        await studio().getByRole("button", { name: "Close the editor" }).click();
+        await expect.element(studio()).not.toBeInTheDocument();
+        expect(page.getByRole("button", { name: "Open New team" }).elements()).toEqual([]);
+        continue;
+      }
+      await studio().getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Discard this draft" }).click();
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+      await expect.element(studio()).not.toBeInTheDocument();
+    }
+  });
+
+  it("opens the current link from Message and only asks for a destination when adding another", async () => {
+    await using _app = await installStudio({ versions: [published] });
+    await openCrew();
+    await studio().getByRole("button", { name: "Settings", exact: true }).click();
+    await step("Message").click();
+    const links = studio().getByRole("region", { name: "Connections from Message" });
+    const destination = studio().getByRole("combobox", { name: "Connect to" });
+    const linksFromMessage = () =>
+      getTeamFlowDraft(teamFlowDraftKey(ENVIRONMENT_ID, published.id))!
+        .draft.edges.filter((edge) => edge.from === "start")
+        .map((edge) => edge.to);
+    await expect.element(links.getByRole("button", { name: "Next → Build" })).toBeVisible();
+    await expect.element(destination).not.toBeInTheDocument();
+    await links.getByRole("button", { name: "Next → Build" }).click();
+    await expect.element(destination).toHaveTextContent("Build");
+    await destination.click();
+    await page.getByRole("option", { name: "Review", exact: true }).click();
+    expect(linksFromMessage()).toEqual(["review"]);
+    await studio().getByRole("button", { name: "Back", exact: true }).click();
+    await links.getByRole("button", { name: "Add a connection" }).click();
+    await destination.click();
+    await expect
+      .element(page.getByRole("option", { name: "Review", exact: true }))
+      .not.toBeInTheDocument();
+    await page.getByRole("option", { name: "Build", exact: true }).click();
+    await links.getByRole("button", { name: "Connect", exact: true }).click();
+    expect(linksFromMessage()).toEqual(["review", "build"]);
+    await expect.element(destination).not.toBeInTheDocument();
+    await links.getByRole("button", { name: "Add a connection" }).click();
+    await step("Review").click();
+    await expect.element(destination).not.toBeInTheDocument();
+    await studio().getByRole("button", { name: "Undo", exact: true }).click();
+    await studio().getByRole("button", { name: "Undo", exact: true }).click();
+    expect(linksFromMessage()).toEqual(["build"]);
+  });
+
   it("changes a model for one step or for every step of its agent, then publishes a version", async () => {
     expect(validateTeamFlow(studioTeam)).toEqual([]);
     await using _app = await installStudio({ versions: [published] });
@@ -1091,6 +1221,38 @@ describe("Team studio", () => {
       await userEvent.keyboard("{Enter}");
     };
 
+    const editor = studio().getByLabelText("Request for the team editor");
+    const screenshot = new File(
+      [
+        Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+          ),
+          (char) => char.charCodeAt(0),
+        ),
+      ],
+      "design.png",
+      { type: "image/png" },
+    );
+    const transfer = new DataTransfer();
+    transfer.items.add(screenshot);
+    await expect.element(studio().getByRole("button", { name: "Attach images" })).toBeVisible();
+    const pasteImage = () =>
+      editor
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }),
+        );
+    pasteImage();
+    await expect.element(studio().getByRole("img", { name: "design.png" })).toBeVisible();
+    await studio().getByRole("button", { name: "Remove design.png" }).click();
+    await expect.element(studio().getByRole("img", { name: "design.png" })).not.toBeInTheDocument();
+    editor
+      .element()
+      .dispatchEvent(
+        new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }),
+      );
+    await expect.element(studio().getByRole("button", { name: "Remove design.png" })).toBeVisible();
     await ask("Add a security review");
     await expect
       .element(studio().getByText("Added a security review after the review."))
@@ -1102,6 +1264,16 @@ describe("Team studio", () => {
     // The assistant gets the draft, the models it may give an agent, and the model the person
     // picked; nothing about a run, since none is being reviewed.
     expect(inputs[0]).toMatchObject({ request: "Add a security review", graph: studioTeam });
+    expect(inputs[0]?.images).toMatchObject([
+      {
+        name: "design.png",
+        mimeType: "image/png",
+        dataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+      },
+    ]);
+    await expect
+      .element(studio().getByRole("button", { name: "Remove design.png" }))
+      .not.toBeInTheDocument();
     expect(inputs[0]).not.toHaveProperty("proposal");
     expect(inputs[0]).not.toHaveProperty("evidence");
     expect(inputs[0]?.models).toContainEqual(
@@ -1111,6 +1283,7 @@ describe("Team studio", () => {
     // A refinement sends the proposal on screen beside the unchanged draft, with the chat so far.
     await ask("Call it Security review");
     await expect.element(step("Security review")).toBeVisible();
+    expect(inputs[1]?.images).toBeUndefined();
     expect(inputs[1]?.graph).toEqual(studioTeam);
     expect(inputs[1]?.proposal?.nodes.some((node) => node.id === "security")).toBe(true);
     expect(inputs[1]?.history).toEqual([
@@ -1156,6 +1329,25 @@ describe("Team studio", () => {
       .element(studio().getByRole("region", { name: "Proposal" }))
       .not.toBeInTheDocument();
     await expect.element(step("Security")).not.toBeInTheDocument();
+
+    hold = new Promise<void>((resolve) => (release = resolve));
+    try {
+      pasteImage();
+      await expect
+        .element(studio().getByRole("button", { name: "Remove design.png" }))
+        .toBeVisible();
+      await ask("Stop this request");
+      await studio().getByRole("button", { name: "Stop generation" }).click();
+      await expect.element(studio().getByText("Stopped. Nothing changed.")).toBeVisible();
+      await expect.element(editor).toHaveValue("Stop this request");
+      await expect
+        .element(studio().getByRole("button", { name: "Remove design.png" }))
+        .toBeVisible();
+      // Restoring an image shrinks the log. The person must still see why the request ended.
+      await expect.element(studio().getByText("Stopped. Nothing changed.")).toBeInViewport();
+    } finally {
+      release();
+    }
   });
 
   it("keeps the assistant's request and typed text across tabs and a hidden panel, and aborts it on close", async () => {
@@ -1191,6 +1383,7 @@ describe("Team studio", () => {
     await studio().getByRole("button", { name: "Show the side panel" }).click();
     await studio().getByRole("button", { name: "Chat", exact: true }).click();
     expect(signals[0]?.aborted).toBe(false);
+    await expect.element(studio().getByRole("button", { name: "Stop generation" })).toBeVisible();
     await expect.element(studio().getByText("The editor is working on it…")).toBeVisible();
 
     // Only the look changes, which the diff doesn't count, so there is nothing to apply.

@@ -10,7 +10,7 @@ import type {
   TeamFlowSummary,
   ThreadToolOverrides,
 } from "@t3tools/contracts";
-import { latestTeamFlowPick } from "@t3tools/client-runtime/team-flows";
+import { latestTeamFlowPick, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ComponentProps } from "react";
@@ -90,6 +90,7 @@ export function ComposerAgentTeamControl(props: {
   const m = useMessages();
   const { config } = props;
   const teams = config.settings.agentTeams;
+  const visibleTeams = unmigratedAgentTeams(teams, props.teamFlows);
   const choice = resolveAgentTeamChoice(teams, props.agentTeamId, props.teamFlows);
   const currentId =
     choice.kind === "team"
@@ -233,7 +234,7 @@ export function ComposerAgentTeamControl(props: {
               subtitle: gt`Your next messages use it. Sent and queued ones keep their version.`,
             },
           ]
-        : teams.length === 0 && flowActions.length === 0
+        : visibleTeams.length === 0 && flowActions.length === 0
           ? [
               {
                 id: "settings:agent-teams",
@@ -255,7 +256,7 @@ export function ComposerAgentTeamControl(props: {
       subtitle: gt`The agent works alone`,
       state: stateOf(SOLO_AGENT_TEAM_ID),
     },
-    ...teams.map((team) => ({
+    ...visibleTeams.map((team) => ({
       id: team.id,
       title: team.name,
       subtitle: describeTeam(team),

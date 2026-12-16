@@ -985,6 +985,7 @@ export function TeamModelField({
   suggestedModel,
   hiddenModels,
   drivers,
+  composer = false,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
@@ -994,6 +995,7 @@ export function TeamModelField({
   readonly hiddenModels: "usable" | "unusable";
   /** Offers only these providers' models. */
   readonly drivers?: ReadonlyArray<ProviderDriverKind>;
+  readonly composer?: boolean;
   readonly onChange: (selection: ModelSelection) => void;
 }) {
   const gt = useGT();
@@ -1015,6 +1017,12 @@ export function TeamModelField({
       ? null
       : agentTeamModelProblem(selection, entries, modelOptionsByInstance, hiddenModels);
   const model = selection?.model ?? "";
+  const control = composer
+    ? {
+        size: "xs" as const,
+        triggerClassName: "min-w-0 shrink px-1 text-xs [&_[data-composer-control-label]]:truncate",
+      }
+    : { triggerClassName: SETTINGS_PICKER_TRIGGER_CLASSNAME };
   // The picker shows another model for one it can't find, so name the saved one ourselves.
   const triggerLabel =
     selection === null
@@ -1024,7 +1032,13 @@ export function TeamModelField({
         : gt`${{ model }} (Unavailable)`;
   return (
     <div className="grid min-w-0 gap-1.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <div
+        className={
+          composer
+            ? "flex min-w-0 items-center gap-0.5"
+            : "flex min-w-0 flex-wrap items-center gap-1.5"
+        }
+      >
         <ProviderModelPicker
           environmentId={environmentId}
           activeInstanceId={
@@ -1035,7 +1049,7 @@ export function TeamModelField({
           instanceEntries={entries}
           modelOptionsByInstance={modelOptionsByInstance}
           isComposerOwned={false}
-          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+          {...control}
           {...(triggerLabel === undefined ? {} : { triggerLabel })}
           triggerAriaLabel={`${label}: ${triggerLabel ?? model}`}
           onInstanceModelChange={(instanceId, nextModel) => {
@@ -1051,7 +1065,7 @@ export function TeamModelField({
             modelOptions={selection.options ?? []}
             allowPromptInjectedEffort={false}
             includePlanAgent={selectsPlanAgent(selection.options)}
-            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+            {...control}
             onModelOptionsChange={(options) =>
               onChange(createModelSelection(selection.instanceId, selection.model, options))
             }
