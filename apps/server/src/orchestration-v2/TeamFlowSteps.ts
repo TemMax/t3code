@@ -27,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { SESSION_CHANGED_BEFORE_DISPATCH } from "./Orchestrator.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -192,7 +193,8 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError((cause) =>
               input.expectedLatestRunId !== undefined &&
-              cause._tag === "OrchestratorCommandRejectedError"
+              cause._tag === "OrchestratorCommandRejectedError" &&
+              cause.cause === SESSION_CHANGED_BEFORE_DISPATCH
                 ? new TeamFlowStepError({
                     reason:
                       "The session changed before this step could continue. Choose a fresh session or a different source step.",

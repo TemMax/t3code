@@ -299,6 +299,9 @@ export class OrchestratorThreadAlreadyExistsError extends Schema.TaggedError<Orc
   }
 }
 
+export const SESSION_CHANGED_BEFORE_DISPATCH =
+  "The session changed before the step could continue.";
+
 export class OrchestratorCommandRejectedError extends Schema.TaggedError<OrchestratorCommandRejectedError>()(
   "OrchestratorCommandRejectedError",
   { commandId: CommandId, commandType: Schema.String, cause: Schema.optional(Schema.Defect()) },
@@ -9323,7 +9326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorCommandRejectedError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "The session changed before the step could continue.",
+        cause: SESSION_CHANGED_BEFORE_DISPATCH,
       });
     }
     if (command.steerFollowUpOfRunId !== undefined) {
