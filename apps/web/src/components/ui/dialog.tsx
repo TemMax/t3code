@@ -123,7 +123,7 @@ function DialogPopup({
   showCloseButton?: boolean;
   closeButtonSize?: ButtonSize;
   bottomStickOnMobile?: boolean;
-  variant?: "default" | "media";
+  variant?: "default" | "media" | "workspace";
   mediaControlsPlacement?: "inside" | "outside";
 }) {
   const gt = useGT();
@@ -134,9 +134,12 @@ function DialogPopup({
       <DialogPrimitive.Popup
         className={cn(
           variant === "media" ? DIALOG_MEDIA_POPUP_CLASS : DIALOG_POPUP_CLASS,
-          "row-start-2 text-popover-foreground",
+          "text-popover-foreground",
+          variant === "workspace"
+            ? "h-full max-h-[64rem] max-w-[96rem] overflow-hidden"
+            : "row-start-2",
           variant === "default" && "max-h-full max-w-lg",
-          bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
+          variant !== "workspace" && bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
           className,
         )}
         data-slot="dialog-popup"
@@ -162,10 +165,17 @@ function DialogPopup({
   return (
     <DialogPortal>
       {/* Media opens from inside other overlays (a composer chip, a popover), so it sits above them. */}
-      <DialogBackdrop className={variant === "media" ? "z-[60]" : undefined} variant={variant} />
+      <DialogBackdrop
+        className={variant === "media" ? "z-[60]" : undefined}
+        variant={variant === "media" ? "media" : "default"}
+      />
       <DialogViewport
         className={cn(
-          bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
+          variant !== "workspace" &&
+            bottomStickOnMobile &&
+            "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
+          variant === "workspace" &&
+            "grid-rows-1 place-items-center px-[clamp(0.75rem,4vw,4rem)] pb-[clamp(0.75rem,5dvh,3rem)] pt-[max(clamp(0.75rem,5dvh,3rem),calc(var(--dialog-titlebar-height,0px)+1rem))]",
           variant === "media" &&
             "z-[60] grid-rows-1 place-items-center px-4 max-[8rem]:px-0 pb-6 pt-[calc(var(--media-dialog-titlebar-height,0px)+1.5rem)] [-webkit-app-region:no-drag]",
           variant === "media" &&
@@ -173,9 +183,11 @@ function DialogPopup({
             "pt-[min(calc(var(--media-dialog-titlebar-height,0px)+1.5rem),50dvh)]",
         )}
         style={
-          variant === "media"
-            ? ({ "--media-dialog-titlebar-height": `${nativeTitlebarHeight}px` } as CSSProperties)
-            : undefined
+          variant === "workspace"
+            ? ({ "--dialog-titlebar-height": `${nativeTitlebarHeight}px` } as CSSProperties)
+            : variant === "media"
+              ? ({ "--media-dialog-titlebar-height": `${nativeTitlebarHeight}px` } as CSSProperties)
+              : undefined
         }
       >
         {popup}

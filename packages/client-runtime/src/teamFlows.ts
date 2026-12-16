@@ -3,6 +3,7 @@ import {
   parseTeamFlowPick,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
+  type AgentTeam,
   type ModelSelection,
   type OrchestrationV2Run,
   type RunId,
@@ -41,6 +42,15 @@ export function applyTeamFlowCatalogEvent(
 /** Teams a new thread may pick: archived ones keep their versions but take no new threads. */
 export const pickableTeamFlows = (catalog: ReadonlyArray<TeamFlowSummary>) =>
   catalog.filter((flow) => flow.archivedAt === null);
+
+/** Archiving a graph must not bring its old settings back into the picker. */
+export function unmigratedAgentTeams(
+  teams: ReadonlyArray<AgentTeam>,
+  catalog: ReadonlyArray<TeamFlowSummary> | undefined,
+) {
+  const migrated = new Set(catalog?.map((flow) => flow.migratedFrom));
+  return teams.filter((team) => !migrated.has(team.id));
+}
 
 export interface TeamFlowPickStatus {
   readonly id: string;

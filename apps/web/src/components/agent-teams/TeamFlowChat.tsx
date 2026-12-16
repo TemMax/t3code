@@ -6,13 +6,13 @@ import {
   type TeamFlowNode,
   type TeamFlowProposalTurn,
   type TeamFlowRunEvidence,
+  type UploadChatImageAttachment,
   isTextOnlyTeamFlowAgent,
   teamFlowExecutionEscalations,
   validateTeamFlow,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT } from "gt-react";
 import {
-  ArrowUpIcon,
   CheckIcon,
   CircleAlertIcon,
   GitCompareArrowsIcon,
@@ -21,16 +21,13 @@ import {
   PencilIcon,
   PlusIcon,
   ScanIcon,
-  SquareIcon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
-import { TeamModelField } from "../settings/AgentTeamDialog";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { Textarea } from "../ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { teamFlowNodeIcon } from "./TeamFlowCanvas";
 import { issueStepName } from "./TeamFlowInspector";
@@ -53,11 +50,13 @@ import {
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
 import { useIssueExplanation } from "./useIssueExplanation";
-import { TEAM_FLOW_EDITOR_DRIVERS, useTeamFlowModels } from "./useTeamFlowModels";
+import { TeamFlowComposer, type EditorImage } from "./TeamFlowComposer";
+import { useTeamFlowModels } from "./useTeamFlowModels";
 
 /** What the editor assistant gets: the draft as it stands and a proposal being refined. */
 export interface TeamFlowProposeRequest {
   readonly request: string;
+  readonly images?: ReadonlyArray<UploadChatImageAttachment>;
   /** The draft, with every change the person applied. */
   readonly graph: TeamFlow;
   /** The proposal on screen that the person hasn't applied, when the request refines it. */
@@ -276,7 +275,6 @@ export function TeamFlowChat({
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
   const describeChange = useDescribeChange(environmentId);
-  const [text, setText] = useState(seedRequest ?? "");
   const [initialModel] = useState(() => models.editorModel());
   const model = session.editorModel ?? initialModel;
   const [pending, setPending] = useState<{
@@ -300,9 +298,8 @@ export function TeamFlowChat({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the in-flight request on disposal
   useEffect(() => () => inFlight.current?.abort(), []);
 
-  const send = async () => {
-    const request = text.trim();
-    if (request === "" || onPropose === undefined || model === null || pending !== null) return;
+  const send = async (request: string, images: ReadonlyArray<EditorImage>) => {
+    if (!available || model === null || inFlight.current) return false;
     const id = nextTeamFlowRequestId();
     latestRequest.current = id;
     const controller = new AbortController();
@@ -314,12 +311,18 @@ export function TeamFlowChat({
           ? [{ role: "assistant", text: entry.text }]
           : [],
     );
-    setText("");
     inFlight.current = controller;
     setPending({ id, controller });
     addTeamFlowChat(session.key, {
       role: "person",
       text: request,
+      ...(images.length && {
+        thumbnails: images.map(({ attachment, thumbnail }) => ({
+          id: attachment.id,
+          name: attachment.name,
+          src: thumbnail,
+        })),
+      }),
       ...(selectedNode === null ? {} : { stepName: selectedNode.name }),
     });
     const finish = () => {
@@ -329,6 +332,7 @@ export function TeamFlowChat({
     try {
       const reply = await onPropose({
         request,
+        ...(images.length && { images: images.map(({ attachment }) => attachment) }),
         graph: against,
         ...(proposal === null ? {} : { proposal: proposal.graph }),
         history,
@@ -346,30 +350,28 @@ export function TeamFlowChat({
         signal: controller.signal,
       });
       finish();
-      if (latestRequest.current !== id || controller.signal.aborted) return;
+      if (latestRequest.current !== id || controller.signal.aborted) return false;
       const explanation = typeof reply.explanation === "string" ? reply.explanation.trim() : "";
       if (explanation !== "")
         addTeamFlowChat(session.key, { role: "assistant", text: explanation.slice(0, 4000) });
       const current = getTeamFlowDraft(session.key);
-      if (current === undefined) return;
+      if (current === undefined) return true;
       if (!sameTeamFlow(current.draft, against)) {
         addTeamFlowChat(session.key, { role: "note", note: "stale" });
-        return;
+      } else if (reply.graph !== undefined) {
+        if (!isTeamFlowGraph(reply.graph)) {
+          addTeamFlowChat(session.key, { role: "note", note: "invalid" });
+        } else if (sameTeamFlowContent(reply.graph, current.draft)) {
+          setTeamFlowProposal(session.key, null);
+        } else {
+          setTeamFlowProposal(session.key, { id, explanation, graph: reply.graph, against });
+          onCompareSideChange("after");
+        }
       }
-      if (reply.graph === undefined) return;
-      if (!isTeamFlowGraph(reply.graph)) {
-        addTeamFlowChat(session.key, { role: "note", note: "invalid" });
-        return;
-      }
-      if (sameTeamFlowContent(reply.graph, current.draft)) {
-        setTeamFlowProposal(session.key, null);
-        return;
-      }
-      setTeamFlowProposal(session.key, { id, explanation, graph: reply.graph, against });
-      onCompareSideChange("after");
+      return true;
     } catch (error) {
       finish();
-      if (latestRequest.current !== id) return;
+      if (latestRequest.current !== id) return false;
       addTeamFlowChat(
         session.key,
         controller.signal.aborted
@@ -382,6 +384,7 @@ export function TeamFlowChat({
                 : {}),
             },
       );
+      return false;
     }
   };
 
@@ -439,7 +442,13 @@ export function TeamFlowChat({
         className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-3"
         aria-live="polite"
       >
-        <span key={`${session.chat.length}:${proposal?.id ?? ""}`} ref={scrollLogToEnd} hidden />
+        {session.chat.length > 0 && (
+          <span
+            key={`${session.chat.at(-1)?.id}:${proposal?.id ?? ""}`}
+            ref={followLatestReply}
+            hidden
+          />
+        )}
         {session.chat.length === 0 ? (
           <div className="grid gap-2 text-sm text-muted-foreground">
             <p className="flex items-start gap-2">
@@ -495,6 +504,24 @@ export function TeamFlowChat({
                   <ScanIcon aria-hidden className="size-3" />
                   {entry.stepName}
                 </span>
+              )}
+              {entry.thumbnails && (
+                <div className="flex flex-wrap gap-1">
+                  {entry.thumbnails.map(({ id, name, src }) =>
+                    src ? (
+                      <img
+                        key={id}
+                        alt={name}
+                        src={src}
+                        className="size-14 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <span key={id} className="truncate text-xs text-muted-foreground">
+                        {name}
+                      </span>
+                    ),
+                  )}
+                </div>
               )}
               <span className="whitespace-pre-wrap">{entry.text}</span>
             </div>
@@ -669,95 +696,35 @@ export function TeamFlowChat({
         )}
       </div>
 
-      <form
-        className="m-3 mt-0 grid gap-2 rounded-xl border bg-background p-2 shadow-xs"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-      >
-        {selectedNode === null ? null : (
-          <div className="flex items-center gap-1">
-            <span className="flex min-w-0 flex-1 items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs">
-              <ScanIcon aria-hidden className="size-3 shrink-0" />
-              <span className="truncate">{selectedNode.name}</span>
-            </span>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Ask about the whole team`}
-              onClick={() => onSelectNode(null)}
-            >
-              <XIcon aria-hidden />
-            </Button>
-          </div>
-        )}
-        <Textarea
-          unstyled
-          rows={2}
-          value={text}
-          maxLength={2000}
-          disabled={!available}
-          aria-label={gt`Request for the team editor`}
-          placeholder={
-            proposal !== null
-              ? gt`Refine the proposal…`
-              : selectedNode !== null
-                ? gt`What should change in this step?`
-                : gt`What should change in the team?`
-          }
-          className="[&_textarea]:max-h-40 [&_textarea]:resize-none"
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <div className="flex flex-wrap items-center gap-1.5">
-          {available ? (
-            <div className="min-w-0 flex-1">
-              <TeamModelField
-                environmentId={environmentId}
-                label={gt`Editor model`}
-                selection={model}
-                hiddenModels="unusable"
-                drivers={TEAM_FLOW_EDITOR_DRIVERS}
-                onChange={(selection) => setTeamFlowEditorModel(session.key, selection)}
-              />
-            </div>
-          ) : (
-            <span className="flex-1" />
-          )}
-          {pending === null ? (
-            <Button
-              type="submit"
-              size="icon-sm-pill"
-              aria-label={gt`Send to the editor`}
-              disabled={!available || text.trim() === "" || model === null}
-            >
-              <ArrowUpIcon aria-hidden />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="icon-sm-pill"
-              variant="outline"
-              aria-label={gt`Stop the editor`}
-              onClick={() => pending.controller.abort()}
-            >
-              <SquareIcon aria-hidden />
-            </Button>
-          )}
-        </div>
-      </form>
+      <TeamFlowComposer
+        environmentId={environmentId}
+        available={available}
+        seedRequest={seedRequest}
+        model={model}
+        onModelChange={(selection) => setTeamFlowEditorModel(session.key, selection)}
+        selectedStep={selectedNode?.name}
+        onClearStep={() => onSelectNode(null)}
+        refining={proposal !== null}
+        pendingId={pending?.id}
+        onStop={() => pending?.controller.abort()}
+        onSend={send}
+      />
     </section>
   );
 }
 
-function scrollLogToEnd(element: HTMLElement | null) {
+function followLatestReply(element: HTMLElement | null) {
   const log = element?.parentElement;
-  log?.scrollTo({ top: log.scrollHeight });
+  if (!log) return;
+  // Restoring attachments after a failed or stopped request shrinks the log after the reply lands.
+  const unobserve = observeResize(log, () => log.scrollTo({ top: log.scrollHeight }));
+  const stop = () => {
+    unobserve();
+    log.removeEventListener("scroll", onScroll);
+  };
+  const onScroll = () => {
+    if (log.scrollTop + log.clientHeight < log.scrollHeight - 1) stop();
+  };
+  log.addEventListener("scroll", onScroll);
+  return stop;
 }

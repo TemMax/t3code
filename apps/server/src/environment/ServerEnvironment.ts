@@ -328,6 +328,8 @@ export const make = Effect.gen(function* () {
       agentTeamAdvisor: true,
       teamFlows: true,
       teamFlowExecution: true,
+      teamFlowMigration: true,
+      teamFlowProposalImages: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

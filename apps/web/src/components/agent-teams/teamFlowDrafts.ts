@@ -1,4 +1,5 @@
 import type {
+  AgentTeam,
   EnvironmentId,
   ModelSelection,
   ProjectId,
@@ -18,6 +19,11 @@ export type TeamFlowChatEntry =
       readonly role: "person";
       readonly text: string;
       readonly stepName?: string;
+      readonly thumbnails?: ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly src: string | null;
+      }>;
     }
   | { readonly id: number; readonly role: "assistant"; readonly text: string }
   | {
@@ -54,6 +60,9 @@ export interface TeamFlowDraftSession {
   readonly flowId: string | null;
   /** The latest version when the draft started or last published: what a publish replaces. */
   readonly base: TeamFlowVersion | null;
+  readonly migration?: AgentTeam;
+  /** Opening New team or a named team is not an edit. Imported and duplicated teams start dirty. */
+  readonly initialGraph?: TeamFlow;
   readonly draft: TeamFlow;
   readonly past: ReadonlyArray<TeamFlow>;
   readonly future: ReadonlyArray<TeamFlow>;
@@ -177,11 +186,23 @@ export const isDetachedTeamFlowDraft = (session: TeamFlowDraftSession) =>
   session.key !== teamFlowDraftKey(session.environmentId, session.flowId);
 
 /** A draft for a team that doesn't exist yet: from a template, a file, a copy or a run. */
-export function createUnpublishedDraft(environmentId: EnvironmentId, graph: TeamFlow): string {
-  const key = `${environmentId}:new-${++counter}`;
+export function createUnpublishedDraft(
+  environmentId: EnvironmentId,
+  graph: TeamFlow,
+  origin?: AgentTeam | "blank",
+): string {
+  const source = origin === "blank" ? undefined : origin;
+  const key = source
+    ? namedTeamDraftKey(environmentId, source.id)
+    : `${environmentId}:new-${++counter}`;
+  const existing = sessions.get(key);
+  if (existing && (isTeamFlowDraftDirty(existing) || existing.proposal || existing.chat.length > 0))
+    return key;
   sessions.set(key, {
     key,
     environmentId,
+    ...(source && { migration: source }),
+    ...(origin && { initialGraph: graph }),
     flowId: null,
     base: null,
     draft: graph,
@@ -251,15 +272,18 @@ export function redoTeamFlowDraft(key: string): void {
  */
 export function markTeamFlowPublished(key: string, version: TeamFlowVersion): string {
   // A review was of the version before; the new one has no run yet.
-  update(key, ({ review: _review, ...session }) => ({
-    ...session,
-    flowId: version.id,
-    base: version,
-    draft: version.graph,
-    past: [],
-    future: [],
-    proposal: null,
-  }));
+  update(
+    key,
+    ({ review: _review, migration: _migration, initialGraph: _initialGraph, ...session }) => ({
+      ...session,
+      flowId: version.id,
+      base: version,
+      draft: version.graph,
+      past: [],
+      future: [],
+      proposal: null,
+    }),
+  );
   // A new team's draft moves under its id, where opening the team finds it, unless the team
   // already has a draft there, which it must not replace.
   const session = sessions.get(key);
@@ -304,8 +328,12 @@ export function setTeamFlowProposal(key: string, proposal: TeamFlowProposal | nu
 export const nextTeamFlowRequestId = () => ++counter;
 
 export function isTeamFlowDraftDirty(session: TeamFlowDraftSession): boolean {
-  return session.base === null || !sameTeamFlow(session.base.graph, session.draft);
+  const baseline = session.base?.graph ?? session.initialGraph;
+  return baseline === undefined || !sameTeamFlow(baseline, session.draft);
 }
+
+export const namedTeamDraftKey = (environmentId: EnvironmentId, id: string) =>
+  `${environmentId}:named:${id}`;
 
 let openStudioKey: string | null = null;
 const studioListeners = new Set<() => void>();
@@ -316,7 +344,17 @@ const studioListeners = new Set<() => void>();
  */
 export function openTeamFlowStudio(key: string | null): void {
   if (openStudioKey === key) return;
+  const previous = openStudioKey && sessions.get(openStudioKey);
   openStudioKey = key;
+  if (
+    previous &&
+    previous.initialGraph &&
+    !isTeamFlowDraftDirty(previous) &&
+    !previous.proposal &&
+    !previous.chat.length
+  ) {
+    discardTeamFlowDraft(previous.key);
+  }
   for (const listener of studioListeners) listener();
 }
 

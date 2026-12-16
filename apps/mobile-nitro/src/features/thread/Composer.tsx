@@ -853,7 +853,9 @@ export function Composer(props: {
   });
   const showsAgentTeam = queuedEdit === null && offersAgentTeams(picks.config);
   const teamFlows = useTeamFlowCatalog(props.threadRef.environmentId, picks.config);
-  const teamSkill = showsAgentTeam ? offeredTeamSkill(picks.config, picks.agentTeamId) : null;
+  const teamSkill = showsAgentTeam
+    ? offeredTeamSkill(picks.config, picks.agentTeamId, teamFlows)
+    : null;
   const teamBlock =
     queuedEdit === null && connected && !draftRunsLocally
       ? agentTeamBlockReason(picks.config, picks.agentTeamId, m, teamFlows)

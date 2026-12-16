@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- one-shot hash for a deterministic file name
+import * as NodeCrypto from "node:crypto";
 import {
   MAX_TEAM_FLOW_JSON_BYTES,
   MAX_TEAM_FLOW_VERSIONS,
@@ -20,6 +22,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -62,6 +65,7 @@ const encodeArchiveFile = Schema.encodeEffect(ArchiveFileJson);
 
 interface FlowIndex {
   readonly id: string;
+  readonly migratedFrom?: string;
   /** Reserve every number on disk, even if unreadable. Only history needs older versions' names. */
   readonly versions: ReadonlyMap<number, TeamFlowVersionInfo | undefined>;
   readonly latest: TeamFlowVersionInfo;
@@ -97,6 +101,7 @@ const versionInfo = (stored: TeamFlowVersion): TeamFlowVersionInfo => ({
 
 const toSummary = (flow: FlowIndex): TeamFlowSummary => ({
   id: flow.id,
+  ...(flow.migratedFrom && { migratedFrom: flow.migratedFrom }),
   name: flow.latest.name,
   version: flow.latest.version,
   publishedAt: flow.latest.publishedAt,
@@ -225,6 +230,7 @@ const make = Effect.gen(function* () {
       versions.set(number, latest);
       return {
         id,
+        ...(stored.migratedFrom && { migratedFrom: stored.migratedFrom }),
         versions,
         latest,
         latestFormat: teamFlowFormatVersion(stored.graph),
@@ -335,7 +341,25 @@ const make = Effect.gen(function* () {
     const legacyIds = new Set(current.agentTeams.map((team) => team.id));
     let id = input.id;
     let version = 1;
-    if (id === undefined) {
+    if (input.migrateFrom !== undefined) {
+      const source = input.migrateFrom;
+      const saved = current.agentTeams.find((team) => team.id === source.id);
+      if (id !== undefined || !Equal.equals(saved, source)) {
+        return yield* new TeamFlowError({
+          reason: "conflict",
+          detail: "The original team changed. Reopen it before publishing.",
+        });
+      }
+      // Both writers must contend for the same immutable v1 file, even across processes.
+      id = "m-" + NodeCrypto.createHash("sha256").update(source.id).digest("hex").slice(0, 32);
+      if (flows.has(id) || legacyIds.has(teamFlowPick(id, 1))) {
+        return yield* new TeamFlowError({
+          reason: "conflict",
+          detail: "This team already has a graph. Open the published version.",
+        });
+      }
+      yield* requireSpace(flows);
+    } else if (id === undefined) {
       yield* requireSpace(flows);
       // A named team saved by hand under a pick's id keeps it, so the new id avoids it.
       do id = randomToken(12);
@@ -378,7 +402,14 @@ const make = Effect.gen(function* () {
         });
     }
     const publishedAt = DateTime.formatIso(yield* DateTime.now);
-    const stored: TeamFlowVersion = { id, version, publishedAt, graph: input.graph };
+    const migratedFrom = input.migrateFrom?.id ?? flows.get(id)?.migratedFrom;
+    const stored: TeamFlowVersion = {
+      id,
+      version,
+      publishedAt,
+      graph: input.graph,
+      ...(migratedFrom && { migratedFrom }),
+    };
     const format = teamFlowFormatVersion(input.graph);
     const contents = yield* encodeVersionFile({ format, version: stored }).pipe(
       Effect.mapError(storageError),
@@ -405,6 +436,7 @@ const make = Effect.gen(function* () {
     const previous = flows.get(id);
     const summary = yield* commit({
       id,
+      ...(migratedFrom && { migratedFrom }),
       versions: new Map([...(previous?.versions ?? []), [version, info]]),
       latest: info,
       latestFormat: format,

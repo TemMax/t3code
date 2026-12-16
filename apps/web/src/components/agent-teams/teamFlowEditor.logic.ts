@@ -152,14 +152,21 @@ export function layoutScope(scope: TeamFlowScope): ReadonlyMap<string, TeamFlowP
         y: depth * LAYER_GAP,
       }),
     );
-  const besideCount = new Map<string, number>();
-  for (const id of ids) {
-    const source = sideOf.get(id);
-    if (source === undefined || positions.has(id)) continue;
+  const groups = new Map<string, string[]>();
+  for (const [id, source] of sideOf) {
+    if (!positions.has(id)) groups.set(source, [...(groups.get(source) ?? []), id]);
+  }
+  for (const [source, targets] of groups) {
     const anchor = positions.get(source) ?? { x: 0, y: 0 };
-    const count = besideCount.get(source) ?? 0;
-    besideCount.set(source, count + 1);
-    positions.set(id, { x: anchor.x + COLUMN_GAP + count * 24, y: anchor.y + count * 76 });
+    const gap = NODE_HEIGHT + 28;
+    const top = anchor.y - ((targets.length - 1) * gap) / 2;
+    // Leave room for the connection labels and keep a fan of helpers clear of parallel steps.
+    let x = anchor.x + NODE_WIDTH + 128;
+    for (const other of positions.values()) {
+      if (other.y > top - gap && other.y < top + targets.length * gap)
+        x = Math.max(x, other.x + COLUMN_GAP);
+    }
+    targets.forEach((id, index) => positions.set(id, { x, y: top + index * gap }));
   }
   const saved = new Map<string, TeamFlowPosition>();
   for (const node of scope.nodes)
@@ -422,6 +429,55 @@ const sameEdge = (a: TeamFlowEdge, b: TeamFlowEdge) =>
 
 const BOUNDED: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult", "delegate"]);
 
+/** Both creating a connection and changing its destination use the same available steps. */
+export function connectionChoices(
+  scope: TeamFlowScope,
+  from: TeamFlowNode,
+  agent: TeamFlowAgent | undefined,
+  editing?: TeamFlowEdge,
+) {
+  const edges = scope.edges.filter((edge) => edge !== editing);
+  const own = edges.filter((edge) => edge.from === from.id);
+  const before = new Set([from.id]);
+  for (const id of before) {
+    for (const edge of edges) {
+      if (edge.to === id && edge.kind === "next") before.add(edge.from);
+    }
+  }
+  const cannotAssist = new Set<string>();
+  const assistants = new Set<string>();
+  for (const edge of edges) {
+    if (edge.kind === "next") {
+      cannotAssist.add(edge.from);
+      cannotAssist.add(edge.to);
+    } else if (edge.kind === "consult" || edge.kind === "delegate") {
+      cannotAssist.add(edge.from);
+      assistants.add(edge.to);
+    }
+  }
+  const kinds: TeamFlowEdgeKind[] = [];
+  if (from.kind !== "output" && !assistants.has(from.id)) kinds.push("next");
+  if (from.kind === "approval" || from.kind === "agent" || from.kind === "router")
+    kinds.push("return");
+  if (agent && !isTextOnlyTeamFlowAgent(agent) && !assistants.has(from.id)) {
+    kinds.push("consult", "delegate");
+  }
+  if (editing && !kinds.includes(editing.kind)) kinds.push(editing.kind);
+  return kinds
+    .map((kind) => ({
+      kind,
+      targets: scope.nodes.filter((node) => {
+        if (editing?.kind === kind && node.id === editing.to) return true;
+        if (node.id === from.id || node.kind === "start") return false;
+        if (own.some((edge) => edge.to === node.id && edge.kind === kind)) return false;
+        if (kind === "next") return !before.has(node.id) && !assistants.has(node.id);
+        if (kind === "return") return before.has(node.id);
+        return node.kind === "agent" && !cannotAssist.has(node.id);
+      }),
+    }))
+    .filter((choice) => choice.targets.length > 0 || choice.kind === editing?.kind);
+}
+
 /** Adds a connection with the fields its kind needs; an identical one is not added twice. */
 export function connect(
   graph: TeamFlow,
@@ -454,7 +510,7 @@ export function updateEdge(
   graph: TeamFlow,
   subflowId: string | null,
   index: number,
-  patch: { readonly kind?: TeamFlowEdgeKind; readonly when?: string; readonly limit?: number },
+  patch: Patch<Pick<TeamFlowEdge, "kind" | "when" | "limit" | "to">>,
 ): TeamFlow {
   return withScope(graph, subflowId, (scope) => ({
     ...scope,
@@ -467,7 +523,7 @@ export function updateEdge(
         : undefined;
       return {
         from: edge.from,
-        to: edge.to,
+        to: patch.to ?? edge.to,
         kind,
         ...(when === undefined || when === "" ? {} : { when }),
         ...(limit === undefined ? {} : { limit }),

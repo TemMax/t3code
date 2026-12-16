@@ -54,6 +54,7 @@ export function useTeamFlowProposer(environmentId: EnvironmentId): TeamFlowPropo
     const input: TeamFlowProposalInput = {
       request: request.request.slice(0, TEAM_FLOW_PROPOSAL_LIMITS.requestChars),
       graph: request.graph,
+      ...(request.images?.length ? { images: request.images } : {}),
       ...(request.proposal === undefined ? {} : { proposal: request.proposal }),
       ...(request.selectedNodeId === undefined ? {} : { selectedNodeId: request.selectedNodeId }),
       ...(history.length === 0 ? {} : { history }),

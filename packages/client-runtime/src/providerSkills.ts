@@ -3,6 +3,8 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
+  parseTeamFlowPick,
+  type TeamFlowSummary,
   type ProjectId,
   type ProviderInstanceId,
   type ServerConfig,
@@ -84,6 +86,7 @@ export function teamSkillAvailabilityProblem(
 export function offeredTeamSkill(
   config: ServerConfig | null | undefined,
   agentTeamId: string | undefined,
+  catalog?: ReadonlyArray<TeamFlowSummary>,
 ): string | null {
   if (
     config?.environment.capabilities.agentTeams !== true ||
@@ -91,10 +94,13 @@ export function offeredTeamSkill(
     config.settings.enableAgentTeams !== true
   )
     return null;
-  return (
-    config.settings.agentTeams.find((candidate) => candidate.id === agentTeamId)?.strategySkill ??
-    null
-  );
+  const teams = config.settings.agentTeams;
+  const named = teams.find((team) => team.id === agentTeamId);
+  if (named) return named.strategySkill ?? null;
+  const pick = parseTeamFlowPick(agentTeamId);
+  if (!pick) return null;
+  const source = catalog?.find((summary) => summary.id === pick.id)?.migratedFrom;
+  return teams.find((team) => team.id === source)?.strategySkill ?? null;
 }
 
 const TEAM_SKILL_DISPLAY_NAMES = new Map([

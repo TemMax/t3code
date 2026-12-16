@@ -18,6 +18,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { inferImageExtension } from "../imageMime.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
@@ -103,6 +104,7 @@ interface CodexProcessRequest {
   readonly schemaJson: string | undefined;
   readonly modelSelection: ModelSelection;
   readonly attachments?: TextGenerationOperations.Request<Schema.Top>["attachments"];
+  readonly images?: TextGenerationOperations.Request<Schema.Top>["images"];
   readonly investigate?: TextGenerationOperations.Request<Schema.Top>["investigate"];
   readonly timeoutMs?: number | undefined;
   /** Run exactly the selected model and effort, failing instead of substituting either. */
@@ -302,6 +304,33 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     return imagePaths;
   });
 
+  /** Writes a request's own images for `--image` under names the server picks. */
+  const writeImageFiles = Effect.fn("writeImageFiles")(function* (
+    operation: CodexOperation,
+    directory: string,
+    images: NonNullable<CodexProcessRequest["images"]>,
+  ) {
+    const imagePaths: string[] = [];
+    for (const [index, image] of images.entries()) {
+      const imagePath = path.join(
+        directory,
+        `image-${index + 1}${inferImageExtension({ mimeType: image.mimeType })}`,
+      );
+      yield* fileSystem.writeFile(imagePath, image.bytes).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Failed to prepare the images.",
+              cause,
+            }),
+        ),
+      );
+      imagePaths.push(imagePath);
+    }
+    return imagePaths;
+  });
+
   // No override turns every MCP server off, so a run whose servers cannot be listed would leave
   // them able to act on the prompt; it fails instead.
   const listEnabledMcpServers = Effect.fn("listEnabledMcpServers")(function* (input: {
@@ -366,21 +395,49 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     schemaJson,
     modelSelection,
     attachments,
+    images = [],
     investigate,
     timeoutMs,
     exact = false,
   }: CodexProcessRequest) {
     const imagePaths = yield* materializeImageAttachments(attachments);
+    // A private folder of its own; Codex cannot open a path through a symlinked temp directory.
+    const imageDirectory =
+      images.length === 0
+        ? undefined
+        : yield* fileSystem
+            .makeTempDirectory({ prefix: `t3code-codex-images-${process.pid}-` })
+            .pipe(
+              Effect.flatMap((directory) =>
+                fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory)),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new TextGenerationError({
+                    operation,
+                    detail: "Failed to prepare the images.",
+                    cause,
+                  }),
+              ),
+            );
+    const removeImageDirectory =
+      imageDirectory === undefined
+        ? Effect.void
+        : fileSystem.remove(imageDirectory, { recursive: true }).pipe(Effect.ignore);
     const schemaPath =
       schemaJson === undefined
         ? undefined
-        : yield* writeTempFile(operation, "codex-schema", schemaJson);
+        : yield* writeTempFile(operation, "codex-schema", schemaJson).pipe(
+            Effect.onError(() => removeImageDirectory),
+          );
     const removeSchemaFile = schemaPath === undefined ? Effect.void : removeTempFileDir(schemaPath);
     const outputPath = yield* writeTempFile(operation, "codex-output", "").pipe(
-      Effect.onError(() => removeSchemaFile),
+      Effect.onError(() => Effect.all([removeSchemaFile, removeImageDirectory])),
     );
 
-    const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* () {
+    const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* (
+      imageFilePaths: ReadonlyArray<string>,
+    ) {
       const resolved = resolveRuntime
         ? yield* resolveRuntime.pipe(
             Effect.mapError(
@@ -519,9 +576,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...(schemaPath === undefined ? [] : ["--output-schema", schemaPath]),
           // Events carry the turn's usage; only team flow replies read them.
           ...(operation === "generateTeamFlowText" ? ["--json"] : []),
+          // `--image` takes several values; a flag after it keeps the prompt's "-" out of them.
+          ...[...imagePaths, ...imageFilePaths].flatMap((imagePath) => ["--image", imagePath]),
           "--output-last-message",
           outputPath,
-          ...imagePaths.flatMap((imagePath) => ["--image", imagePath]),
           "-",
         ],
         { env: effectiveEnvironment },
@@ -576,12 +634,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       return stdout;
     });
 
-    const cleanup = Effect.all([removeSchemaFile, removeTempFileDir(outputPath)], {
-      concurrency: "unbounded",
-    }).pipe(Effect.asVoid);
+    const cleanup = Effect.all(
+      [removeSchemaFile, removeTempFileDir(outputPath), removeImageDirectory],
+      { concurrency: "unbounded" },
+    ).pipe(Effect.asVoid);
 
     return yield* Effect.gen(function* () {
-      const stdout = yield* runCodexCommand().pipe(
+      const imageFilePaths =
+        imageDirectory === undefined
+          ? []
+          : yield* writeImageFiles(operation, imageDirectory, images);
+      const stdout = yield* runCodexCommand(imageFilePaths).pipe(
         Effect.scoped,
         Effect.timeoutOption(investigate?.timeoutMs ?? timeoutMs ?? CODEX_TIMEOUT_MS),
         Effect.flatMap(

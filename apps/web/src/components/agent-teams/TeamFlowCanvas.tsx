@@ -361,23 +361,30 @@ export function TeamFlowCanvas({
     const box = bounds();
     const padding = compact ? COMPACT_PADDING : PADDING;
     const width = box.maxX - box.minX + padding * 2;
-    const height = box.maxY - box.minY + padding * 2;
+    const height = box.maxY - box.minY;
+    const tools = compact ? 0 : 48;
     const zoom = Math.min(
       1.1,
       Math.max(
         compact ? COMPACT_MIN_ZOOM : MIN_ZOOM,
-        Math.min(size.width / width, size.height / height),
+        Math.min(
+          size.width / width,
+          size.height / (height + padding * 2),
+          (size.height - tools) / (height + padding),
+        ),
       ),
     );
     return {
       zoom,
       x: size.width / 2 - ((box.minX + box.maxX) / 2) * zoom,
-      y: size.height / 2 - ((box.minY + box.maxY) / 2) * zoom,
+      y:
+        Math.min(size.height / 2, size.height - tools - (height * zoom) / 2) -
+        ((box.minY + box.maxY) / 2) * zoom,
     };
   };
 
-  // Fit once the canvas has a size, and again when another scope opens; an overview on every resize.
-  const fitKey = `${subflowId ?? ""}:${viewKey}${compact && size !== null ? `:${size.width}x${size.height}` : ""}`;
+  // Switching between the side-by-side and stacked layouts changes both available dimensions.
+  const fitKey = `${subflowId ?? ""}:${viewKey}${size !== null ? `:${size.width}x${size.height}` : ""}`;
   if (size !== null && size.width > 0 && fittedFor !== fitKey) {
     const fitted = fitViewport();
     if (fitted !== null) {

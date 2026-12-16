@@ -1,5 +1,5 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { buildStarterTeamFlow } from "@t3tools/client-runtime/team-flows";
+import { useAtomValue } from "@effect/atom-react";
+import { buildStarterTeamFlow, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import {
   importTeamFlowFile,
   isTextOnlyTeamFlowAgent,
@@ -12,14 +12,19 @@ import {
   type TeamFlowSummary,
   TeamFlowFile,
 } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT, useMessages } from "gt-react";
-import { ArchiveRestoreIcon, ChevronDownIcon, PlusIcon, UploadIcon } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useContext, useId, useRef, useState } from "react";
+import {
+  ArchiveRestoreIcon,
+  ChevronDownIcon,
+  PlusIcon,
+  UploadIcon,
+  WorkflowIcon,
+} from "lucide-react";
+import { lazy, type ReactNode, Suspense, useId, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -27,7 +32,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
 import { TeamModelField } from "../settings/AgentTeamDialog";
-import { blankTeamFlow, teamFlowOfAgentTeam } from "../settings/agentTeamForm.logic";
+import { AGENT_TEAM_TEMPLATES } from "../settings/agentTeamTemplates";
 import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -41,28 +46,21 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import {
   createUnpublishedDraft,
-  ensurePublishedDraft,
   isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
+  namedTeamDraftKey,
   openTeamFlowStudio,
   teamFlowDraftKey,
   useOpenTeamFlowStudio,
   useTeamFlowDrafts,
 } from "./teamFlowDrafts";
+import { useOpenTeamGraph } from "./useOpenTeamGraph";
 import { useIssueExplanation } from "./useIssueExplanation";
 import {
   TEAM_FLOW_EDITOR_DRIVERS,
@@ -77,45 +75,19 @@ const TeamFlowStudio = lazy(() =>
 
 const decodeFile = Schema.decodeUnknownExit(TeamFlowFile);
 
-/**
- * Opens a published team's latest version in the studio, keeping a draft already in progress.
- * Resolves to false when the version couldn't be read.
- */
-async function openPublishedTeamFlow(
-  registry: AtomRegistry.AtomRegistry,
-  environmentId: EnvironmentId,
-  flow: Pick<TeamFlowSummary, "id" | "version">,
-): Promise<boolean> {
-  const exit = await Effect.runPromiseExit(
-    AtomRegistry.getResult(
-      registry,
-      serverEnvironment.teamFlowVersion({
-        environmentId,
-        input: { id: flow.id, version: flow.version },
-      }),
-      { suspendOnWaiting: true },
-    ),
-  );
-  if (Exit.isFailure(exit)) return false;
-  openTeamFlowStudio(ensurePublishedDraft(environmentId, exit.value));
-  return true;
-}
-
 export interface TeamFlowLibrarySectionProps {
   readonly environmentId: EnvironmentId;
   readonly canEdit: boolean;
   readonly lockedReason: string | undefined;
   readonly namedTeams: ReadonlyArray<AgentTeam>;
-  readonly roleChoices: ReactNode;
-  readonly children: ReactNode;
+  readonly children: (
+    teams: ReadonlyArray<AgentTeam>,
+    edit: (team: AgentTeam) => void,
+    dirty: (team: AgentTeam) => boolean,
+  ) => ReactNode;
   /** The editor assistant, wired by the caller; the studio works without it. */
   readonly onPropose?: TeamFlowProposeHandler;
 }
-
-type Creating =
-  | { readonly kind: "starter" }
-  | { readonly kind: "blank" }
-  | { readonly kind: "named"; readonly team: AgentTeam };
 
 /** One library for saved teams, drafts and versioned graphs. */
 export function TeamFlowLibrarySection({
@@ -123,19 +95,19 @@ export function TeamFlowLibrarySection({
   canEdit,
   lockedReason,
   namedTeams,
-  roleChoices,
   children,
   onPropose,
 }: TeamFlowLibrarySectionProps) {
   const gt = useGT();
   const m = useMessages();
-  const registry = useContext(RegistryContext);
   const live = useAtomValue(serverEnvironment.teamFlowsLive({ environmentId, input: {} }));
   const catalog = Option.getOrUndefined(AsyncResult.value(live));
   const drafts = useTeamFlowDrafts();
   const openKey = useOpenTeamFlowStudio();
   const restore = useAtomCommand(serverEnvironment.restoreTeamFlow, { reportFailure: false });
-  const [creating, setCreating] = useState<Creating | null>(null);
+  const [creating, setCreating] = useState(false);
+  const openGraph = useOpenTeamGraph(environmentId);
+  const available = unmigratedAgentTeams(namedTeams, catalog);
   const [importing, setImporting] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
   const prefix = `${environmentId}:`;
@@ -144,15 +116,17 @@ export function TeamFlowLibrarySection({
   const unpublished = [...drafts.values()].filter(
     (draft) =>
       draft.environmentId === environmentId &&
-      (draft.flowId === null || isDetachedTeamFlowDraft(draft)),
+      (draft.flowId === null || isDetachedTeamFlowDraft(draft)) &&
+      (!draft.migration ||
+        (isTeamFlowDraftDirty(draft) &&
+          !available.some((team) => team.id === draft.migration?.id))),
   );
   const writable = canEdit && lockedReason === undefined;
 
   const open = async (flow: TeamFlowSummary) => {
     setOpening(flow.id);
-    const ok = await openPublishedTeamFlow(registry, environmentId, flow);
+    await openGraph(flow);
     setOpening(null);
-    if (!ok) toastManager.add({ type: "error", title: gt`Couldn't open ${{ team: flow.name }}` });
   };
 
   const newMenu = (
@@ -164,12 +138,11 @@ export function TeamFlowLibrarySection({
         </Button>
         <Menu>
           <MenuTrigger render={<Button size="sm" variant="outline" disabled={!writable} />}>
-            <PlusIcon aria-hidden />
-            <T>New team</T>
+            <T context="ready-made agent teams to start from">Templates</T>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={() => setCreating({ kind: "starter" })}>
+            <MenuItem onClick={() => setCreating(true)}>
               <span className="max-w-72 min-w-0">
                 <span className="block">
                   <T>Starter team</T>
@@ -182,56 +155,30 @@ export function TeamFlowLibrarySection({
                 </span>
               </span>
             </MenuItem>
-            <MenuItem onClick={() => setCreating({ kind: "blank" })}>
-              <span className="max-w-72 min-w-0">
-                <span className="block">
-                  <T>From scratch</T>
-                </span>
-                <span className="block text-xs text-muted-foreground">
-                  <T>One agent that works on the message and answers.</T>
-                </span>
-              </span>
-            </MenuItem>
-            {namedTeams.length === 0 ? null : (
-              <>
-                <MenuSeparator />
-                <MenuGroup>
-                  <MenuGroupLabel>
-                    <T>Copy a named team</T>
-                  </MenuGroupLabel>
-                  {namedTeams.map((team) => (
-                    <MenuItem key={team.id} onClick={() => setCreating({ kind: "named", team })}>
-                      {team.name}
-                    </MenuItem>
-                  ))}
-                </MenuGroup>
-              </>
-            )}
             <MenuSeparator />
-            <MenuGroup>
-              <MenuGroupLabel>
-                <T>By role</T>
-              </MenuGroupLabel>
-              {roleChoices}
-            </MenuGroup>
+            {AGENT_TEAM_TEMPLATES.map((template) => (
+              <MenuItem key={template.id} onClick={() => openGraph(template)}>
+                <span className="max-w-72 min-w-0">
+                  <span className="block">{m(template.name)}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {m(template.description)}
+                  </span>
+                </span>
+              </MenuItem>
+            ))}
           </MenuPopup>
         </Menu>
+        <Button size="sm" disabled={!writable} onClick={() => openGraph()}>
+          <PlusIcon aria-hidden />
+          <T>New team</T>
+        </Button>
       </span>
     </ManagedControl>
   );
 
   return (
     <>
-      <SettingsSection title={gt`Create or import a team`}>
-        <SettingsRow
-          title={<T>Build a team graph</T>}
-          description={
-            <T>Start from a template, build from scratch, or import an existing team.</T>
-          }
-          control={newMenu}
-        />
-      </SettingsSection>
-      <SettingsSection title={gt`Saved teams`}>
+      <SettingsSection title={gt`Saved teams`} headerAction={newMenu}>
         {catalog === undefined ? (
           <SettingsRow
             title={
@@ -258,7 +205,7 @@ export function TeamFlowLibrarySection({
                   size="sm"
                   variant="outline"
                   disabled={!writable}
-                  onClick={() => setCreating({ kind: "starter" })}
+                  onClick={() => setCreating(true)}
                 >
                   <T>Use template</T>
                 </Button>
@@ -348,9 +295,9 @@ export function TeamFlowLibrarySection({
                     aria-label={gt`Open ${{ team: flow.name }}`}
                     onClick={() => void open(flow)}
                   >
-                    {opening === flow.id ? <Spinner size="sm" /> : null}
+                    {opening === flow.id ? <Spinner size="sm" /> : <WorkflowIcon aria-hidden />}
                     {writable && flow.archivedAt === null ? (
-                      <T context="verb, opens the editor">Edit</T>
+                      <T>Edit graph</T>
                     ) : (
                       <T context="verb, shows a team read-only">View</T>
                     )}
@@ -360,16 +307,16 @@ export function TeamFlowLibrarySection({
             />
           );
         })}
-        {children}
+        {catalog !== undefined &&
+          children(available, openGraph, (team) => {
+            const draft = drafts.get(namedTeamDraftKey(environmentId, team.id));
+            return draft !== undefined && isTeamFlowDraftDirty(draft);
+          })}
       </SettingsSection>
 
-      {creating === null ? null : (
-        <NewTeamFlowDialog
-          environmentId={environmentId}
-          creating={creating}
-          onClose={() => setCreating(null)}
-        />
-      )}
+      {creating ? (
+        <StarterTeamDialog environmentId={environmentId} onClose={() => setCreating(false)} />
+      ) : null}
       {importing ? (
         <TeamFlowImportDialog environmentId={environmentId} onClose={() => setImporting(false)} />
       ) : null}
@@ -381,11 +328,7 @@ export function TeamFlowLibrarySection({
           if (!next) openTeamFlowStudio(null);
         }}
       >
-        <DialogPopup
-          showCloseButton={false}
-          bottomStickOnMobile={false}
-          className="h-[calc(100dvh-2rem)] max-h-none w-[calc(100vw-2rem)] max-w-none overflow-hidden"
-        >
+        <DialogPopup showCloseButton={false} variant="workspace">
           <DialogTitle className="sr-only">
             <T>Team editor</T>
           </DialogTitle>
@@ -413,23 +356,19 @@ export function TeamFlowLibrarySection({
   );
 }
 
-function NewTeamFlowDialog({
+function StarterTeamDialog({
   environmentId,
-  creating,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly creating: Creating;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const formId = useId();
   const models = useTeamFlowModels(environmentId);
   const initial = models.defaultModel();
-  const [name, setName] = useState(creating.kind === "named" ? creating.team.name : "");
-  const [lead, setLead] = useState<ModelSelection | null>(
-    creating.kind === "named" ? (creating.team.lead ?? initial) : initial,
-  );
+  const [name, setName] = useState("");
+  const [lead, setLead] = useState<ModelSelection | null>(initial);
   const [developer, setDeveloper] = useState<ModelSelection | null>(initial);
   const [reviewer, setReviewer] = useState<ModelSelection | null>(initial);
   const [tester, setTester] = useState<ModelSelection | null>(initial);
@@ -446,49 +385,43 @@ function NewTeamFlowDialog({
   };
   const missingModel =
     lead === null ||
-    (creating.kind === "starter" &&
-      (developer === null ||
-        reviewer === null ||
-        (withTester && tester === null) ||
-        (withAdvisor && advisor === null)));
+    developer === null ||
+    reviewer === null ||
+    (withTester && tester === null) ||
+    (withAdvisor && advisor === null);
   const trimmed = name.trim();
   const create = () => {
     setAttempted(true);
     if (trimmed === "" || missingModel || lead === null) return;
-    const graph =
-      creating.kind === "blank"
-        ? blankTeamFlow(trimmed, lead, labels)
-        : creating.kind === "named"
-          ? { ...teamFlowOfAgentTeam(creating.team, lead, labels), name: trimmed }
-          : buildStarterTeamFlow({
-              name: trimmed,
-              models: {
-                lead,
-                developer: developer!,
-                reviewer: reviewer!,
-                ...(withTester && tester !== null ? { tester } : {}),
-                ...(withAdvisor && advisor !== null ? { advisor } : {}),
-              },
-              labels: {
-                ...labels,
-                developer: gt`Developer`,
-                reviewer: gt`Reviewer`,
-                tester: gt`Tester`,
-                advisor: gt`Advisor`,
-                route: gt`Sort the request`,
-                answer: gt`Answer in chat`,
-                build: gt`Build`,
-                consult: gt`Second opinion`,
-                test: gt`Tests`,
-                review: gt`Review`,
-                approve: gt`Your approval`,
-                output: gt({ context: "a team graph's last step" })`Result`,
-                questionBranch: gt({ context: "router branch label" })`Question`,
-                taskBranch: gt({ context: "router branch label" })`Task`,
-                reworkBranch: gt({ context: "label of a send-back connection" })`Needs work`,
-              },
-              approval,
-            });
+    const graph = buildStarterTeamFlow({
+      name: trimmed,
+      models: {
+        lead,
+        developer: developer!,
+        reviewer: reviewer!,
+        ...(withTester && tester !== null ? { tester } : {}),
+        ...(withAdvisor && advisor !== null ? { advisor } : {}),
+      },
+      labels: {
+        ...labels,
+        developer: gt`Developer`,
+        reviewer: gt`Reviewer`,
+        tester: gt`Tester`,
+        advisor: gt`Advisor`,
+        route: gt`Sort the request`,
+        answer: gt`Answer in chat`,
+        build: gt`Build`,
+        consult: gt`Second opinion`,
+        test: gt`Tests`,
+        review: gt`Review`,
+        approve: gt`Your approval`,
+        output: gt({ context: "a team graph's last step" })`Result`,
+        questionBranch: gt({ context: "router branch label" })`Question`,
+        taskBranch: gt({ context: "router branch label" })`Task`,
+        reworkBranch: gt({ context: "label of a send-back connection" })`Needs work`,
+      },
+      approval,
+    });
     const key = createUnpublishedDraft(environmentId, graph);
     onClose();
     openTeamFlowStudio(key);
@@ -513,25 +446,12 @@ function NewTeamFlowDialog({
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>
-            {creating.kind === "starter"
-              ? gt`New starter team`
-              : creating.kind === "blank"
-                ? gt`New team from scratch`
-                : gt`Copy ${{ team: creating.team.name }} as a graph`}
-          </DialogTitle>
+          <DialogTitle>{gt`New starter team`}</DialogTitle>
           <DialogDescription>
-            {creating.kind === "named" ? (
-              <T>
-                The named team stays as it is. The graph is an independent copy you edit and publish
-                on its own.
-              </T>
-            ) : (
-              <T>
-                Choose each agent's model now. You can change everything in the editor before
-                publishing.
-              </T>
-            )}
+            <T>
+              Choose each agent's model now. You can change everything in the editor before
+              publishing.
+            </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -561,29 +481,23 @@ function NewTeamFlowDialog({
                 </span>
               ) : null}
             </label>
-            {creating.kind === "named" && creating.team.lead !== undefined
-              ? null
-              : modelRow(gt({ context: "the agent that runs a team" })`Lead`, lead, setLead)}
-            {creating.kind === "starter" ? (
-              <>
-                {modelRow(gt`Developer`, developer, setDeveloper)}
-                {modelRow(gt`Reviewer`, reviewer, setReviewer)}
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch size="sm" checked={withTester} onCheckedChange={setWithTester} />
-                  <T>Tests next to review</T>
-                </label>
-                {withTester ? modelRow(gt`Tester`, tester, setTester) : null}
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch size="sm" checked={withAdvisor} onCheckedChange={setWithAdvisor} />
-                  <T>An advisor the developer can consult</T>
-                </label>
-                {withAdvisor ? modelRow(gt`Advisor`, advisor, setAdvisor) : null}
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch size="sm" checked={approval} onCheckedChange={setApproval} />
-                  <T>Ask me before the result goes out</T>
-                </label>
-              </>
-            ) : null}
+            {modelRow(labels.lead, lead, setLead)}
+            {modelRow(gt`Developer`, developer, setDeveloper)}
+            {modelRow(gt`Reviewer`, reviewer, setReviewer)}
+            <label className="flex items-center gap-2 text-sm">
+              <Switch size="sm" checked={withTester} onCheckedChange={setWithTester} />
+              <T>Tests next to review</T>
+            </label>
+            {withTester ? modelRow(gt`Tester`, tester, setTester) : null}
+            <label className="flex items-center gap-2 text-sm">
+              <Switch size="sm" checked={withAdvisor} onCheckedChange={setWithAdvisor} />
+              <T>An advisor the developer can consult</T>
+            </label>
+            {withAdvisor ? modelRow(gt`Advisor`, advisor, setAdvisor) : null}
+            <label className="flex items-center gap-2 text-sm">
+              <Switch size="sm" checked={approval} onCheckedChange={setApproval} />
+              <T>Ask me before the result goes out</T>
+            </label>
             {attempted && missingModel ? (
               <p className="text-xs text-destructive">
                 <T>Choose a model for each agent.</T>

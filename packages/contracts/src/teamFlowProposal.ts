@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, PositiveInt, ProjectId, TrimmedString } from "./baseSchemas.ts";
+import { UploadChatImageAttachment } from "./chatAttachment.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   isTextOnlyTeamFlowAgent,
@@ -24,6 +25,7 @@ const HISTORY_MAX_TURNS = 12;
 const MODEL_CHOICES_MAX = 32;
 const EVIDENCE_NOTE_MAX_CHARS = 4_000;
 const EVIDENCE_STEPS_MAX = 128;
+const IMAGES_MAX = 4;
 
 /** What one proposal request may carry, so a prompt stays bounded. */
 export const TEAM_FLOW_PROPOSAL_LIMITS = {
@@ -34,6 +36,10 @@ export const TEAM_FLOW_PROPOSAL_LIMITS = {
   /** Bytes of each graph the request carries, well below what a publish allows. */
   graphBytes: 120_000,
   explanationChars: 4_000,
+  /** Screenshots of one request; the server checks their decoded bytes, not the declared size. */
+  images: IMAGES_MAX,
+  imageBytes: 2 * 1024 * 1024,
+  totalImageBytes: 4 * 1024 * 1024,
 } as const;
 
 const RequestText = TrimmedString.check(
@@ -103,6 +109,10 @@ export const TeamFlowProposalInput = Schema.Struct({
     Schema.Array(TeamFlowProposalModelChoice).check(Schema.isMaxLength(MODEL_CHOICES_MAX)),
   ),
   evidence: Schema.optionalKey(TeamFlowRunEvidence),
+  /** Screenshots for this request only: the model sees them, nothing keeps them. */
+  images: Schema.optionalKey(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(IMAGES_MAX)),
+  ),
   /** Picks which providers the project allows; the assistant still reads no project files. */
   projectId: Schema.optionalKey(ProjectId),
   /** The model that answers; it is used as chosen, with no fallback. */

@@ -704,11 +704,13 @@ export function ComposerRestingImagePreviews({
   );
 }
 
-/** Attachments of the queued message being edited; they are already uploaded. */
-export function ComposerQueuedAttachmentRow({
+/** Attachments that are ready to send and need no upload progress. */
+export function ComposerAttachmentRow({
   attachments,
   onRemove,
+  compact = false,
 }: {
+  readonly compact?: boolean;
   readonly attachments: ReadonlyArray<{
     readonly attachment: ChatAttachment;
     readonly url: string | null;
@@ -717,11 +719,14 @@ export function ComposerQueuedAttachmentRow({
 }) {
   const gt = useGT();
   return (
-    <div className="mb-3 flex flex-wrap gap-2">
+    <div className={cn("flex gap-2", compact ? "overflow-x-auto" : "mb-3 flex-wrap")}>
       {attachments.map(({ attachment, url }) => (
         <div
           key={attachment.id}
-          className="relative h-16 w-16 overflow-hidden rounded-lg border border-border/80 bg-background"
+          className={cn(
+            "relative shrink-0 overflow-hidden rounded-lg border border-border/80 bg-background",
+            compact ? "size-14" : "size-16",
+          )}
         >
           {attachment.type === "image" && url ? (
             <img src={url} alt={attachment.name} className="h-full w-full object-cover" />
@@ -731,6 +736,7 @@ export function ComposerQueuedAttachmentRow({
             </div>
           )}
           <Button
+            type="button"
             variant="media-close"
             size="icon-xs"
             className="absolute right-1 top-1"
@@ -749,15 +755,18 @@ export function ComposerQueuedAttachmentRow({
 // footer unmounts, and a detached input never delivers its change event.
 export function ComposerAttachInput({
   ref,
+  accept,
   onPickFiles,
 }: {
   readonly ref: Ref<HTMLInputElement>;
+  readonly accept?: string;
   readonly onPickFiles: (files: File[]) => void;
 }) {
   return (
     <input
       ref={ref}
       type="file"
+      accept={accept}
       multiple
       className="hidden"
       onChange={(event) => {
@@ -772,7 +781,9 @@ export function ComposerAttachInput({
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
+  label,
 }: {
+  readonly label?: string;
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a Files / Folder menu. */
   readonly onPickFolder?: (() => void) | undefined;
@@ -790,14 +801,10 @@ export function ComposerAttachButton({
             size="icon-sm"
             onPointerDown={(event) => event.preventDefault()}
             onClick={onOpenPicker}
-            aria-label={gt`Attach files`}
+            aria-label={label ?? gt`Attach files`}
           />
         }
-        label={
-          <>
-            <T>Attach files</T>
-          </>
-        }
+        label={label ?? gt`Attach files`}
       >
         {icon}
       </SharedTooltipTrigger>

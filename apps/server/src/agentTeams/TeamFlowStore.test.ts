@@ -416,6 +416,61 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
     ),
   );
 
+  it.effect(
+    "publishes a named team once and keeps its identity across versions, archive and restart",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* tempDir;
+          const source = {
+            id: "team-1",
+            name: "Reviewers",
+            members: [
+              {
+                role: "review" as const,
+                name: "Reviewer",
+                required: false,
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+              },
+            ],
+          };
+          const start = () => boot(dir, { agentTeams: [source] });
+          const input = { graph: graph("New name"), migrateFrom: source };
+          const id = yield* Effect.gen(function* () {
+            const flows = yield* store;
+            for (const stale of [
+              { ...source, name: "Renamed" },
+              { ...source, id: "gone" },
+            ]) {
+              assert.equal(
+                yield* reason(flows.publish({ ...input, migrateFrom: stale }, person)),
+                "conflict",
+              );
+            }
+            assert.deepEqual(yield* flows.list, []);
+            const first = yield* flows.publish(input, person);
+            assert.equal(first.summary.migratedFrom, source.id);
+            assert.equal(yield* reason(flows.publish(input, person)), "conflict");
+            const next = yield* flows.publish(
+              { id: first.summary.id, expectedVersion: 1, graph: graph("Again") },
+              person,
+            );
+            assert.equal(next.version.migratedFrom, source.id);
+            yield* flows.archive(first.summary.id, person);
+            return first.summary.id;
+          }).pipe(Effect.provide(start()));
+          yield* Effect.gen(function* () {
+            const flows = yield* store;
+            const list = yield* flows.list;
+            assert.equal(list.length, 1);
+            assert.equal(list[0]!.migratedFrom, source.id);
+            assert.equal(list[0]!.id, id);
+            assert.equal(yield* reason(flows.publish(input, person)), "conflict");
+          }).pipe(Effect.provide(start()));
+        }),
+      ),
+  );
+
   it.effect("refuses a version whose pick a named team saved before already uses", () =>
     Effect.scoped(
       Effect.gen(function* () {

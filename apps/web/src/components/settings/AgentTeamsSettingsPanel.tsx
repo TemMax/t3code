@@ -9,7 +9,7 @@ import {
   type ModelSelection,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronDownIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon, Trash2Icon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";
 
 import { agentTeamModelProblem } from "../../agentTeams";
@@ -67,10 +67,7 @@ export function AgentTeamsSettingsPanel({
         title={gt`Agent teams`}
         description={
           supported && environment?.serverConfig?.environment.capabilities.teamFlows === true ? (
-            <T>
-              Choose a team next to the model in chat. Set the steps yourself or let the lead
-              decide.
-            </T>
+            <T>Open a team to edit its graph. Choose a published team next to the model in chat.</T>
           ) : supported ? (
             <T>
               Pick a team next to the model in any thread. The lead then hands work to its members.
@@ -196,13 +193,17 @@ function SavedTeamsSection({
     </>
   ) : null;
   const teamRows = (
+    visibleTeams: ReadonlyArray<AgentTeam>,
+    edit: (team: AgentTeam) => void,
+    dirty?: (team: AgentTeam) => boolean,
+  ) => (
     <>
       {readOnlyReason === undefined ? null : (
         <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
           {readOnlyReason}
         </p>
       )}
-      {atLimit ? (
+      {atLimit && !supportsFlows ? (
         <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
           <T>This environment already has the most teams it can keep. Delete one first.</T>
         </p>
@@ -263,10 +264,17 @@ function SavedTeamsSection({
           />
         </>
       ) : (
-        teams.map((team) => (
+        visibleTeams.map((team) => (
           <SettingsRow
             key={team.id}
             title={team.name}
+            status={
+              dirty?.(team) ? (
+                <Badge variant="info">
+                  <T context="unpublished changes to a team">Draft</T>
+                </Badge>
+              ) : undefined
+            }
             description={<LeadSummary team={team} describeModel={describeModel} />}
             control={
               <ManagedControl reason={lockedReason}>
@@ -276,9 +284,16 @@ function SavedTeamsSection({
                     variant="outline"
                     disabled={!canEdit}
                     aria-label={gt`Edit ${{ team: team.name }}`}
-                    onClick={() => dialog.edit(team)}
+                    onClick={() => edit(team)}
                   >
-                    <T context="verb, opens the editor">Edit</T>
+                    {supportsFlows ? (
+                      <>
+                        <WorkflowIcon aria-hidden />
+                        <T>Edit graph</T>
+                      </>
+                    ) : (
+                      <T context="verb, opens the editor">Edit</T>
+                    )}
                   </Button>
                   <Button
                     size="icon-sm"
@@ -324,14 +339,6 @@ function SavedTeamsSection({
           lockedReason={lockedReason}
           namedTeams={teams}
           onPropose={onProposeTeamFlow ?? environmentProposer}
-          roleChoices={
-            <>
-              {templateChoices}
-              <MenuItem disabled={atLimit} onClick={dialog.create}>
-                <T>Choose the roles and models yourself.</T>
-              </MenuItem>
-            </>
-          }
         >
           {teamRows}
         </TeamFlowLibrarySection>
@@ -367,7 +374,7 @@ function SavedTeamsSection({
             )
           }
         >
-          {teamRows}
+          {teamRows(teams, dialog.edit)}
         </SettingsSection>
       )}
       {dialog.dialog}

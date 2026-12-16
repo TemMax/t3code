@@ -20,7 +20,11 @@ import {
   pickableTeamFlowChoices,
   resolveAgentTeamChoice,
 } from "./agentTeams";
-import { currentTeamFlowRun, teamFlowApprovalStepName } from "@t3tools/client-runtime/team-flows";
+import {
+  currentTeamFlowRun,
+  teamFlowApprovalStepName,
+  unmigratedAgentTeams,
+} from "@t3tools/client-runtime/team-flows";
 
 const SKILL = "orchestration:ship";
 const skill = (patch: Partial<ServerProviderSkill> = {}): ServerProviderSkill => ({
@@ -116,6 +120,19 @@ const summary = (id: string, version: number, archived = false): TeamFlowSummary
   archivedAt: archived ? "2026-12-10T00:00:00.000Z" : null,
 });
 const withFlows = { ...supported, teamFlows: true };
+
+it("offers one versioned team and keeps its skill and old thread choice after migration", () => {
+  const current = config(withFlows);
+  const teams = current.settings.agentTeams;
+  for (const archived of [false, true]) {
+    const catalog = [{ ...summary("review", 3, archived), migratedFrom: "ship" }];
+    expect(unmigratedAgentTeams(teams, catalog)).toEqual(
+      teams.filter((team) => team.id !== "ship"),
+    );
+    expect(resolveAgentTeamChoice(teams, "ship", catalog).kind).toBe("team");
+    expect(offeredTeamSkill(current, teamFlowPick("review", 2), catalog)).toBe(SKILL);
+  }
+});
 
 it("runs an older pinned version and leaves a named team that holds a pick's id alone", () => {
   const catalog = [summary("review", 3), summary("old", 1, true)];

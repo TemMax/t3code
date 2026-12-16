@@ -1,5 +1,5 @@
 import { teamSkillAction, teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
-import { latestTeamFlowPick } from "@t3tools/client-runtime/team-flows";
+import { latestTeamFlowPick, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import type {
   AgentTeam,
   ScopedThreadRef,
@@ -62,6 +62,7 @@ export function AgentTeamChip(props: {
   const teamFlows = useTeamFlowCatalog(props.threadRef.environmentId, config);
   if (!offersAgentTeams(config)) return null;
   const teams = config.settings.agentTeams;
+  const visibleTeams = unmigratedAgentTeams(teams, teamFlows);
   const choice = resolveAgentTeamChoice(teams, agentTeamId, teamFlows);
   const currentId =
     choice.kind === "team"
@@ -185,7 +186,7 @@ export function AgentTeamChip(props: {
       group: teamGroup,
       on: currentId === SOLO_AGENT_TEAM_ID,
     },
-    ...teams.map((team) => ({
+    ...visibleTeams.map((team) => ({
       id: team.id,
       title: team.name,
       subtitle: describeTeam(team),
@@ -245,7 +246,7 @@ export function AgentTeamChip(props: {
             disabled: skillAction.kind === "unavailable",
           },
         ]),
-    ...(teams.length > 0 || flowChoices.length > 0 || choice.kind === "flow"
+    ...(visibleTeams.length > 0 || flowChoices.length > 0 || choice.kind === "flow"
       ? []
       : [
           {

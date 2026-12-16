@@ -138,6 +138,8 @@ const makeServerConfig = (
         agentTeamAdvisor: agentTeams,
         teamFlows,
         teamFlowExecution,
+        teamFlowMigration: teamFlows,
+        teamFlowProposalImages: teamFlows,
       },
     },
     auth,
@@ -533,6 +535,7 @@ const teamFlowSummaries = (): ReadonlyArray<TeamFlowSummary> => {
   }
   return [...latest.values()].map((version) => ({
     id: version.id,
+    ...(version.migratedFrom && { migratedFrom: version.migratedFrom }),
     name: version.graph.name,
     version: version.version,
     publishedAt: version.publishedAt,
@@ -602,7 +605,9 @@ const handlers: Record<string, (input: never) => unknown> = {
             currentVersion: current.version,
           }),
         );
+      const migratedFrom = input.migrateFrom?.id ?? current?.migratedFrom;
       const version: TeamFlowVersion = {
+        ...(migratedFrom && { migratedFrom }),
         id: input.id ?? `flow-${teamFlowSummaries().length + 1}`,
         version: (current?.version ?? 0) + 1,
         publishedAt: DateTime.formatIso(AT),
