@@ -83,6 +83,8 @@ import {
   TeamFlowNodeKind,
   TeamFlowProgress,
   TeamFlowRunStatus,
+  TeamFlowScript,
+  TeamFlowScriptSha256,
   TeamFlowStepProgress,
   TeamFlowStepStatus,
   TeamFlowUsage,
@@ -1087,6 +1089,10 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
 });
 export type OrchestrationV2TeamFlowStep = typeof OrchestrationV2TeamFlowStep.Type;
 
+const TeamFlowScriptDigests = Schema.Array(
+  Schema.Struct({ path: TeamFlowScript.fields.path, sha256: TeamFlowScriptSha256 }),
+).check(Schema.isMaxLength(512));
+
 /**
  * Where a team flow run stands, kept on its run and written only through `team-flow.apply`. It
  * holds the pinned graph with its private instructions, so the server never sends it to a client.
@@ -1105,6 +1111,11 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
   edges: Schema.Array(TeamFlowEdgeUse),
   /** The thread each agent last worked in, which `continue` context goes on in. */
   agentThreads: Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
+  /**
+   * The SHA-256 of each script file the graph names, read before any step worked. A script runs
+   * only while its file still matches; a run without its path here never runs it.
+   */
+  scriptDigests: Schema.optional(TeamFlowScriptDigests),
   /** Agent turns started, bounded before each new one. */
   launches: NonNegativeInt,
   /** Server restarts this run went on through, bounded. */
@@ -1194,6 +1205,7 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     graph: TeamFlow,
     request: Schema.String,
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
+    scriptDigests: OrchestrationV2TeamFlowRunState.fields.scriptDigests,
   }),
   /**
    * A full agent names its thread and turn. For a script, text answer or compact handoff,

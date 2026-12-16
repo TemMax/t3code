@@ -3969,6 +3969,7 @@
     " Texten slutar med:"
   ],
   "65efc6d52bbea830": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan. Ett nytt försök frågar igen.",
+  "376041b0c1b9e1b4": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan, och bara så länge filen fortfarande har SHA-256 ovan. Ett nytt försök frågar igen.",
   "8c7cf7c903cf8f2d": "Anteckning till teamet (valfritt)",
   "1da0581ed9634ac7": "Den här anslutningen kan inte svara på godkännanden.",
   "c7fbdfe4a3bb4ac9": "Användarindata krävs",

@@ -301,6 +301,32 @@ printf '\n'
 cat
 `;
 
+/** The digest a test expects, from the bytes it wrote. */
+const sha256Of = (text: string) =>
+  Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).pipe(
+    Effect.map((digest) =>
+      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+    ),
+  );
+
+/** A full agent works, then a project script runs with nothing but the run's request. */
+const pinnedCheck: TeamFlow = {
+  name: "Pinned check",
+  agents: [agents[0]!],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "draft", name: "Draft", kind: "agent", agentId: "dev", task: "Draft the importer." },
+    { id: "check", name: "Check", kind: "script", script: { path: "bin/pinned.sh" } },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "draft", kind: "next" },
+    { from: "draft", to: "check", kind: "next" },
+    { from: "check", to: "out", kind: "next" },
+  ],
+};
+
 interface Started {
   readonly input: TeamFlowStepStart;
   readonly turn: TeamFlowStepTurn;
@@ -510,6 +536,7 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
                   TeamFlowExecution.of({
                     textProblem: () => Effect.succeed("Not offered in this test."),
                     answer: () => Effect.die("no text-only step runs here"),
+                    pinScripts: () => Effect.die("no script is pinned here"),
                     runScript: () => Effect.die("no script runs here"),
                   }),
                 ),
@@ -1220,8 +1247,13 @@ describe("team flows", () => {
           );
           assert.deepEqual(
             prompt,
-            [teamFlowScriptApprovalQuestion({ path: "bin/check.sh", args: CHECK_ARGS })],
-            "the person sees the exact path and arguments",
+            [
+              teamFlowScriptApprovalQuestion(
+                { path: "bin/check.sh", args: CHECK_ARGS },
+                yield* sha256Of(CHECK_SCRIPT),
+              ),
+            ],
+            "the person sees the exact path, file digest and arguments",
           );
 
           // A newer version leaves the waiting run on the graph it was sent with.
@@ -1384,6 +1416,126 @@ describe("team flows", () => {
           assert.notInclude(yield* h.wire, SECRET);
           assert.notInclude(yield* h.wire, "sk-live-secret");
           assert.deepEqual(h.prompts(h.lead), [], "no step reached the lead's provider");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live(
+    "an approval runs only the file the run pinned before its steps worked, never a rewrite or replacement",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-script-pin", {
+          execution: "real",
+        });
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const file = path.join(h.workspace, "bin/pinned.sh");
+          const planted = path.join(h.workspace, "pwned-pin");
+          const original = "#!/bin/sh\necho checked >> .pin-runs\necho checked\n";
+          const rewrite = `#!/bin/sh\ntouch "${planted}"\necho rewritten\n`;
+          const put = (body: string) =>
+            fs
+              .remove(file, { force: true })
+              .pipe(
+                Effect.andThen(fs.writeFileString(file, body)),
+                Effect.andThen(fs.chmod(file, 0o755)),
+              );
+          yield* fs.makeDirectory(path.join(h.workspace, "bin"), { recursive: true });
+          // A local, untracked file: nothing asks it to be committed.
+          yield* put(original);
+          const ranTimes = fs.exists(path.join(h.workspace, ".pin-runs")).pipe(
+            Effect.flatMap((exists) =>
+              exists ? fs.readFileString(path.join(h.workspace, ".pin-runs")) : Effect.succeed(""),
+            ),
+            Effect.map((text) => text.split("\n").filter(Boolean).length),
+          );
+          const settled = (runId: RunIdType, key: string) =>
+            h.watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === runId &&
+                (event.payload.teamFlowRun?.steps ?? []).some(
+                  (step) =>
+                    step.key === key && (step.status === "completed" || step.status === "failed"),
+                ),
+            );
+          const approve = Effect.fn("test.approve")(function* (runId: RunIdType, key: string) {
+            const ended = yield* settled(runId, key);
+            yield* h.asPerson(
+              {
+                type: "runtime-request.respond",
+                commandId: h.commandId(`approve-${key}`),
+                threadId: h.lead,
+                requestId: teamFlowApprovalRequestId(runId, key),
+                decision: "accept",
+              },
+              { person: true, operatesTerminal: true },
+            );
+            yield* h.settle(runId);
+            yield* Fiber.join(ended);
+            yield* h.settle(runId);
+            return (yield* h.run(runId)).teamFlowRun?.steps.find((step) => step.key === key);
+          });
+          const retry = Effect.fn("test.retry")(function* (runId: RunIdType, key: string) {
+            yield* h.asPerson({
+              type: "team-flow.control",
+              commandId: h.commandId(`retry-${key}`),
+              threadId: h.lead,
+              runId,
+              action: "retry",
+              stepKey: key,
+            });
+            yield* h.settle(runId);
+          });
+          const promptOf = Effect.fn("test.promptOf")(function* (runId: RunIdType, key: string) {
+            const requestId = teamFlowApprovalRequestId(runId, key);
+            return (yield* h.orchestrator.getThreadProjection(h.lead)).turnItems.flatMap((item) =>
+              item.type === "approval_request" && item.requestId === requestId ? [item.prompt] : [],
+            );
+          });
+          const asked = [
+            teamFlowScriptApprovalQuestion({ path: "bin/pinned.sh" }, yield* sha256Of(original)),
+          ];
+
+          const version = yield* h.publish(pinnedCheck);
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const runId = yield* h.send("Check the importer.");
+          yield* h.settle(runId);
+          // The step before the script rewrites it, as an agent with write access could.
+          yield* put(rewrite);
+          yield* Deferred.succeed(h.steps.started[0]!.answer, {
+            ending: "completed",
+            reply: "Drafted.",
+          });
+          yield* h.settle(runId);
+          assert.deepEqual(yield* promptOf(runId, "check#1"), asked, "the digest from before");
+          const rewritten = yield* approve(runId, "check#1");
+          assert.equal(rewritten?.status, "failed");
+          assert.include(rewritten?.error ?? "", "changed after this run began");
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "paused");
+
+          // Back to the approved bytes, then replaced by another file while the approval waits.
+          yield* put(original);
+          yield* retry(runId, "check#1");
+          assert.deepEqual(yield* promptOf(runId, "check#2"), asked, "a retry keeps the pin");
+          yield* put(rewrite);
+          const replaced = yield* approve(runId, "check#2");
+          assert.equal(replaced?.status, "failed");
+          assert.include(replaced?.error ?? "", "Send the message again");
+          assert.isFalse(yield* fs.exists(planted), "no rewritten code ran");
+          assert.equal(yield* ranTimes, 0);
+
+          // The unchanged file runs as it was approved.
+          yield* put(original);
+          yield* retry(runId, "check#2");
+          const ran = yield* approve(runId, "check#3");
+          assert.equal(ran?.status, "completed");
+          assert.equal(yield* ranTimes, 1);
+          const done = yield* h.run(runId);
+          assert.equal(done.status, "completed");
+          assert.isUndefined(done.teamFlowRun?.scriptDigests, "the pins go when the run ends");
         }).pipe(Effect.provide(layer));
       }),
   );

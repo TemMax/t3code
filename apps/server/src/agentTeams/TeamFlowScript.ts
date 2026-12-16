@@ -10,6 +10,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeBuffer from "node:buffer";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a one-shot sha256 of bytes already read
+import * as NodeCrypto from "node:crypto";
 
 export const TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS = 8000;
 const TEAM_FLOW_SCRIPT_MAX_STDIN_BYTES = 256 * 1024;
@@ -22,6 +24,7 @@ const TEAM_FLOW_SCRIPT_MAX_TIMEOUT_MS = 30 * 60_000;
 const MAX_STDOUT_BYTES = TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS * 4;
 const MAX_STDERR_BYTES = 64 * 1024;
 const STDERR_TAIL_CHARS = 400;
+const MAX_PINNED_BYTES = 16 * 1024 * 1024;
 const FORCE_KILL_AFTER = "1 second";
 
 // The child gets these and nothing else: no tokens, no T3 variables, no HOME-scoped config.
@@ -46,6 +49,7 @@ export const TeamFlowScriptErrorKind = Schema.Literals([
   "output-too-large",
   "invalid-output",
   "io",
+  "changed",
 ]);
 export type TeamFlowScriptErrorKind = typeof TeamFlowScriptErrorKind.Type;
 
@@ -75,6 +79,8 @@ export interface TeamFlowScriptInput {
   /** JSON text, written to the child's stdin. */
   readonly stdin: string;
   readonly timeoutMs?: number | undefined;
+  /** The file's pinned SHA-256: the script runs only while its file still matches it. */
+  readonly sha256?: string | undefined;
 }
 
 const fail = (kind: TeamFlowScriptErrorKind, reason: string) =>
@@ -175,28 +181,20 @@ const collectBytes = (
     Effect.map((state) => NodeBuffer.Buffer.concat(state.chunks, state.bytes)),
   );
 
-/**
- * Runs one project executable after a person approved it: the path and arguments come only
- * from trusted static graph data, run data reaches the child only as JSON on stdin. Its stdout
- * is the result. Interruption, a timeout or any failure stops the child's whole process group.
- */
-export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
-  input: TeamFlowScriptInput,
-) {
-  const invalid = validateRequest(input);
-  if (invalid !== undefined) return yield* fail("invalid-request", invalid);
+const refusedPath = (relative: string, why: string) =>
+  fail("refused-path", `The script '${shown(relative)}' ${why}.`);
 
+/** The project folder and the regular file inside it that `relative` names, both resolved. */
+const resolveScriptFile = Effect.fn("TeamFlowScript.resolve")(function* (
+  cwd: string,
+  relative: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  const hostEnv = yield* HostProcess.Environment;
-  const relative = input.script.path;
-  const refused = (why: string) => fail("refused-path", `The script '${shown(relative)}' ${why}.`);
-
-  if (!pathService.isAbsolute(input.cwd)) {
+  if (!pathService.isAbsolute(cwd)) {
     return yield* fail("invalid-request", "The project folder must be an absolute path.");
   }
-  const root = yield* fs.realPath(input.cwd).pipe(Effect.option);
+  const root = yield* fs.realPath(cwd).pipe(Effect.option);
   if (Option.isNone(root)) {
     return yield* fail("invalid-request", "The project folder does not exist.");
   }
@@ -208,7 +206,7 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
   const target = yield* fs
     .realPath(pathService.join(root.value, ...relative.split("/")))
     .pipe(Effect.option);
-  if (Option.isNone(target)) return yield* refused("does not exist in the project");
+  if (Option.isNone(target)) return yield* refusedPath(relative, "does not exist in the project");
   const inside = pathService.relative(root.value, target.value);
   if (
     inside === "" ||
@@ -216,14 +214,76 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
     inside.startsWith(`..${pathService.sep}`) ||
     pathService.isAbsolute(inside)
   ) {
-    return yield* refused("resolves outside the project");
+    return yield* refusedPath(relative, "resolves outside the project");
   }
   const info = yield* fs.stat(target.value).pipe(Effect.option);
   if (Option.isNone(info) || info.value.type !== "File") {
-    return yield* refused("is not a regular file");
+    return yield* refusedPath(relative, "is not a regular file");
   }
-  if (platform !== "win32" && (info.value.mode & 0o111) === 0) {
-    return yield* refused("is not executable; mark it executable (chmod +x)");
+  return { root: root.value, target: target.value, info: info.value };
+});
+
+/** The SHA-256 of a resolved script file, read whole and bounded; its bytes go nowhere else. */
+const fileSha256 = Effect.fn("TeamFlowScript.fileSha256")(function* (
+  target: string,
+  relative: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const tooLarge = refusedPath(relative, `is larger than ${MAX_PINNED_BYTES} bytes`);
+  const info = yield* fs.stat(target).pipe(Effect.option);
+  if (Option.isSome(info) && info.value.size > BigInt(MAX_PINNED_BYTES)) return yield* tooLarge;
+  const bytes = yield* fs.readFile(target).pipe(
+    Effect.mapError(
+      (cause) =>
+        new TeamFlowScriptError({
+          kind: "io",
+          reason: `Could not read '${shown(relative)}'.`,
+          cause,
+        }),
+    ),
+  );
+  if (bytes.byteLength > MAX_PINNED_BYTES) return yield* tooLarge;
+  return NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+});
+
+/**
+ * The SHA-256 a run pins for a project script before any of its steps works. It reads the file
+ * where it would run, through the same path checks, and never runs or keeps it.
+ */
+export const digestTeamFlowScript = Effect.fn("TeamFlowScript.digest")(function* (input: {
+  readonly cwd: string;
+  readonly path: string;
+}) {
+  const problem = typeof input.path === "string" ? pathProblem(input.path) : "must be text";
+  if (problem !== undefined) return yield* fail("invalid-request", `The script path ${problem}.`);
+  const { target } = yield* resolveScriptFile(input.cwd, input.path);
+  return yield* fileSha256(target, input.path);
+});
+
+/**
+ * Runs one project executable after a person approved it: the path and arguments come only
+ * from trusted static graph data, run data reaches the child only as JSON on stdin. Its stdout
+ * is the result. Interruption, a timeout or any failure stops the child's whole process group.
+ */
+export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
+  input: TeamFlowScriptInput,
+) {
+  const invalid = validateRequest(input);
+  if (invalid !== undefined) return yield* fail("invalid-request", invalid);
+
+  const platform = yield* HostProcess.Platform;
+  const hostEnv = yield* HostProcess.Environment;
+  const relative = input.script.path;
+  const { root, target, info } = yield* resolveScriptFile(input.cwd, relative);
+  if (platform !== "win32" && (info.mode & 0o111) === 0) {
+    return yield* refusedPath(relative, "is not executable; mark it executable (chmod +x)");
+  }
+  // The last check before spawn: a file changed since the run pinned it is not what was approved.
+  if (input.sha256 !== undefined && (yield* fileSha256(target, relative)) !== input.sha256) {
+    return yield* fail(
+      "changed",
+      `The script '${shown(relative)}' changed after this run began, so its approval does not cover it. Send the message again to approve the new version.`,
+    );
   }
 
   const timeoutMs = input.timeoutMs ?? TEAM_FLOW_SCRIPT_DEFAULT_TIMEOUT_MS;
@@ -239,8 +299,8 @@ export const runTeamFlowScript = Effect.fn("TeamFlowScript.run")(function* (
     const processScope = yield* Scope.fork(yield* Effect.scope);
     const child = yield* spawner
       .spawn(
-        ChildProcess.make(target.value, [...(input.script.args ?? [])], {
-          cwd: root.value,
+        ChildProcess.make(target, [...(input.script.args ?? [])], {
+          cwd: root,
           env: minimalEnv(hostEnv, platform),
           extendEnv: false,
           shell: false,

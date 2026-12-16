@@ -368,9 +368,20 @@ function makeScript() {
   // Work a stop interrupted, by the request it was doing.
   const abandoned: Array<TeamFlowTextRequest | TeamFlowScriptRequest> = [];
   const textProblem: { value: string | undefined } = { value: undefined };
+  // What each script file hashes to now; a path missing here is not a file in the project.
+  const files = new Map<string, string>([["scripts/lint.sh", "1".repeat(64)]]);
+  const pinned: Array<ReadonlyArray<string>> = [];
   let next = 0;
   const execution = TeamFlowExecution.of({
     textProblem: () => Effect.sync(() => textProblem.value),
+    pinScripts: ({ paths }) =>
+      Effect.sync(() => {
+        pinned.push(paths);
+        return paths.flatMap((path) => {
+          const sha256 = files.get(path);
+          return sha256 === undefined ? [] : [{ path, sha256 }];
+        });
+      }),
     answer: (request) =>
       Effect.suspend(() => {
         const reply = Deferred.makeUnsafe<TeamFlowTextAnswer, TeamFlowExecutionError>();
@@ -409,7 +420,18 @@ function makeScript() {
           yield* Deferred.succeed(entry.answer, { ending: "stopped", reply: "" });
       }),
   });
-  return { service, execution, started, interrupted, asked, ran, abandoned, textProblem };
+  return {
+    service,
+    execution,
+    started,
+    interrupted,
+    asked,
+    ran,
+    abandoned,
+    textProblem,
+    files,
+    pinned,
+  };
 }
 
 const layerDatabase = SqlitePersistence.layerMemory;
@@ -1129,6 +1151,9 @@ describe("TeamFlowRuntime", () => {
             request: "Ship it.",
             inputs: [{ name: "Draft", result: "Drafted v1 in src/app.ts." }],
           });
+          // Pinned once, when the run began and before the draft worked.
+          assert.deepEqual(script.pinned, [["scripts/lint.sh"]]);
+          assert.equal(lint.request.sha256, "1".repeat(64));
           const launched = (yield* readRun(threadId, runId)).teamFlowRun?.steps.find(
             (step) => step.key === "lint#1",
           );
@@ -1511,6 +1536,13 @@ describe("TeamFlowRuntime", () => {
             assert.equal(held?.status, "failed");
             assert.include(held?.error ?? "", "It was not run again");
             assert.lengthOf(script.ran, 2, "a restart never runs a script again on its own");
+            // The pin is read back from storage and never taken again within the run.
+            const pinsBefore = script.pinned.length;
+            script.files.set("scripts/lint.sh", "2".repeat(64));
+            assert.deepEqual(
+              (yield* readRun(restarted.threadId, restarted.runId)).teamFlowRun?.scriptDigests,
+              [{ path: "scripts/lint.sh", sha256: "1".repeat(64) }],
+            );
             const intake = yield* intakeFor;
             yield* intake(
               { type: "team-flow.control", action: "retry", stepKey: "lint#1" },
@@ -1523,6 +1555,26 @@ describe("TeamFlowRuntime", () => {
             const again = yield* readRun(restarted.threadId, restarted.runId);
             assert.equal(again.teamFlow?.status, "waiting-approval", "a retry asks a person again");
             assert.lengthOf(script.ran, 2);
+            assert.equal(script.pinned.length, pinsBefore);
+            yield* intake(
+              {
+                type: "runtime-request.respond",
+                requestId: teamFlowApprovalRequestId(restarted.runId, "lint#2"),
+                decision: "accept",
+              },
+              restarted.threadId,
+              restarted.runId,
+              true,
+              true,
+            );
+            yield* runtime.reconcile(restarted.threadId, restarted.runId);
+            yield* quiet.awaitIdle;
+            assert.lengthOf(script.ran, 3);
+            assert.equal(
+              script.ran[2]!.request.sha256,
+              "1".repeat(64),
+              "the retry checks the file against the run's own pin",
+            );
           }),
         );
       }).pipe(Effect.provide(layerHarness)),
@@ -1690,6 +1742,59 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     const progress = teamFlowProgress(run.state, "run:1").steps.find((s) => s.key === "lint#1");
     assert.strictEqual(progress?.runtimeRequestId, teamFlowApprovalRequestId("run:1", "lint#1"));
     assert.strictEqual(teamFlowProgress(run.state, "run:1").status, "waiting-approval");
+  });
+
+  it("asks about the file digest the run pinned, and runs nothing it did not pin", () => {
+    const toPinnedScript = (scriptDigests: ReadonlyArray<{ path: string; sha256: string }>) => {
+      let run = must(teamFlowAccepted({ flowId: "exec", version: 1, now: at(0) }), {
+        type: "begin",
+        graph: executing,
+        request: "Ship it.",
+        agentThreads: [],
+        scriptDigests,
+      });
+      run = must(run.state, {
+        type: "launched",
+        key: "draft#1",
+        threadId: thread("d1"),
+        turnId: turn("d1"),
+      });
+      return applyTeamFlowInput(
+        run.state,
+        {
+          type: "finished",
+          key: "draft#1",
+          turnId: turn("d1"),
+          outcome: { ok: true, result: "Drafted." },
+        },
+        at(20),
+      );
+    };
+    const sha256 = "ab".repeat(32);
+    const pinned = toPinnedScript([{ path: "scripts/lint.sh", sha256 }]);
+    assert.isTrue(pinned.ok);
+    if (!pinned.ok) return;
+    const script = { path: "scripts/lint.sh", args: ["--fix", "a b"] };
+    assert.deepStrictEqual(pinned.opened, [
+      {
+        key: "lint#1",
+        nodeName: "Lint",
+        question: teamFlowScriptApprovalQuestion(script, sha256),
+        script,
+        sha256,
+      },
+    ]);
+    assert.include(pinned.opened[0]!.question, `\nSHA-256: ${sha256}\n`);
+    // A file that was not there when the run began never reaches a person to approve.
+    const unpinned = toPinnedScript([]);
+    assert.isTrue(unpinned.ok);
+    if (!unpinned.ok) return;
+    assert.deepStrictEqual(unpinned.opened, []);
+    assert.strictEqual(unpinned.state.status, "failed");
+    assert.include(
+      unpinned.state.failure ?? "",
+      "was not a file in the project when this run began",
+    );
   });
 
   it("hands a script only the earlier results it checks, and none when it checks none", () => {

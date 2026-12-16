@@ -12169,8 +12169,10 @@
   "a36a7e426553d3b1": ["Approbation de l’équipe : ", ["step"]],
   "3452bb545a058efb": "Question",
   "65efc6d52bbea830": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus. Une nouvelle tentative redemande.",
+  "376041b0c1b9e1b4": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus, et seulement tant que son fichier a encore le SHA-256 ci-dessus. Une nouvelle tentative redemande.",
   "08ec300a9553a6a1": "Exécuter le script une fois",
   "f22bc7b2110bce2c": "Exécutable",
+  "571946615483ae7c": "SHA-256 du fichier au début de l’exécution",
   "22c701a90426e9f2": "Aucun argument",
   "8048696c55eb372e": [
     [

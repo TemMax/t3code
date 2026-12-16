@@ -357,11 +357,25 @@ describe("teamFlowScriptApproval", () => {
     expect(teamFlowScriptApproval('Approve "Decision" to go on.')).toBeUndefined();
   });
 
+  it("reads the pinned digest back, and only a well-formed one", () => {
+    const script = { path: "scripts/lint.sh", args: ["--fix"] };
+    const sha256 = "ab".repeat(32);
+    const question = teamFlowScriptApprovalQuestion(script, sha256);
+    expect(teamFlowScriptApproval(question)).toEqual({ ...script, sha256 });
+    expect(teamFlowScriptApproval(question.replace(sha256, sha256.toUpperCase()))).toBeUndefined();
+    expect(teamFlowScriptApproval(question.replace(sha256, sha256.slice(1)))).toBeUndefined();
+    expect(teamFlowScriptApproval(question.replace("SHA-256", "SHA-1"))).toBeUndefined();
+    expect(teamFlowScriptApproval(`${question}\n`)).toBeUndefined();
+  });
+
   it("shows the largest script question whole", () => {
-    const longest = teamFlowScriptApprovalQuestion({
+    const longest = {
       path: `${"d/".repeat(119)}x`,
       args: Array.from({ length: 16 }, () => '"\\'.repeat(250)),
-    });
-    expect(approvalTextParts(longest).hiddenLength).toBe(0);
+    };
+    expect(approvalTextParts(teamFlowScriptApprovalQuestion(longest)).hiddenLength).toBe(0);
+    expect(
+      approvalTextParts(teamFlowScriptApprovalQuestion(longest, "f".repeat(64))).hiddenLength,
+    ).toBe(0);
   });
 });

@@ -13082,8 +13082,10 @@
   "a36a7e426553d3b1": ["Zatwierdzenie zespołu: ", ["step"]],
   "3452bb545a058efb": "Pytanie",
   "65efc6d52bbea830": "Zatwierdzenie uruchamia ten plik wykonywalny raz, na komputerze, na którym działa T3 Code, dokładnie z argumentami powyżej. Ponowna próba zapyta znowu.",
+  "376041b0c1b9e1b4": "Zatwierdzenie uruchamia ten plik wykonywalny raz, na komputerze, na którym działa T3 Code, dokładnie z argumentami powyżej i tylko wtedy, gdy jego plik nadal ma SHA-256 podany powyżej. Ponowna próba zapyta znowu.",
   "08ec300a9553a6a1": "Uruchom skrypt raz",
   "f22bc7b2110bce2c": "Plik wykonywalny",
+  "571946615483ae7c": "SHA-256 pliku w chwili rozpoczęcia przebiegu",
   "22c701a90426e9f2": "Brak argumentów",
   "8048696c55eb372e": [
     [

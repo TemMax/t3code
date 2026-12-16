@@ -167,7 +167,9 @@ process.stdin.on("end", () => {
 });
 ```
 
-Each attempt asks you first, showing the exact file and arguments. Approving runs it once. A retry or a send-back that reaches it again asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
+When a run starts, before any step works, T3 Code reads each script file in the thread's worktree or project folder and keeps its SHA-256. The file doesn't need to be committed. Each attempt asks you first, showing the exact file, that SHA-256 and the arguments. Approving runs it once, and only if the file still matches. If anyone changes or replaces the file during the run, including an agent in an earlier step, the step fails without running it. Restoring the original contents lets a retry run it; to run the new version, send the message again. A file that isn't there when the run starts can't run in that run, so a script can't be one an earlier step writes. The check covers the file itself, not what it loads or calls.
+
+A retry or a send-back that reaches it again asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
 
 Only a person signed in to T3 Code with permission to run commands on this machine (`terminal:operate`) can approve a script. Scripts don't run in a thread started through a link that can't run commands here, or when your organization limits threads below Full access or turns project commands off.
 

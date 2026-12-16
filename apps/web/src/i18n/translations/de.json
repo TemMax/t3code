@@ -12209,8 +12209,10 @@
   "a36a7e426553d3b1": ["Team-Genehmigung: ", ["step"]],
   "3452bb545a058efb": "Frage",
   "65efc6d52bbea830": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben. Ein erneuter Versuch fragt wieder.",
+  "376041b0c1b9e1b4": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben, und nur solange ihre Datei noch den SHA-256 oben hat. Ein erneuter Versuch fragt wieder.",
   "08ec300a9553a6a1": "Skript einmal ausführen",
   "f22bc7b2110bce2c": "Programm",
+  "571946615483ae7c": "SHA-256 der Datei beim Start des Laufs",
   "22c701a90426e9f2": "Keine Argumente",
   "8048696c55eb372e": [
     [

@@ -11880,8 +11880,10 @@
   "a36a7e426553d3b1": ["Team approval: ", ["step"]],
   "3452bb545a058efb": "Question",
   "65efc6d52bbea830": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+  "376041b0c1b9e1b4": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
   "08ec300a9553a6a1": "Run script once",
   "f22bc7b2110bce2c": "Executable",
+  "571946615483ae7c": "SHA-256 of the file when the run began",
   "22c701a90426e9f2": "No arguments",
   "8048696c55eb372e": [
     [

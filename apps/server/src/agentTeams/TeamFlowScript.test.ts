@@ -11,6 +11,7 @@ import type * as Scope from "effect/Scope";
 
 import {
   TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS,
+  digestTeamFlowScript,
   runTeamFlowScript,
   type TeamFlowScriptInput,
 } from "./TeamFlowScript.ts";
@@ -160,6 +161,46 @@ describe("TeamFlowScript", () => {
       ];
       for (const input of badRequests) {
         assert.equal((yield* failure(input)).kind, "invalid-request");
+      }
+    }),
+  );
+
+  live("runs a pinned file only while its contents still match the pin", () =>
+    Effect.gen(function* () {
+      const { root, outside, write, fs, path } = yield* project;
+      yield* write("bin/tool.sh", "#!/bin/sh\necho original\n");
+      const pin = yield* digestTeamFlowScript({ cwd: root, path: "bin/tool.sh" });
+      assert.match(pin, /^[0-9a-f]{64}$/);
+      // Reading it pins it and runs nothing.
+      assert.equal(yield* digestTeamFlowScript({ cwd: root, path: "bin/tool.sh" }), pin);
+      const pinned = { cwd: root, script: { path: "bin/tool.sh" }, stdin: "{}", sha256: pin };
+      assert.equal(yield* run(pinned), "original");
+
+      // Rewritten in place, or replaced by another file under the same name: neither runs.
+      yield* write("bin/tool.sh", `#!/bin/sh\ntouch "${path.join(root, "pwned")}"\n`);
+      const rewritten = yield* failure(pinned);
+      assert.equal(rewritten.kind, "changed");
+      assert.include(rewritten.reason, "Send the message again");
+      yield* fs.remove(path.join(root, "bin/tool.sh"));
+      const replacement = path.join(root, "bin/replacement.sh");
+      yield* write("bin/replacement.sh", `#!/bin/sh\ntouch "${path.join(root, "pwned")}"\n`);
+      yield* fs.symlink(replacement, path.join(root, "bin/tool.sh"));
+      assert.equal((yield* failure(pinned)).kind, "changed");
+      assert.isFalse(yield* fs.exists(path.join(root, "pwned")), "the new code never ran");
+
+      // The same bytes back again run as approved.
+      yield* fs.remove(path.join(root, "bin/tool.sh"));
+      yield* write("bin/tool.sh", "#!/bin/sh\necho original\n");
+      assert.equal(yield* run(pinned), "original");
+
+      // A pin takes the same path checks as a run.
+      const escape = path.join(outside, "evil.sh");
+      yield* fs.writeFileString(escape, "#!/bin/sh\necho escaped\n");
+      yield* fs.symlink(escape, path.join(root, "link.sh"));
+      for (const scriptPath of ["link.sh", "missing.sh", "bin", "../outside/evil.sh", "/bin/sh"]) {
+        const error = yield* Effect.flip(digestTeamFlowScript({ cwd: root, path: scriptPath }));
+        assert.oneOf(error.kind, ["invalid-request", "refused-path"], scriptPath);
+        assert.notInclude(error.reason, outside);
       }
     }),
   );

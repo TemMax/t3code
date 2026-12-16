@@ -214,6 +214,11 @@ describe("execution modes, scripts and source steps", () => {
 Executable: "scripts/lint.sh"
 Arguments (3): ["--fix","a b",""]`);
     expect(teamFlowScriptApprovalQuestion({ path: "run.sh" })).toContain("Arguments (0): []");
+    expect(teamFlowScriptApprovalQuestion({ path: "run.sh" }, "0f".repeat(32)))
+      .toBe(`Run this project script? It executes code from this project on the machine that runs T3 Code.
+Executable: "run.sh"
+SHA-256: ${"0f".repeat(32)}
+Arguments (0): []`);
   });
 
   it("accepts a valid graph with every new choice", () => {

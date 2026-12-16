@@ -12091,8 +12091,10 @@
   "a36a7e426553d3b1": ["Aprovação da equipe: ", ["step"]],
   "3452bb545a058efb": "Pergunta",
   "65efc6d52bbea830": "Ao aprovar, este executável roda uma vez, na máquina que executa o T3 Code, exatamente com os argumentos acima. Uma nova tentativa pergunta de novo.",
+  "376041b0c1b9e1b4": "Ao aprovar, este executável roda uma vez, na máquina que executa o T3 Code, exatamente com os argumentos acima, e só enquanto o arquivo ainda tiver o SHA-256 acima. Uma nova tentativa pergunta de novo.",
   "08ec300a9553a6a1": "Executar script uma vez",
   "f22bc7b2110bce2c": "Executável",
+  "571946615483ae7c": "SHA-256 do arquivo quando a execução começou",
   "22c701a90426e9f2": "Sem argumentos",
   "8048696c55eb372e": [
     [

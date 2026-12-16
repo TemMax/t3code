@@ -4005,6 +4005,7 @@
     " O texto termina com:"
   ],
   "65efc6d52bbea830": "Ao aprovar, este executável roda uma vez, na máquina que executa o T3 Code, exatamente com os argumentos acima. Uma nova tentativa pergunta de novo.",
+  "376041b0c1b9e1b4": "Ao aprovar, este executável roda uma vez, na máquina que executa o T3 Code, exatamente com os argumentos acima, e só enquanto o arquivo ainda tiver o SHA-256 acima. Uma nova tentativa pergunta de novo.",
   "8c7cf7c903cf8f2d": "Nota para a equipe (opcional)",
   "1da0581ed9634ac7": "Esta conexão não pode responder a aprovações.",
   "c7fbdfe4a3bb4ac9": "Resposta do usuário necessária",

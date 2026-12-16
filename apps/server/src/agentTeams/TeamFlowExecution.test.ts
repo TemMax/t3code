@@ -182,19 +182,56 @@ describe("TeamFlowExecution", () => {
     Effect.gen(function* () {
       const { root } = yield* project;
       const service = yield* execution.pipe(Effect.provide(serviceLayer(instanceWith({}), root)));
+      // The folder is no Git checkout: an unchanged local file runs as it was pinned.
+      const pins = yield* service.pinScripts({
+        thread,
+        paths: ["bin/echo.sh", "bin/fail.sh", "bin/missing.sh"],
+      });
+      assert.deepEqual(
+        pins.map((pin) => pin.path),
+        ["bin/echo.sh", "bin/fail.sh"],
+        "a file that is not there gets no pin",
+      );
+      for (const pin of pins) assert.match(pin.sha256, /^[0-9a-f]{64}$/);
+      const sha256 = (path: string) => pins.find((pin) => pin.path === path)?.sha256;
       const stdin = JSON.stringify({ request: "$(touch pwned)", inputs: [] });
       const out = yield* service.runScript({
         thread,
         script: { path: "bin/echo.sh", args: ["a b", "$(id)"] },
         stdin,
+        sha256: sha256("bin/echo.sh"),
       });
       assert.equal(out, `a b|$(id)|${stdin}`);
       // A failed script's stderr stays out of what the run shows.
       const failed = yield* Effect.flip(
-        service.runScript({ thread, script: { path: "bin/fail.sh" }, stdin: "{}" }),
+        service.runScript({
+          thread,
+          script: { path: "bin/fail.sh" },
+          stdin: "{}",
+          sha256: sha256("bin/fail.sh"),
+        }),
       );
       assert.equal(failed.reason, "The script exited with code 3.");
       assert.notInclude(failed.reason, "sk-live-secret");
+      // A run from before pins, or a pin of other contents, runs nothing.
+      const unpinned = yield* Effect.flip(
+        service.runScript({
+          thread,
+          script: { path: "bin/echo.sh" },
+          stdin: "{}",
+          sha256: undefined,
+        }),
+      );
+      assert.include(unpinned.reason, "Send the message again");
+      const other = yield* Effect.flip(
+        service.runScript({
+          thread,
+          script: { path: "bin/echo.sh" },
+          stdin: "{}",
+          sha256: sha256("bin/fail.sh"),
+        }),
+      );
+      assert.include(other.reason, "changed after this run began");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -212,6 +249,7 @@ describe("TeamFlowExecution", () => {
                 thread: { ...thread, ...(linkOrigin === undefined ? {} : { linkOrigin }) },
                 script: { path: "bin/touch.sh" },
                 stdin: "{}",
+                sha256: "0".repeat(64),
               }),
             ),
           ),

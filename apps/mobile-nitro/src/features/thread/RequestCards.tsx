@@ -261,9 +261,13 @@ export function PendingApprovalCard(props: {
       {script !== undefined ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
           {m(
-            msg(
-              "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
-            ),
+            script.sha256 === undefined
+              ? msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+                )
+              : msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
+                ),
           )}
         </Text>
       ) : null}

@@ -44,7 +44,24 @@ export interface TeamFlowApprovalOpened {
   readonly question: string;
   /** Set when the approval is to run this attempt of a script step: exactly what would run. */
   readonly script?: TeamFlowScript;
+  /** The digest the run pinned for that script's file. */
+  readonly sha256?: string;
 }
+
+/** The digest `state` pinned for the script file at `path`, if any. */
+export const teamFlowScriptDigest = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "scriptDigests">,
+  path: string,
+) => state.scriptDigests?.find((pin) => pin.path === path)?.sha256;
+
+/** Every distinct script path a graph names, subflows included. */
+export const teamFlowScriptPaths = (graph: TeamFlow) => [
+  ...new Set(
+    [...graph.nodes, ...(graph.subflows ?? []).flatMap((subflow) => subflow.nodes)].flatMap(
+      (node) => (node.kind === "script" && node.script !== undefined ? [node.script.path] : []),
+    ),
+  ),
+];
 
 export interface TeamFlowApprovalClosed {
   readonly key: string;
@@ -677,17 +694,26 @@ class Run {
           this.fail(`Script step "${node.name}" names no file to run.`);
           return undefined;
         }
+        // A run that pinned its scripts asks only about the file it pinned; a simulation pins none.
+        const sha256 = teamFlowScriptDigest(this.state, script.path);
+        if (this.state.scriptDigests !== undefined && sha256 === undefined) {
+          this.fail(
+            `Script step "${node.name}" runs "${script.path}", which was not a file in the project when this run began, so it cannot run. Add it, then send the message again.`,
+          );
+          return undefined;
+        }
         if (!this.countLaunch()) return undefined;
         Object.assign(base, { status: "waiting-approval", startedAt: this.now });
         if (!this.push(base)) return undefined;
         this.opened.push({
           key: base.key,
           nodeName: node.name,
-          question: teamFlowScriptApprovalQuestion(script),
+          question: teamFlowScriptApprovalQuestion(script, sha256),
           script: {
             path: script.path,
             ...(script.args === undefined ? {} : { args: [...script.args] }),
           },
+          ...(sha256 === undefined ? {} : { sha256 }),
         });
         return base;
       }
@@ -1160,6 +1186,7 @@ class Run {
     this.state.status = status;
     delete this.state.graph;
     delete this.state.request;
+    delete this.state.scriptDigests;
     for (const step of this.state.steps) {
       delete step.input;
       delete step.feedback;
@@ -1210,6 +1237,7 @@ export function applyTeamFlowInput(
     state.graph = input.graph;
     state.request = input.request;
     state.agentThreads = [...input.agentThreads];
+    if (input.scriptDigests !== undefined) state.scriptDigests = input.scriptDigests;
     const run = new Run(state, input.graph, now);
     if (issues.length > 0) {
       run.fail(`The pinned version cannot run: ${issues.map((issue) => issue.message).join(" ")}`);

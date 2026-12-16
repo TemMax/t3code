@@ -3951,6 +3951,7 @@
     " The text ends with:"
   ],
   "65efc6d52bbea830": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+  "376041b0c1b9e1b4": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
   "8c7cf7c903cf8f2d": "Note for the team (optional)",
   "1da0581ed9634ac7": "This connection cannot respond to approvals.",
   "c7fbdfe4a3bb4ac9": "User input needed",

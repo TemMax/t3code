@@ -2242,6 +2242,36 @@ describe("Team studio", () => {
     updateFakeThread(flowApproval);
   });
 
+  it("shows the file digest a team script's run pinned beside its executable", async () => {
+    await using _environment = await install([], true, { versions: [published] });
+    const sha256 = "3a".repeat(32);
+    updateFakeThread({
+      ...flowApproval,
+      items: flowApproval.items.map((item) =>
+        item.type === "approval_request"
+          ? ({
+              ...item,
+              title: "Release",
+              prompt: teamFlowScriptApprovalQuestion({ path: "scripts/release.sh" }, sha256),
+            } as FakeThread["items"][number])
+          : item,
+      ),
+    });
+    const { app } = await openApp(`/${ENVIRONMENT_ID}/${flowApproval.id}`);
+    await using _app = app;
+    const card = page.getByRole("group", { name: "Team script approval: Release" });
+    const script = card.getByRole("group", { name: "Script to run" });
+    await expect.element(script.getByText('"scripts/release.sh"')).toBeVisible();
+    await expect.element(script.getByText("SHA-256 of the file when the run began")).toBeVisible();
+    await expect.element(script.getByText(sha256, { exact: true })).toBeVisible();
+    await expect.element(script.getByText("No arguments")).toBeVisible();
+    await expect
+      .element(card.getByText("only while its file still has the SHA-256 above", { exact: false }))
+      .toBeVisible();
+    expect(card.getByText("SHA-256:", { exact: false }).elements()).toEqual([]);
+    updateFakeThread(flowApproval);
+  });
+
   it("warns before redirecting a provider even with a team decision first", async () => {
     await using _environment = await install([], true, { versions: [published] });
     updateFakeThread({

@@ -552,16 +552,20 @@ export function teamFlowUsageMetrics(
   return metrics;
 }
 
+/** A script step's approval: what runs, and the digest its run pinned, absent on older runs. */
+export type TeamFlowScriptApproval = TeamFlowScript & { readonly sha256?: string };
+
 /**
- * The path and arguments of a script step's approval, when `question` is exactly what
- * `teamFlowScriptApprovalQuestion` builds; any other text, however close, is not one.
+ * The path, file digest and arguments of a script step's approval, when `question` is exactly
+ * what `teamFlowScriptApprovalQuestion` builds; any other text, however close, is not one.
  */
-export function teamFlowScriptApproval(question: string): TeamFlowScript | undefined {
+export function teamFlowScriptApproval(question: string): TeamFlowScriptApproval | undefined {
   const lines = question.split("\n");
-  if (lines.length !== 3) return undefined;
+  if (lines.length !== 3 && lines.length !== 4) return undefined;
   const path = lines[1]?.match(/^Executable: (.*)$/)?.[1];
-  const args = lines[2]?.match(/^Arguments \(\d+\): (.*)$/)?.[1];
-  if (path === undefined || args === undefined) return undefined;
+  const sha256 = lines.length === 4 ? lines[2]?.match(/^SHA-256: ([0-9a-f]{64})$/)?.[1] : "";
+  const args = lines.at(-1)?.match(/^Arguments \(\d+\): (.*)$/)?.[1];
+  if (path === undefined || sha256 === undefined || args === undefined) return undefined;
   try {
     const parsedPath: unknown = JSON.parse(path);
     const parsedArgs: unknown = JSON.parse(args);
@@ -576,7 +580,9 @@ export function teamFlowScriptApproval(question: string): TeamFlowScript | undef
       path: parsedPath,
       ...(parsedArgs.length === 0 ? {} : { args: parsedArgs }),
     };
-    return teamFlowScriptApprovalQuestion(script) === question ? script : undefined;
+    const pinned = sha256 === "" ? undefined : sha256;
+    if (teamFlowScriptApprovalQuestion(script, pinned) !== question) return undefined;
+    return pinned === undefined ? script : { ...script, sha256: pinned };
   } catch {
     return undefined;
   }

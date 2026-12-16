@@ -160,15 +160,23 @@ export const TeamFlowScript = Schema.Struct({
 });
 export type TeamFlowScript = typeof TeamFlowScript.Type;
 
+/** The lowercase hex SHA-256 of a script's file, which a run pins before any of its steps work. */
+export const TeamFlowScriptSha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+
 /**
- * The question a script attempt's approval asks, built only from the pinned path and arguments.
- * Each is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
+ * The question a script attempt's approval asks, built only from the pinned path, file digest and
+ * arguments. Each is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
+ * A run from before digests were pinned asks without one; its script then refuses to run.
  */
-export function teamFlowScriptApprovalQuestion(script: TeamFlowScript): string {
+export function teamFlowScriptApprovalQuestion(
+  script: TeamFlowScript,
+  sha256?: string | undefined,
+): string {
   const args = script.args ?? [];
   return [
     "Run this project script? It executes code from this project on the machine that runs T3 Code.",
     `Executable: ${JSON.stringify(script.path)}`,
+    ...(sha256 === undefined ? [] : [`SHA-256: ${sha256}`]),
     `Arguments (${args.length}): ${JSON.stringify(args)}`,
   ].join("\n");
 }

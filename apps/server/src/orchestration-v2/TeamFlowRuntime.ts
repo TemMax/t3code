@@ -31,6 +31,8 @@ import {
   teamFlowHasWorkToRecover,
   teamFlowNeedsBegin,
   teamFlowNodeOf,
+  teamFlowScriptDigest,
+  teamFlowScriptPaths,
   teamFlowSourceStep,
   teamFlowStepDecides,
   teamFlowStepExecution,
@@ -303,7 +305,17 @@ const make = Effect.gen(function* () {
         };
       }
     }
-    return { ok: true as const, graph, request: message.text };
+    const paths = teamFlowScriptPaths(graph);
+    if (paths.length === 0) return { ok: true as const, graph, request: message.text };
+    // Before any step works, so no agent of this run can have changed what a person approves.
+    const digests = yield* execution.pinScripts({ thread, paths }).pipe(Effect.result);
+    if (digests._tag === "Failure") {
+      return {
+        ok: false as const,
+        reason: `Could not read this team's scripts: ${digests.failure.reason} The flow did not run.`,
+      };
+    }
+    return { ok: true as const, graph, request: message.text, scriptDigests: digests.success };
   });
 
   const transcriptOf = Effect.fn("TeamFlowRuntime.transcriptOf")(function* (
@@ -556,12 +568,14 @@ const make = Effect.gen(function* () {
       run,
       step,
       turnId,
-      execution.runScript({ thread, script, stdin }).pipe(
-        Effect.map((result): Outcome => ({ ok: true, result, usage: SCRIPT_USAGE })),
-        Effect.catch((error) =>
-          Effect.succeed<Outcome>({ ok: false, error: error.reason, usage: SCRIPT_USAGE }),
+      execution
+        .runScript({ thread, script, stdin, sha256: teamFlowScriptDigest(state, script.path) })
+        .pipe(
+          Effect.map((result): Outcome => ({ ok: true, result, usage: SCRIPT_USAGE })),
+          Effect.catch((error) =>
+            Effect.succeed<Outcome>({ ok: false, error: error.reason, usage: SCRIPT_USAGE }),
+          ),
         ),
-      ),
     );
   });
 
@@ -824,6 +838,7 @@ const make = Effect.gen(function* () {
               graph: prepared.graph,
               request: prepared.request,
               agentThreads: [],
+              scriptDigests: prepared.scriptDigests,
             })
           : fail(run, state, prepared.reason);
         continue;

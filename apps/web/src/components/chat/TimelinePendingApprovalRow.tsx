@@ -5,8 +5,11 @@ import {
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { teamFlowScriptApproval } from "@t3tools/client-runtime/team-flows";
-import { isTeamFlowApprovalRequestId, type TeamFlowScript } from "@t3tools/contracts";
+import {
+  teamFlowScriptApproval,
+  type TeamFlowScriptApproval,
+} from "@t3tools/client-runtime/team-flows";
+import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
 import { msg, part as gtPart, plural, T, useGT, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
@@ -127,7 +130,9 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
       </div>
       {script === undefined ? null : (
         <p className="text-warning-foreground wrap-anywhere">
-          {gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`}
+          {script.sha256 === undefined
+            ? gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`
+            : gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.`}
         </p>
       )}
       {approval.reason ? (
@@ -181,7 +186,13 @@ function ScriptValue({ value }: { value: string }) {
 }
 
 /** The executable and every argument in full, one per line, so none can hide behind another. */
-function TeamScriptApprovalDetails({ script, label }: { script: TeamFlowScript; label: string }) {
+function TeamScriptApprovalDetails({
+  script,
+  label,
+}: {
+  script: TeamFlowScriptApproval;
+  label: string;
+}) {
   const gt = useGT();
   const args = script.args ?? [];
   return (
@@ -202,6 +213,14 @@ function TeamScriptApprovalDetails({ script, label }: { script: TeamFlowScript; 
         <span className="text-muted-foreground">{gt`Executable`}</span>
         <ScriptValue value={script.path} />
       </div>
+      {script.sha256 === undefined ? null : (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-muted-foreground">{gt`SHA-256 of the file when the run began`}</span>
+          <code className="min-w-0 font-mono text-xs leading-5 text-foreground select-text! wrap-anywhere">
+            {script.sha256}
+          </code>
+        </div>
+      )}
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-muted-foreground">
           {args.length === 0

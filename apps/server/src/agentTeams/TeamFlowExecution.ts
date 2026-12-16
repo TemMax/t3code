@@ -29,7 +29,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import { runTeamFlowScript } from "./TeamFlowScript.ts";
+import { digestTeamFlowScript, runTeamFlowScript } from "./TeamFlowScript.ts";
 
 export class TeamFlowExecutionError extends Schema.TaggedError<TeamFlowExecutionError>()(
   "TeamFlowExecutionError",
@@ -65,6 +65,18 @@ export interface TeamFlowScriptRequest {
   readonly script: TeamFlowScript;
   /** JSON text, the script's only input. */
   readonly stdin: string;
+  /** The digest the run pinned for the script's file; without one the script does not run. */
+  readonly sha256: string | undefined;
+}
+
+export interface TeamFlowScriptPinRequest {
+  readonly thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">;
+  readonly paths: ReadonlyArray<string>;
+}
+
+export interface TeamFlowScriptPin {
+  readonly path: string;
+  readonly sha256: string;
 }
 
 const TEXT_TIMEOUT_MS = 300_000;
@@ -112,6 +124,13 @@ export class TeamFlowExecution extends Context.Service<
     readonly answer: (
       request: TeamFlowTextRequest,
     ) => Effect.Effect<TeamFlowTextAnswer, TeamFlowExecutionError>;
+    /**
+     * The SHA-256 of each script file as it is now in the thread's folder, read only. A path that
+     * cannot be read there gets no pin, so its step never runs.
+     */
+    readonly pinScripts: (
+      request: TeamFlowScriptPinRequest,
+    ) => Effect.Effect<ReadonlyArray<TeamFlowScriptPin>, TeamFlowExecutionError>;
     /** Runs an approved script once in the thread's own folder; the result is its output. */
     readonly runScript: (
       request: TeamFlowScriptRequest,
@@ -214,6 +233,32 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /** The thread's own checkout: its worktree, or the project folder it works in. */
+  const scriptFolder = Effect.fn("TeamFlowExecution.scriptFolder")(function* (
+    thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
+  ) {
+    const refuse = (reason: string) => new TeamFlowExecutionError({ reason });
+    const project = yield* projects
+      .getById(thread.projectId)
+      .pipe(Effect.mapError(() => refuse("Could not read the thread's project.")));
+    if (Option.isNone(project)) return yield* refuse("The thread's project no longer exists.");
+    return thread.worktreePath ?? project.value.workspaceRoot;
+  });
+
+  const pinScripts: TeamFlowExecution["Service"]["pinScripts"] = Effect.fn(
+    "TeamFlowExecution.pinScripts",
+  )(function* (request) {
+    if (request.paths.length === 0) return [];
+    const cwd = yield* scriptFolder(request.thread);
+    return yield* Effect.forEach(request.paths, (path) =>
+      digestTeamFlowScript({ cwd, path }).pipe(
+        Effect.provide(local),
+        Effect.map((sha256) => [{ path, sha256 }]),
+        Effect.orElseSucceed((): ReadonlyArray<TeamFlowScriptPin> => []),
+      ),
+    ).pipe(Effect.map((pins) => pins.flat()));
+  });
+
   const runScript: TeamFlowExecution["Service"]["runScript"] = Effect.fn(
     "TeamFlowExecution.runScript",
   )(function* (request) {
@@ -227,16 +272,16 @@ const make = Effect.gen(function* () {
       settings.managedPolicy?.limits ?? undefined,
     );
     if (problem !== undefined) return yield* refuse(problem);
-    const project = yield* projects
-      .getById(request.thread.projectId)
-      .pipe(Effect.mapError(() => refuse("Could not read the thread's project.")));
-    if (Option.isNone(project)) return yield* refuse("The thread's project no longer exists.");
-    // The thread's own checkout: its worktree, or the project folder it works in.
-    const cwd = request.thread.worktreePath ?? project.value.workspaceRoot;
+    if (request.sha256 === undefined)
+      return yield* refuse(
+        "This run began before T3 Code recorded which script file it approves, so the script does not run. Send the message again to start a fresh run.",
+      );
+    const cwd = yield* scriptFolder(request.thread);
     return yield* runTeamFlowScript({
       cwd,
       script: request.script,
       stdin: request.stdin,
+      sha256: request.sha256,
     }).pipe(
       Effect.provide(local),
       Effect.mapError((error) =>
@@ -246,7 +291,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return TeamFlowExecution.of({ textProblem, answer, runScript });
+  return TeamFlowExecution.of({ textProblem, answer, pinScripts, runScript });
 });
 
 export const layer = Layer.effect(TeamFlowExecution, make);

@@ -12009,8 +12009,10 @@
   "a36a7e426553d3b1": ["Teamgodkännande: ", ["step"]],
   "3452bb545a058efb": "Fråga",
   "65efc6d52bbea830": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan. Ett nytt försök frågar igen.",
+  "376041b0c1b9e1b4": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan, och bara så länge filen fortfarande har SHA-256 ovan. Ett nytt försök frågar igen.",
   "08ec300a9553a6a1": "Kör skriptet en gång",
   "f22bc7b2110bce2c": "Körbar fil",
+  "571946615483ae7c": "Filens SHA-256 när körningen började",
   "22c701a90426e9f2": "Inga argument",
   "8048696c55eb372e": [
     [

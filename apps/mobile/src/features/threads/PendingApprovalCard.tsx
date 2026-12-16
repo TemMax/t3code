@@ -138,7 +138,9 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       ) : null}
       {script !== undefined ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
-          {gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`}
+          {script.sha256 === undefined
+            ? gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`
+            : gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.`}
         </Text>
       ) : null}
       {props.approval.reason ? (

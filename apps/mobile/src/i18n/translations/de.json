@@ -3986,6 +3986,7 @@
     " Der Text endet mit:"
   ],
   "65efc6d52bbea830": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben. Ein erneuter Versuch fragt wieder.",
+  "376041b0c1b9e1b4": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben, und nur solange ihre Datei noch den SHA-256 oben hat. Ein erneuter Versuch fragt wieder.",
   "8c7cf7c903cf8f2d": "Notiz für das Team (optional)",
   "1da0581ed9634ac7": "Diese Verbindung kann nicht auf Genehmigungsanfragen antworten.",
   "c7fbdfe4a3bb4ac9": "Benutzereingabe erforderlich",

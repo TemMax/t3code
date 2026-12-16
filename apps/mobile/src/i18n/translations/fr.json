@@ -4028,6 +4028,7 @@
     " Le texte se termine par :"
   ],
   "65efc6d52bbea830": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus. Une nouvelle tentative redemande.",
+  "376041b0c1b9e1b4": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus, et seulement tant que son fichier a encore le SHA-256 ci-dessus. Une nouvelle tentative redemande.",
   "8c7cf7c903cf8f2d": "Note pour l'équipe (facultatif)",
   "1da0581ed9634ac7": "Cette connexion ne peut pas répondre aux approbations.",
   "c7fbdfe4a3bb4ac9": "Réponse requise",
