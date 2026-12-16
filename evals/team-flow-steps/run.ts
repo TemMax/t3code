@@ -25,16 +25,18 @@ if (!Number.isInteger(samples) || samples < 1) throw new Error("--samples must b
 const selected = values.case ? cases.filter((entry) => values.case?.includes(entry.id)) : cases;
 const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-team-flow-steps-"));
 
-/** One tool-free turn with the step's real prompt and output schema; the structured output. */
-const sample = (prompt: string, schema: object) => {
+/**
+ * One tool-free turn with the step's real prompt and output schema: the structured output, or
+ * the plain reply of a step that asks for no output.
+ */
+const sample = (prompt: string, schema: object | undefined) => {
   const run = NodeChildProcess.spawnSync(
     "claude",
     [
       "-p",
       "--output-format",
       "json",
-      "--json-schema",
-      JSON.stringify(schema),
+      ...(schema === undefined ? [] : ["--json-schema", JSON.stringify(schema)]),
       "--model",
       model,
       "--tools",
@@ -51,19 +53,37 @@ const sample = (prompt: string, schema: object) => {
   if (run.status !== 0) return { error: run.stderr.trim() || `exit ${run.status}` };
   const envelope = JSON.parse(run.stdout) as {
     structured_output?: unknown;
+    result?: unknown;
     total_cost_usd?: number;
   };
-  return { output: envelope.structured_output, cost: envelope.total_cost_usd ?? 0 };
+  return {
+    output: schema === undefined ? envelope.result : envelope.structured_output,
+    cost: envelope.total_cost_usd ?? 0,
+  };
 };
 
 const rows = [];
 let cost = 0;
 for (const entry of selected) {
-  const { prompt, schema } = stepView(entry);
+  const { prompt, schema, compact } = stepView(entry);
   const graded = [];
   const outputs = [];
   for (let index = 0; index < samples; index++) {
-    const result = sample(prompt, schema);
+    let stepPrompt = prompt;
+    if (compact) {
+      const summary = sample(compact.prompt, undefined);
+      if ("error" in summary) {
+        graded.push({ pass: false, reason: `summary error: ${summary.error}` });
+        continue;
+      }
+      cost += summary.cost;
+      if (typeof summary.output !== "string" || !summary.output.trim()) {
+        graded.push({ pass: false, reason: "missing summary" });
+        continue;
+      }
+      stepPrompt = compact.receive(summary.output);
+    }
+    const result = sample(stepPrompt, schema);
     if ("error" in result) {
       // An error is a failed sample, so it must not shrink the denominator.
       graded.push({ pass: false, reason: `error: ${result.error}` });

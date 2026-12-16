@@ -10,9 +10,17 @@ import {
   teamFlowRunEvidence,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  teamFlowAttemptUsage,
+  teamFlowAttemptWork,
+  teamFlowRunUsage,
+  teamFlowUsageMetrics,
+  type TeamFlowStepWork,
+  type TeamFlowUsageTally,
+} from "@t3tools/client-runtime/team-flows";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useLocale } from "gt-react";
+import { part as gtPart, plural, T, useGT, useLocale } from "gt-react";
 import {
   ChevronDownIcon,
   CopyIcon,
@@ -251,8 +259,15 @@ export function ThreadDetailsTeamFlow({
         </Button>
       </div>
     );
+  const total = graph === null ? undefined : teamFlowRunUsage(progress, graph);
   const journal = (
     <>
+      {total === undefined ? null : (
+        <p className="px-2.5 wrap-anywhere text-muted-foreground" data-team-flow-usage="total">
+          <span className="font-medium text-foreground/80">{gt`Total usage`}</span>{" "}
+          <TeamFlowUsageText tally={total} />
+        </p>
+      )}
       {run.steps.length === 0 ? (
         <p className="px-2.5 text-muted-foreground">
           <T>No step has started yet.</T>
@@ -266,11 +281,18 @@ export function ThreadDetailsTeamFlow({
               name={stepName(step)}
               agent={(() => {
                 const node = graph === null ? undefined : teamFlowStepNode(graph, step);
+                if (node?.kind === "script" && node.script !== undefined) {
+                  return gt`Script: ${{ path: node.script.path }}`;
+                }
                 const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId);
-                return agent === undefined
-                  ? null
-                  : `${agent.name} · ${models.describe(agent.modelSelection).name}`;
+                if (agent === undefined) return null;
+                const described = `${agent.name} · ${models.describe(agent.modelSelection).name}`;
+                return agent.execution === "text"
+                  ? `${described} · ${gt({ context: "how a team step runs: one model reply, no tools" })`Text only`}`
+                  : described;
               })()}
+              work={teamFlowAttemptWork(graph, step)}
+              graph={graph}
               selected={selected === step.id}
               statusText={statusText}
               canRetry={canOperate && step.retryable}
@@ -447,6 +469,8 @@ function TeamFlowStepItem({
   step,
   name,
   agent,
+  work,
+  graph,
   selected,
   statusText,
   canRetry,
@@ -458,6 +482,8 @@ function TeamFlowStepItem({
   readonly step: TeamFlowStepRow;
   readonly name: string;
   readonly agent: string | null;
+  readonly work: TeamFlowStepWork | undefined;
+  readonly graph: TeamFlow | null;
   readonly selected: boolean;
   readonly statusText: (status: TeamFlowStepProgress["status"]) => string;
   readonly canRetry: boolean;
@@ -468,6 +494,8 @@ function TeamFlowStepItem({
 }) {
   const gt = useGT();
   const { latest } = step;
+  const stepTotal =
+    step.attempts.length > 1 ? teamFlowRunUsage({ steps: step.attempts }, graph) : undefined;
   const subtitle = [
     agent,
     step.attempts.length > 1 || latest.attempt > 1
@@ -515,10 +543,17 @@ function TeamFlowStepItem({
           className="flex flex-col gap-2 ps-4 pe-2.5 pt-1 pb-2"
           aria-label={gt`Attempts of ${{ step: name }}`}
         >
+          {stepTotal === undefined ? null : (
+            <li className="wrap-anywhere text-muted-foreground" data-team-flow-usage="step">
+              <span className="text-foreground/80">{gt`All attempts`}</span>{" "}
+              <TeamFlowUsageText tally={stepTotal} />
+            </li>
+          )}
           {step.attempts.map((attempt) => (
             <TeamFlowAttemptItem
               key={attempt.key}
               attempt={attempt}
+              work={work}
               statusText={statusText}
               onOpenStep={onOpenStep}
             />
@@ -539,10 +574,12 @@ function TeamFlowStepItem({
 
 function TeamFlowAttemptItem({
   attempt,
+  work,
   statusText,
   onOpenStep,
 }: {
   readonly attempt: TeamFlowStepProgress;
+  readonly work: TeamFlowStepWork | undefined;
   readonly statusText: (status: TeamFlowStepProgress["status"]) => string;
   readonly onOpenStep: OpenStep;
 }) {
@@ -553,6 +590,7 @@ function TeamFlowAttemptItem({
   const ended = attempt.completedAt === undefined ? Number.NaN : Date.parse(attempt.completedAt);
   const seconds = Math.round((ended - started) / 1000);
   const { threadId } = attempt;
+  const usage = teamFlowAttemptUsage(attempt, work);
   return (
     <li className="flex min-w-0 flex-col gap-1 wrap-anywhere text-muted-foreground">
       <div className="flex min-w-0 items-center gap-1.5">
@@ -563,9 +601,6 @@ function TeamFlowAttemptItem({
             ...(Number.isFinite(seconds) && seconds >= 0
               ? [gt`${{ seconds: seconds.toLocaleString(locale) }} s`]
               : []),
-            ...(attempt.tokens === undefined
-              ? []
-              : [gt`${{ tokens: attempt.tokens.toLocaleString(locale) }} tokens`]),
           ].join(" · ")}
         </span>
         {threadId === undefined ? null : (
@@ -578,10 +613,90 @@ function TeamFlowAttemptItem({
           </Button>
         )}
       </div>
+      {usage === undefined ? null : (
+        <p data-team-flow-usage="attempt">
+          {work === "script" ? (
+            gt({ context: "team usage: nothing was sent to a model" })`No model use`
+          ) : (
+            <TeamFlowUsageText tally={usage} />
+          )}
+        </p>
+      )}
       {attempt.summary === undefined ? null : <p>{attempt.summary}</p>}
       {attempt.error === undefined ? null : (
         <p className="text-destructive">{gt`Error: ${{ error: attempt.error }}`}</p>
       )}
     </li>
   );
+}
+
+/**
+ * Counts as providers reported them: a missing one is left out, never shown as zero. Cache reads
+ * and writes are part of the input, so they read as its detail and are never added to it.
+ */
+function TeamFlowUsageText({ tally }: { readonly tally: TeamFlowUsageTally }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const metrics = teamFlowUsageMetrics(tally);
+  const value = (metric: (typeof metrics)[number]["metric"]) =>
+    metrics.find((candidate) => candidate.metric === metric)?.value;
+  const count = (tokens: number) => tokens.toLocaleString(locale);
+  if (
+    tally.usage.requests === 0 &&
+    !tally.partial &&
+    metrics.every((metric) => metric.value === 0 && metric.metric !== "legacyTokens")
+  ) {
+    return <>{gt({ context: "team usage: nothing was sent to a model" })`No model use`}</>;
+  }
+  const input = value("inputTokens");
+  const cached = value("cachedInputTokens");
+  const cacheWrite = value("cacheCreationTokens");
+  const output = value("outputTokens");
+  const requests = value("requests");
+  const legacy = value("legacyTokens");
+  const cache = [
+    cached === undefined
+      ? null
+      : gt({
+          context: "team usage: input tokens read from the cache",
+        })`${{ tokens: count(cached) }} cache read`,
+    cacheWrite === undefined
+      ? null
+      : gt({
+          context: "team usage: input tokens written to the cache",
+        })`${{ tokens: count(cacheWrite) }} cache write`,
+  ].filter((part) => part !== null);
+  const parts = [
+    ...(input === undefined
+      ? cache
+      : [
+          cache.length === 0
+            ? gt({
+                context: "team usage: tokens sent to the model",
+              })`${{ tokens: count(input) }} in`
+            : gt({
+                context:
+                  "team usage: tokens sent to the model, then how many of them the cache read or wrote",
+              })`${{ tokens: count(input) }} in, incl. ${{ cache: cache.join(", ") }}`,
+        ]),
+    ...(output === undefined
+      ? []
+      : [gt({ context: "team usage: tokens the model wrote" })`${{ tokens: count(output) }} out`]),
+    ...(requests === undefined
+      ? []
+      : [
+          gt`${plural(
+            { count: requests },
+            {
+              one: gtPart`${{ requests: count(requests) }} model request`,
+              other: gtPart`${{ requests: count(requests) }} model requests`,
+            },
+          )}`,
+        ]),
+    ...(legacy === undefined ? [] : [gt`${{ tokens: count(legacy) }} tokens`]),
+  ];
+  if (parts.length === 0) return <>{gt`Usage not reported`}</>;
+  const usage = parts.join(" · ");
+  // Some attempt or counter reported nothing: the real usage is at least this.
+  return <>{tally.partial ? gt`${{ usage }} (incomplete)` : usage}</>;
 }

@@ -12,6 +12,8 @@ import {
   teamFlowAccepted,
   teamFlowProgress,
   teamFlowScope,
+  teamFlowStepExecution,
+  teamFlowStepsExecuting,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
 } from "@t3tools/shared/teamFlowRuntime";
@@ -99,7 +101,11 @@ function edgeUses(
   );
 }
 
-/** Replace just the provider turns with choices. All scheduling, joins and limits stay in the runtime. */
+/**
+ * Replace just the provider turns with choices. All scheduling, joins and limits stay in the
+ * runtime. Nothing runs: a script step waits for its decision like an approval and then returns
+ * an empty result, and a text-only step starts no model.
+ */
 export function simulateTeamFlow(
   graph: TeamFlow,
   scenario: SimulationScenario,
@@ -151,17 +157,18 @@ export function simulateTeamFlow(
     const pending = teamFlowStepsToLaunch(state);
     if (pending.length > 0) {
       for (const step of pending) {
+        const threadless = teamFlowStepExecution(graph, step) !== "thread";
         apply({
           type: "launched",
           key: step.key,
-          threadId: ThreadId.make("simulation:" + step.key),
+          ...(threadless ? {} : { threadId: ThreadId.make("simulation:" + step.key) }),
           turnId: RunId.make("simulation:" + step.key + ":" + events.length),
         });
       }
       const starting = pending.filter((step) => step.resume === undefined);
       if (starting.length > 0) emit("run", starting.map(idOf));
     }
-    const running = teamFlowStepsRunning(state);
+    const running = [...teamFlowStepsRunning(state), ...teamFlowStepsExecuting(state)];
     if (running.length > 0) {
       for (const step of running) {
         const scope = teamFlowScope(graph, step.scope);

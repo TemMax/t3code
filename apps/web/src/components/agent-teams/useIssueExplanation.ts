@@ -1,4 +1,4 @@
-import type { TeamFlowIssueCode } from "@t3tools/contracts";
+import type { TeamFlowIssue } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 
 import type { PlacementProblem } from "./teamFlowEditor.logic";
@@ -6,7 +6,7 @@ import type { PlacementProblem } from "./teamFlowEditor.logic";
 /** What a validation problem means, in the person's language; the server's message is English. */
 export function useIssueExplanation() {
   const gt = useGT();
-  return (code: TeamFlowIssueCode): string => {
+  return ({ code, path }: TeamFlowIssue): string => {
     switch (code) {
       case "too-large":
         return gt`The team is too large. Remove steps or shorten long texts.`;
@@ -27,6 +27,8 @@ export function useIssueExplanation() {
       case "limit":
         return gt`Return, consult and delegate connections need a limit; next connections have none.`;
       case "context":
+        if (/(?:^|\.)nodes\.[^.]+\.sourceStepId$/.test(path))
+          return gt`Two steps continue the same session. Choose a different source or start a fresh session.`;
         return gt`The step's context and the results it reads don't fit together.`;
       case "agent":
         return gt`This step needs an agent, or its kind can't have one.`;

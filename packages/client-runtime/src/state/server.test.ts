@@ -1,4 +1,6 @@
 import {
+  AuthSettingsWriteScope,
+  type AuthSessionState,
   EnvironmentId,
   EnvironmentThemeId,
   ServerSelfUpdateError,
@@ -10,6 +12,10 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerLifecycleWelcomePayload,
   type ServerSelfUpdateOutcome,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  type TeamFlowGetInput,
+  type TeamFlowProposalInput,
+  type TeamFlowPublishInput,
   UsageLimitSourceId,
   type UsageSummary,
   type UsageSummaryInput,
@@ -46,6 +52,7 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { RpcPermissionGuard } from "../rpc/client.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -1632,6 +1639,151 @@ describe("MCP gateway and icon query inputs", () => {
           expect(lifecycleCalls).toBe(1);
         }),
       ),
+  );
+});
+
+describe("team flow format", () => {
+  it.effect("names the execution format on every read, publication and proposal", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sent: Array<[string, unknown]> = [];
+        const graph = { name: "Team" } as unknown as TeamFlowPublishInput["graph"];
+        const version = { id: "team", version: 1, publishedAt: "2026-12-15T00:00:00.000Z", graph };
+        const client = {
+          [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+          [WS_METHODS.subscribeServerLifecycle]: () => Stream.never,
+          [WS_METHODS.teamFlowsGet]: (input: TeamFlowGetInput) =>
+            Effect.sync(() => {
+              sent.push([WS_METHODS.teamFlowsGet, input]);
+              return version;
+            }),
+          [WS_METHODS.teamFlowsPublish]: (input: TeamFlowPublishInput) =>
+            Effect.sync(() => {
+              sent.push([WS_METHODS.teamFlowsPublish, input]);
+              return { summary: {}, version };
+            }),
+          [WS_METHODS.teamFlowsPropose]: (input: TeamFlowProposalInput) =>
+            Effect.sync(() => {
+              sent.push([WS_METHODS.teamFlowsPropose, input]);
+              return { explanation: "Nothing to change." };
+            }),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+            ...AVAILABLE_CONNECTION_STATE,
+            phase: "connected",
+          }),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(
+            Option.some<PreparedConnection>({
+              environmentId: TARGET.environmentId,
+              label: TARGET.label,
+              httpBaseUrl: TARGET.httpBaseUrl,
+              socketUrl: `${TARGET.wsBaseUrl}/ws`,
+              httpAuthorization: { _tag: "Bearer", token: "bearer-token" },
+              target: TARGET,
+            }),
+          ),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["runStream"] = (
+          _id,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        // Publishing and proposing need `settings:write`; the host's session grants it.
+        const grant = {
+          authenticated: true,
+          auth: {
+            policy: "remote-reachable",
+            bootstrapMethods: [],
+            sessionMethods: [],
+            sessionCookieName: "t3_session",
+          },
+          scopes: [AuthSettingsWriteScope],
+        } satisfies AuthSessionState;
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                run,
+                runStream,
+                followStream: runStream,
+                stateChanges: () => Stream.never,
+                retryNow: () => Effect.void,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
+            Layer.succeed(Persistence.EnvironmentCacheStore, {
+              loadServerConfig: () => Effect.succeedNone,
+            } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+            RpcHttp.layerRemoteHttpClient(async () => Response.json(grant)),
+          ),
+        );
+        const atoms = createServerEnvironmentAtoms(runtime, {
+          initialConfigValueAtom: () => Atom.make(CONFIG),
+        });
+        const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+          Effect.sync(() => value.dispose()),
+        );
+        const environmentId = TARGET.environmentId;
+
+        // Callers pass the same inputs as before; the shared client adds the format.
+        const versionAtom = atoms.teamFlowVersion({
+          environmentId,
+          input: { id: "team", version: 1 },
+        });
+        const unmount = registry.mount(versionAtom);
+        yield* Effect.addFinalizer(() => Effect.sync(unmount));
+        expect(
+          yield* AtomRegistry.getResult(registry, versionAtom, { suspendOnWaiting: true }),
+        ).toEqual(version);
+        const publish = yield* Effect.promise(() =>
+          runAtomCommand(registry, atoms.publishTeamFlow, {
+            environmentId,
+            input: { graph, id: "team", expectedVersion: 1 },
+          }),
+        );
+        const propose = yield* Effect.promise(() =>
+          runAtomCommand(registry, atoms.proposeTeamFlow, {
+            environmentId,
+            input: {
+              request: "Explain it.",
+              modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+            } as unknown as TeamFlowProposalInput,
+          }),
+        );
+        expect(AsyncResult.isSuccess(publish) && AsyncResult.isSuccess(propose)).toBe(true);
+        expect(sent).toEqual([
+          [
+            WS_METHODS.teamFlowsGet,
+            { id: "team", version: 1, formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION },
+          ],
+          [
+            WS_METHODS.teamFlowsPublish,
+            {
+              graph,
+              id: "team",
+              expectedVersion: 1,
+              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+            },
+          ],
+          [
+            WS_METHODS.teamFlowsPropose,
+            {
+              request: "Explain it.",
+              modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+            },
+          ],
+        ]);
+      }),
+    ),
   );
 });
 

@@ -1,6 +1,7 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
+import * as TeamFlowExecution from "../agentTeams/TeamFlowExecution.ts";
 import * as TeamFlowRuntime from "./TeamFlowRuntime.ts";
 import * as TeamFlowSteps from "./TeamFlowSteps.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -443,6 +444,7 @@ export const layerProduction = Layer.mergeAll(
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
   ),
   TeamFlowRuntime.layerStarted.pipe(
+    Layer.provide(TeamFlowExecution.layer),
     Layer.provide(
       TeamFlowSteps.layer.pipe(
         Layer.provide(Layer.merge(layerThreadLaunchProvided, layerThreadManagementProvided)),

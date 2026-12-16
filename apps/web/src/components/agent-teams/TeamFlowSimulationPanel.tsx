@@ -139,8 +139,14 @@ export function TeamFlowSimulationPanel({
         return gt`${{ step: nodeName(entry.nodeIds[0]!) }} sends the work back to ${{ target: nodeName(entry.nodeIds[1]!) }} (${{ used: entry.used ?? 0 }} of ${{ limit: entry.edge?.limit ?? 1 }}). The steps after it run again.`;
       case "exhausted":
         return gt`${{ step: names(entry.nodeIds) }} is out of retries, so the run stops and asks for help.`;
-      case "approval":
-        return gt`${{ step: names(entry.nodeIds) }} waits for your decision.`;
+      case "approval": {
+        const script = choices.nodes.find(
+          (node) => node.id === entry.nodeIds[0] && node.kind === "script",
+        )?.script;
+        return script === undefined
+          ? gt`${{ step: names(entry.nodeIds) }} waits for your decision.`
+          : gt`${{ step: names(entry.nodeIds) }} would ask you to run ${{ file: script.path }}. The simulation runs nothing.`;
+      }
       case "approved":
         return gt`You approved. The run goes on.`;
       case "rejected":

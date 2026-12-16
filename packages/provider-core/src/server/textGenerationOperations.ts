@@ -2,11 +2,20 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+  type TurnTokenUsage,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type {
+  ProviderTextGeneration,
+  TeamFlowTextGenerationInput,
+  TeamFlowTextUsage,
+} from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
@@ -38,7 +47,72 @@ const TEAM_FLOW_PROPOSAL_JSON_REPLY_INSTRUCTION =
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with a single "transcription" string containing the cleaned transcript. This response format overrides any output-format instructions above. Do not include Markdown fences or commentary.';
 
-export type Operation = keyof ProviderTextGeneration;
+// Team flow text replies take a JSON Schema document or none, so they skip the generic runner.
+export type Operation = Exclude<keyof ProviderTextGeneration, "generateTeamFlowText">;
+
+const TEAM_FLOW_TEXT_SCHEMA_MAX_CHARS = 32_000;
+const encodeJsonValue = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The output schema as the JSON a CLI takes; undefined asks for plain text. */
+export const teamFlowTextSchemaJson = Effect.fn("teamFlowTextSchemaJson")(function* (
+  schema: TeamFlowTextGenerationInput["outputSchema"],
+) {
+  if (schema === undefined) return undefined;
+  const invalid = (detail: string) =>
+    new TextGenerationError({ operation: "generateTeamFlowText", detail });
+  if (schema.type !== "object") {
+    return yield* invalid("The reply schema must describe a JSON object.");
+  }
+  const json = yield* encodeJsonValue(schema).pipe(
+    Effect.mapError(() => invalid("The reply schema is not valid JSON.")),
+  );
+  if (json.length > TEAM_FLOW_TEXT_SCHEMA_MAX_CHARS) {
+    return yield* invalid("The reply schema is too large.");
+  }
+  return json;
+});
+
+/**
+ * The reply as `text`: the structured object re-encoded as JSON when a schema was given,
+ * otherwise the trimmed plain text. An empty or non-object reply fails rather than passing on.
+ */
+export const teamFlowTextReply = Effect.fn("teamFlowTextReply")(function* (
+  provider: string,
+  reply: { readonly structured: unknown } | { readonly text: unknown },
+) {
+  const failed = (detail: string) =>
+    new TextGenerationError({ operation: "generateTeamFlowText", detail });
+  if ("structured" in reply) {
+    if (!isJsonObject(reply.structured)) {
+      return yield* failed(`${provider} returned invalid structured output.`);
+    }
+    return yield* encodeJsonValue(reply.structured).pipe(
+      Effect.mapError(() => failed(`${provider} returned invalid structured output.`)),
+    );
+  }
+  const text = typeof reply.text === "string" ? reply.text.trim() : "";
+  if (text.length === 0) return yield* failed(`${provider} returned an empty reply.`);
+  return text;
+});
+
+/** Keeps every unknown counter unknown; undefined when the provider reported nothing. */
+export function teamFlowTextUsage(usage: TurnTokenUsage): TeamFlowTextUsage | undefined {
+  const counters = {
+    ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+    ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+    ...(usage.cachedInputTokens === undefined
+      ? {}
+      : { cachedInputTokens: usage.cachedInputTokens }),
+    ...(usage.cacheCreationTokens === undefined
+      ? {}
+      : { cacheCreationTokens: usage.cacheCreationTokens }),
+    ...(usage.requests === undefined ? {} : { requests: usage.requests }),
+  };
+  if (Object.keys(counters).length === 0) return undefined;
+  return usage.usageStatus === "complete" ? counters : { ...counters, partial: true };
+}
 
 export interface Request<S extends Schema.Top> {
   readonly operation: Operation;

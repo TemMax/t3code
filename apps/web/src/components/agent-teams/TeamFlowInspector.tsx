@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   AgentTeamStrategySkill,
+  isTextOnlyTeamFlowAgent,
   type EnvironmentId,
   type RuntimeMode,
   type TeamFlow,
@@ -9,9 +10,11 @@ import {
   type TeamFlowEdgeKind,
   type TeamFlowIssue,
   type TeamFlowNode,
+  TeamFlowScript,
   type TeamFlowWorkspace,
   TEAM_FLOW_LIMITS,
 } from "@t3tools/contracts";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
@@ -22,6 +25,7 @@ import {
   CopyIcon,
   LinkIcon,
   PlusIcon,
+  SquareTerminalIcon,
   Trash2Icon,
   UnlinkIcon,
   UsersIcon,
@@ -49,8 +53,11 @@ import {
   applyLinkedAgentUpdate,
   connect,
   detachAgent,
+  hasTextOnlyEffects,
   importAgent,
   linkedAgentDiffers,
+  makeAgentFull,
+  makeAgentTextOnly,
   removeAgent,
   issueTarget,
   removalProblem,
@@ -58,13 +65,20 @@ import {
   removeStep,
   type Patch,
   scopeOf,
+  SESSION_CONTEXTS,
+  sourceSteps,
   stepsBefore,
+  textOnlyEffects,
   updateAgent,
   updateEdge,
   updateNode,
 } from "./teamFlowEditor.logic";
 import { useEditProblemText, useIssueExplanation } from "./useIssueExplanation";
-import { useTeamFlowModels } from "./useTeamFlowModels";
+import {
+  TEAM_FLOW_EDITOR_DRIVERS,
+  useTeamFlowExecutionSupported,
+  useTeamFlowModels,
+} from "./useTeamFlowModels";
 
 /** The step or subflow a problem is about, by name, for the list of problems. */
 export function issueStepName(graph: TeamFlow, issue: TeamFlowIssue): string | undefined {
@@ -99,6 +113,7 @@ export interface TeamFlowInspectorProps {
 }
 
 const isSkill = Schema.is(AgentTeamStrategySkill);
+const decodeScript = Schema.decodeUnknownExit(TeamFlowScript);
 
 /** Settings for what the canvas has selected, or the team itself when nothing is. */
 export function TeamFlowInspector(props: TeamFlowInspectorProps) {
@@ -257,6 +272,8 @@ function useKindLabels() {
           return gt({ context: "kind of team step" })`Output`;
         case "subflow":
           return gt({ context: "kind of team step" })`Subflow`;
+        case "script":
+          return gt({ context: "kind of team step" })`Script`;
       }
     },
     edge: (kind: TeamFlowEdgeKind) => {
@@ -281,8 +298,16 @@ function useKindLabels() {
           return gt({ context: "what a team step's agent sees" })`Its last session in this run`;
         case "selected":
           return gt({ context: "what a team step's agent sees" })`Only chosen results`;
+        case "compact":
+          return gt({ context: "what a team step's agent sees" })`Compact`;
+        case "from-step":
+          return gt({ context: "what a team step's agent sees" })`Continue from step`;
       }
     },
+    execution: (textOnly: boolean) =>
+      textOnly
+        ? gt({ context: "how a team agent works" })`Text only`
+        : gt({ context: "how a team agent works" })`Full agent`,
   };
 }
 
@@ -298,6 +323,7 @@ function TeamPanel({
   onFocusIssue,
 }: TeamFlowInspectorProps) {
   const gt = useGT();
+  const labels = useKindLabels();
   const models = useTeamFlowModels(environmentId);
   const explainIssue = useIssueExplanation();
   const readOnly = onEdit === undefined;
@@ -370,7 +396,7 @@ function TeamPanel({
                       onClick={() => onFocusIssue(issue)}
                     >
                       {where === undefined ? null : <span className="font-medium">{where}</span>}
-                      <span>{explainIssue(issue.code)}</span>
+                      <span>{explainIssue(issue)}</span>
                     </button>
                   </li>
                 );
@@ -409,6 +435,7 @@ function TeamPanel({
                         {model.unavailable
                           ? gt`${{ model: model.name }} (unavailable)`
                           : model.name}
+                        {isTextOnlyTeamFlowAgent(agent) ? ` · ${labels.execution(true)}` : null}
                         {" · "}
                         {gt`${plural({ count: uses.length }, { one: part`${{ count: uses.length }} step`, other: part`${{ count: uses.length }} steps` })}`}
                       </span>
@@ -692,6 +719,7 @@ function NodePanel({
   const labels = useKindLabels();
   const problemText = useEditProblemText();
   const models = useTeamFlowModels(environmentId);
+  const executionSupported = useTeamFlowExecutionSupported(environmentId);
   const connectId = useId();
   const scope = scopeOf(graph, subflowId);
   const node = scope?.nodes.find((candidate) => candidate.id === nodeId);
@@ -717,7 +745,21 @@ function NodePanel({
       label: `${candidate.name} · ${models.describe(candidate.modelSelection).name}`,
     })),
   ];
-  const contexts: ReadonlyArray<TeamFlowContext> = ["thread", "fresh", "continue", "selected"];
+  const textOnly = isTextOnlyTeamFlowAgent(agent);
+  const allContexts: ReadonlyArray<TeamFlowContext> = executionSupported
+    ? ["thread", "fresh", "continue", "selected", "compact", "from-step"]
+    : ["thread", "fresh", "continue", "selected"];
+  // What the agent can't use stays listed while chosen, so the person sees what to fix.
+  const contexts = allContexts.filter(
+    (value) => !(textOnly && SESSION_CONTEXTS.has(value)) || value === node.context,
+  );
+  const contextHint = textOnly
+    ? gt`A text-only agent has no session: use a fresh session, chosen results or Compact.`
+    : node.context === "compact"
+      ? gt`A fresh session that starts from a summary of the source step's work, by any agent.`
+      : node.context === "from-step"
+        ? gt`Goes on in the session of an earlier step this agent ran.`
+        : undefined;
   const reliable = new Set(stepsBefore(scope, node.id).map((candidate) => candidate.id));
   // A result that is already chosen stays listed, so the person can clear what validation flags.
   const earlier = scope.nodes.filter(
@@ -857,19 +899,24 @@ function NodePanel({
               </>
             )}
             {node.agentId === undefined ? null : (
-              <Field label={<T>Context</T>}>
+              <Field label={<T>Context</T>} hint={contextHint}>
                 <Select
                   items={contexts.map((value) => ({ value, label: labels.context(value) }))}
                   value={node.context ?? "fresh"}
                   disabled={readOnly}
-                  onValueChange={(value) =>
-                    value === null
-                      ? undefined
-                      : edit({
-                          context: value,
-                          inputs: value === "selected" ? (node.inputs ?? []) : undefined,
-                        })
-                  }
+                  onValueChange={(value) => {
+                    if (value === null) return;
+                    const keepsSource =
+                      (value === "compact" || value === "from-step") &&
+                      sourceSteps(graph, scope, node, value).some(
+                        (candidate) => candidate.id === node.sourceStepId,
+                      );
+                    edit({
+                      context: value,
+                      inputs: value === "selected" ? (node.inputs ?? []) : undefined,
+                      sourceStepId: keepsSource ? node.sourceStepId : undefined,
+                    });
+                  }}
                 >
                   <SelectTrigger size="sm" aria-label={gt`Context for ${{ step: node.name }}`}>
                     <SelectValue />
@@ -884,6 +931,16 @@ function NodePanel({
                 </Select>
               </Field>
             )}
+            {node.context === "compact" || node.context === "from-step" ? (
+              <SourceStepField
+                graph={graph}
+                scope={scope}
+                node={node}
+                context={node.context}
+                readOnly={readOnly}
+                onChange={(sourceStepId) => edit({ sourceStepId })}
+              />
+            ) : null}
             {node.context === "selected" ? (
               <fieldset className="grid gap-1.5">
                 <legend className="mb-1 text-xs font-medium">
@@ -955,6 +1012,16 @@ function NodePanel({
               </Button>
             )}
           </div>
+        ) : null}
+
+        {node.kind === "script" ? (
+          <ScriptFields
+            key={node.id}
+            node={node}
+            readOnly={readOnly}
+            earlier={earlier}
+            onChange={edit}
+          />
         ) : null}
 
         <section className="grid gap-1.5" aria-label={gt`Connections from ${{ step: node.name }}`}>
@@ -1083,6 +1150,7 @@ function NodePanel({
 function AgentPanel({
   environmentId,
   graph,
+  subflowId,
   agentId,
   selection,
   onEdit,
@@ -1090,10 +1158,14 @@ function AgentPanel({
 }: TeamFlowInspectorProps & { readonly agentId: string }) {
   const gt = useGT();
   const m = useMessages();
+  const labels = useKindLabels();
+  const models = useTeamFlowModels(environmentId);
+  const executionSupported = useTeamFlowExecutionSupported(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const agent = graph.agents.find((candidate) => candidate.id === agentId);
   const [skill, setSkill] = useState("");
+  const [askingText, setAskingText] = useState(false);
   const back = () =>
     onSelect(
       selection?.type === "agent" && selection.fromNode !== undefined
@@ -1122,6 +1194,54 @@ function AgentPanel({
     { value: "isolated", label: gt`Its own worktree` },
   ];
   const skillValid = isSkill(skill.trim().replace(/^\$/, ""));
+  const textOnly = isTextOnlyTeamFlowAgent(agent);
+  const textCapable = models.textCapable(agent.modelSelection);
+  const effects = textOnlyEffects(graph, agent.id);
+  const fromNode =
+    selection?.type === "agent" && selection.fromNode !== undefined
+      ? scopeOf(graph, subflowId)?.nodes.find((node) => node.id === selection.fromNode)
+      : undefined;
+  const executionItems = [
+    { value: "full", label: labels.execution(false) },
+    { value: "text", label: labels.execution(true) },
+  ];
+  const executionHint =
+    textOnly && !executionSupported
+      ? gt`T3 Code on this environment can't run text-only agents. Update it, or make this a full agent.`
+      : textOnly
+        ? gt`Answers only from what its step hands it: no project, tools, skills or thread history.`
+        : !textCapable
+          ? gt`Text only needs a Claude or Codex model.`
+          : gt`Works in the project with its tools and skills, within its permissions.`;
+  const chooseExecution = (value: string | null) => {
+    if (value === "full" && textOnly) {
+      setAskingText(false);
+      onEdit?.((current) => makeAgentFull(current, agent.id));
+    } else if (value === "text" && !textOnly) {
+      if (hasTextOnlyEffects(effects)) setAskingText(true);
+      else onEdit?.((current) => makeAgentTextOnly(current, agent.id));
+    }
+  };
+  const onlyThisStep = () => {
+    if (fromNode === undefined) return;
+    let copied = "";
+    onEdit?.((current) => {
+      const result = detachAgent(
+        current,
+        subflowId,
+        fromNode.id,
+        gt`${{ agent: agent.name }} for ${{ step: fromNode.name }}`,
+      );
+      if (result === undefined) return current;
+      copied = result.agentId;
+      return makeAgentTextOnly(result.graph, result.agentId);
+    });
+    setAskingText(false);
+    if (copied !== "") onSelect({ type: "agent", id: copied, fromNode: fromNode.id });
+  };
+  const fromNodeCalls = effects.sideCalls.some(
+    (call) => call.subflowId === subflowId && call.edge.from === fromNode?.id,
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader title={agent.name} onBack={back} backLabel={gt`Back`} />
@@ -1162,10 +1282,101 @@ function AgentPanel({
               label={gt`Model of ${{ agent: agent.name }}`}
               selection={agent.modelSelection}
               hiddenModels="usable"
+              {...(textOnly ? { drivers: TEAM_FLOW_EDITOR_DRIVERS } : {})}
               onChange={(modelSelection) => edit({ modelSelection })}
             />
           )}
         </div>
+        {executionSupported || textOnly ? (
+          <Field label={<T>How it works</T>} hint={executionHint}>
+            <Select
+              items={executionItems}
+              value={textOnly ? "text" : "full"}
+              disabled={readOnly}
+              onValueChange={chooseExecution}
+            >
+              <SelectTrigger size="sm" aria-label={gt`How ${{ agent: agent.name }} works`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="full">{labels.execution(false)}</SelectItem>
+                <SelectItem
+                  value="text"
+                  disabled={!textOnly && (!textCapable || !executionSupported)}
+                >
+                  {labels.execution(true)}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          </Field>
+        ) : null}
+        {askingText && !textOnly ? (
+          <div
+            className="grid gap-2 rounded-lg border border-warning/40 bg-warning/8 p-2.5 text-xs"
+            role="alert"
+            aria-label={gt`Switch to text only`}
+          >
+            <span className="font-medium">
+              {uses.length > 1 ? (
+                <T>Text only changes every step this agent runs:</T>
+              ) : (
+                <T>Text only changes its step:</T>
+              )}
+            </span>
+            <ul className="grid list-disc gap-0.5 ps-4">
+              {effects.sessionSteps.map((step) => (
+                <li key={`${step.subflowId ?? ""}:${step.nodeId}`}>
+                  {gt`${{ step: step.name }}: ${{ context: labels.context(step.context) }} becomes a fresh session.`}
+                </li>
+              ))}
+              {effects.dropsSkills ? (
+                <li>
+                  <T>Its skills are removed.</T>
+                </li>
+              ) : null}
+              {effects.leavesWorktree ? (
+                <li>
+                  <T>It stops working in its own worktree.</T>
+                </li>
+              ) : null}
+              {effects.sideCalls.map((call) => (
+                <li
+                  key={`${call.subflowId ?? ""}:${call.edge.kind}:${call.edge.from}>${call.edge.to}`}
+                  className="text-warning-foreground"
+                >
+                  {gt`${{ from: call.from }} → ${{ to: call.to }}: a text-only agent can't consult or delegate. Remove this connection first.`}
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                disabled={effects.sideCalls.length > 0}
+                onClick={() => {
+                  setAskingText(false);
+                  onEdit?.((current) => makeAgentTextOnly(current, agent.id));
+                }}
+              >
+                <T>Switch to text only</T>
+              </Button>
+              {fromNode !== undefined && uses.length > 1 ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={fromNodeCalls}
+                  onClick={onlyThisStep}
+                >
+                  {gt`Only for ${{ step: fromNode.name }}`}
+                </Button>
+              ) : null}
+              <Button type="button" size="xs" variant="ghost" onClick={() => setAskingText(false)}>
+                <T>Cancel</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <Field
           label={<T>Instructions</T>}
           hint={<T>Only this agent reads these, on every step it runs.</T>}
@@ -1180,116 +1391,122 @@ function AgentPanel({
             }
           />
         </Field>
-        <Field
-          label={<T>Permissions</T>}
-          hint={<T>A limit. The agent never gets more access than the thread.</T>}
-        >
-          <Select
-            items={modeItems}
-            value={agent.runtimeMode ?? "inherit"}
-            disabled={readOnly}
-            onValueChange={(value) =>
-              edit({
-                runtimeMode:
-                  value === "inherit" || value === null ? undefined : (value as RuntimeMode),
-              })
-            }
+        {textOnly ? null : (
+          <Field
+            label={<T>Permissions</T>}
+            hint={<T>A limit. The agent never gets more access than the thread.</T>}
           >
-            <SelectTrigger size="sm" aria-label={gt`Permissions of ${{ agent: agent.name }}`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {modeItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </Field>
-        <Field label={<T>Workspace</T>}>
-          <Select
-            items={workspaces}
-            value={agent.workspace ?? "thread"}
-            disabled={readOnly}
-            onValueChange={(value) =>
-              value === null
-                ? undefined
-                : edit({ workspace: value === "thread" ? undefined : value })
-            }
-          >
-            <SelectTrigger size="sm" aria-label={gt`Workspace of ${{ agent: agent.name }}`}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {workspaces.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </Field>
-        <div className="grid gap-1.5 text-sm">
-          <span className="font-medium">
-            <T>Skills</T>
-          </span>
-          {(agent.skills ?? []).length === 0 ? null : (
-            <ul className="flex flex-wrap gap-1">
-              {(agent.skills ?? []).map((name) => (
-                <li key={name}>
-                  <Badge variant="secondary">
-                    {name}
-                    {readOnly ? null : (
-                      <button
-                        type="button"
-                        aria-label={gt`Remove skill ${{ skill: name }}`}
-                        onClick={() => {
-                          const skills = (agent.skills ?? []).filter(
-                            (candidate) => candidate !== name,
-                          );
-                          edit({ skills: skills.length === 0 ? undefined : skills });
-                        }}
-                      >
-                        <XIcon aria-hidden className="size-3" />
-                      </button>
-                    )}
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-          )}
-          {readOnly || (agent.skills ?? []).length >= 8 ? null : (
-            <form
-              className="flex items-center gap-1.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const name = skill.trim().replace(/^\$/, "");
-                if (!isSkill(name) || (agent.skills ?? []).includes(name)) return;
-                edit({ skills: [...(agent.skills ?? []), name] });
-                setSkill("");
-              }}
+            <Select
+              items={modeItems}
+              value={agent.runtimeMode ?? "inherit"}
+              disabled={readOnly}
+              onValueChange={(value) =>
+                edit({
+                  runtimeMode:
+                    value === "inherit" || value === null ? undefined : (value as RuntimeMode),
+                })
+              }
             >
-              <Input
-                size="sm"
-                value={skill}
-                placeholder="orchestration:ship"
-                aria-label={gt`Skill to add`}
-                aria-invalid={skill.trim() !== "" && !skillValid}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setSkill(event.target.value)}
-              />
-              <Button type="submit" size="xs" variant="outline" disabled={!skillValid}>
-                <PlusIcon aria-hidden />
-                <T context="verb">Add</T>
-              </Button>
-            </form>
-          )}
-          <span className="text-xs text-muted-foreground">
-            <T>Skills this agent may use, by exact name.</T>
-          </span>
-        </div>
+              <SelectTrigger size="sm" aria-label={gt`Permissions of ${{ agent: agent.name }}`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {modeItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </Field>
+        )}
+        {textOnly && agent.workspace !== "isolated" ? null : (
+          <Field label={<T>Workspace</T>}>
+            <Select
+              items={workspaces}
+              value={agent.workspace ?? "thread"}
+              disabled={readOnly}
+              onValueChange={(value) =>
+                value === null
+                  ? undefined
+                  : edit({ workspace: value === "thread" ? undefined : value })
+              }
+            >
+              <SelectTrigger size="sm" aria-label={gt`Workspace of ${{ agent: agent.name }}`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {workspaces.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </Field>
+        )}
+        {textOnly && (agent.skills ?? []).length === 0 ? null : (
+          <div className="grid gap-1.5 text-sm">
+            <span className="font-medium">
+              <T>Skills</T>
+            </span>
+            {(agent.skills ?? []).length === 0 ? null : (
+              <ul className="flex flex-wrap gap-1">
+                {(agent.skills ?? []).map((name) => (
+                  <li key={name}>
+                    <Badge variant="secondary">
+                      {name}
+                      {readOnly ? null : (
+                        <button
+                          type="button"
+                          aria-label={gt`Remove skill ${{ skill: name }}`}
+                          onClick={() => {
+                            const skills = (agent.skills ?? []).filter(
+                              (candidate) => candidate !== name,
+                            );
+                            edit({ skills: skills.length === 0 ? undefined : skills });
+                          }}
+                        >
+                          <XIcon aria-hidden className="size-3" />
+                        </button>
+                      )}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {readOnly || textOnly || (agent.skills ?? []).length >= 8 ? null : (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const name = skill.trim().replace(/^\$/, "");
+                  if (!isSkill(name) || (agent.skills ?? []).includes(name)) return;
+                  edit({ skills: [...(agent.skills ?? []), name] });
+                  setSkill("");
+                }}
+              >
+                <Input
+                  size="sm"
+                  value={skill}
+                  placeholder="orchestration:ship"
+                  aria-label={gt`Skill to add`}
+                  aria-invalid={skill.trim() !== "" && !skillValid}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setSkill(event.target.value)}
+                />
+                <Button type="submit" size="xs" variant="outline" disabled={!skillValid}>
+                  <PlusIcon aria-hidden />
+                  <T context="verb">Add</T>
+                </Button>
+              </form>
+            )}
+            <span className="text-xs text-muted-foreground">
+              <T>Skills this agent may use, by exact name.</T>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1330,6 +1547,10 @@ function LinkedAgent({
   ).data?.graph;
   const sourceAgent = latestGraph?.agents.find((candidate) => candidate.id === origin.agentId);
   const differs = sourceAgent !== undefined && linkedAgentDiffers(agent, sourceAgent);
+  const labels = useKindLabels();
+  const modeChange =
+    sourceAgent !== undefined &&
+    isTextOnlyTeamFlowAgent(sourceAgent) !== isTextOnlyTeamFlowAgent(agent);
   return (
     <div className="grid gap-1.5 rounded-lg border p-2.5 text-xs">
       <span className="flex items-center gap-1.5">
@@ -1342,6 +1563,11 @@ function LinkedAgent({
           ? gt`Linked to ${{ team: source?.name ?? origin.flowId ?? "" }} v${{ version: origin.version ?? 0 }}`
           : gt`Copied from ${{ team: source?.name ?? origin.flowId ?? "" }} v${{ version: origin.version ?? 0 }}`}
       </span>
+      {newer !== undefined && differs && modeChange ? (
+        <span className="text-warning-foreground">
+          {gt`This update changes how it works: ${{ before: labels.execution(isTextOnlyTeamFlowAgent(agent)) }} → ${{ after: labels.execution(isTextOnlyTeamFlowAgent(sourceAgent)) }}.`}
+        </span>
+      ) : null}
       {newer !== undefined && differs && !readOnly ? (
         <Button
           type="button"
@@ -1510,6 +1736,283 @@ function EdgePanel({
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The earlier step a `compact` or `from-step` context goes on from, among those it may use. */
+function SourceStepField({
+  graph,
+  scope,
+  node,
+  context,
+  readOnly,
+  onChange,
+}: {
+  readonly graph: TeamFlow;
+  readonly scope: NonNullable<ReturnType<typeof scopeOf>>;
+  readonly node: TeamFlowNode;
+  readonly context: "compact" | "from-step";
+  readonly readOnly: boolean;
+  readonly onChange: (sourceStepId: string | undefined) => void;
+}) {
+  const gt = useGT();
+  const candidates = sourceSteps(graph, scope, node, context);
+  // A source validation flags stays listed so the person sees it and can replace it.
+  const stale =
+    node.sourceStepId === undefined || candidates.some((step) => step.id === node.sourceStepId)
+      ? []
+      : scope.nodes.filter((step) => step.id === node.sourceStepId);
+  const items = [
+    { value: "", label: gt`Choose a step…` },
+    ...[...candidates, ...stale].map((step) => ({ value: step.id, label: step.name })),
+  ];
+  return (
+    <Field
+      label={<T>Source step</T>}
+      hint={
+        candidates.length > 0 ? undefined : (
+          <span className="text-warning">
+            {context === "from-step" ? (
+              <T>No earlier step of this agent finishes on every route before this one.</T>
+            ) : (
+              <T>No earlier agent step finishes on every route before this one.</T>
+            )}
+          </span>
+        )
+      }
+    >
+      <Select
+        items={items}
+        value={node.sourceStepId ?? ""}
+        disabled={readOnly}
+        onValueChange={(value) => onChange(value === null || value === "" ? undefined : value)}
+      >
+        <SelectTrigger size="sm" aria-label={gt`Source step for ${{ step: node.name }}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectPopup>
+          {items.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </Field>
+  );
+}
+
+/** An argument as typed: spaces and empty text are kept, since each runs exactly as written. */
+function ArgumentInput({
+  value,
+  index,
+  disabled,
+  onCommit,
+}: {
+  readonly value: string;
+  readonly index: number;
+  readonly disabled: boolean;
+  readonly onCommit: (value: string) => boolean;
+}) {
+  const gt = useGT();
+  const [text, setText] = useState(value);
+  const [shown, setShown] = useState(value);
+  if (value !== shown) {
+    setShown(value);
+    setText(value);
+  }
+  const commit = () => {
+    if (text !== value) onCommit(text);
+  };
+  return (
+    <Input
+      size="sm"
+      value={text}
+      maxLength={500}
+      disabled={disabled}
+      autoComplete="off"
+      spellCheck={false}
+      aria-label={gt`Argument ${{ position: index + 1 }}`}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        }
+      }}
+    />
+  );
+}
+
+/**
+ * A script step's project file and arguments, saved only when they are a path a run may use, and
+ * shown exactly as each run's approval will ask for them.
+ */
+function ScriptFields({
+  node,
+  readOnly,
+  earlier,
+  onChange,
+}: {
+  readonly node: TeamFlowNode;
+  readonly readOnly: boolean;
+  readonly earlier: ReadonlyArray<TeamFlowNode>;
+  readonly onChange: (patch: Patch<Omit<TeamFlowNode, "id">>) => void;
+}) {
+  const gt = useGT();
+  const [problem, setProblem] = useState(false);
+  const path = node.script?.path ?? "";
+  const args = node.script?.args ?? [];
+  const save = (nextPath: string, nextArgs: ReadonlyArray<string>): boolean => {
+    if (nextPath === "") {
+      setProblem(false);
+      onChange({ script: undefined });
+      return true;
+    }
+    const decoded = decodeScript({
+      path: nextPath,
+      ...(nextArgs.length === 0 ? {} : { args: nextArgs }),
+    });
+    setProblem(Exit.isFailure(decoded));
+    if (Exit.isFailure(decoded)) return false;
+    onChange({ script: decoded.value });
+    return true;
+  };
+  return (
+    <div className="grid gap-3 rounded-lg border p-2.5">
+      <Field
+        label={<T>Project file</T>}
+        hint={<T>A path inside the project. It runs as a program, never through a shell.</T>}
+      >
+        <CommitInput
+          value={path}
+          maxLength={240}
+          disabled={readOnly}
+          required={false}
+          placeholder="scripts/check.sh"
+          aria-label={gt`Project file for ${{ step: node.name }}`}
+          onCommit={(next) => save(next, args)}
+        />
+      </Field>
+      <fieldset className="grid gap-1.5">
+        <legend className="mb-1 text-sm font-medium">
+          <T>Arguments</T>
+        </legend>
+        {args.map((arg, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- arguments repeat; only their position identifies them
+          <div key={index} className="flex items-center gap-1">
+            <ArgumentInput
+              value={arg}
+              index={index}
+              disabled={readOnly}
+              onCommit={(next) =>
+                save(
+                  path,
+                  args.map((old, at) => (at === index ? next : old)),
+                )
+              }
+            />
+            {readOnly ? null : (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Remove argument ${{ position: index + 1 }}`}
+                onClick={() =>
+                  save(
+                    path,
+                    args.filter((_, at) => at !== index),
+                  )
+                }
+              >
+                <XIcon aria-hidden />
+              </Button>
+            )}
+          </div>
+        ))}
+        {readOnly || args.length >= 16 ? null : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="justify-self-start"
+            disabled={path === ""}
+            onClick={() => save(path, [...args, ""])}
+          >
+            <PlusIcon aria-hidden />
+            <T>Add argument</T>
+          </Button>
+        )}
+        <span className="text-xs text-muted-foreground">
+          <T>Each argument is passed as written. Nothing in it is expanded or run.</T>
+        </span>
+      </fieldset>
+      {problem ? (
+        <p className="text-xs text-destructive" role="alert">
+          <T>
+            Not saved: use a relative path inside the project, without control or invisible
+            characters, and arguments of at most 500 characters.
+          </T>
+        </p>
+      ) : null}
+      {path === "" ? null : (
+        <section
+          className="grid gap-1 rounded-md bg-muted/50 p-2 text-xs"
+          aria-label={gt`What each run asks you to approve`}
+        >
+          <span className="flex items-center gap-1.5 font-medium">
+            <SquareTerminalIcon aria-hidden className="size-3.5" />
+            <T>Each run asks you to approve exactly this:</T>
+          </span>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+            <dt className="text-muted-foreground">
+              <T>Executable</T>
+            </dt>
+            <dd className="font-mono wrap-anywhere">{JSON.stringify(path)}</dd>
+            <dt className="text-muted-foreground">
+              <T>Arguments</T>
+            </dt>
+            <dd className="font-mono wrap-anywhere">{JSON.stringify(args)}</dd>
+          </dl>
+          <span className="text-muted-foreground">
+            <T>
+              It runs in the project's folder on the machine with T3 Code. Simulating or importing
+              the team never runs it.
+            </T>
+          </span>
+        </section>
+      )}
+      <fieldset className="grid gap-1.5">
+        <legend className="mb-1 text-sm font-medium">
+          <T>Results it reads</T>
+        </legend>
+        {earlier.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>No earlier step finishes before this one.</T>
+          </p>
+        ) : (
+          earlier.map((candidate) => (
+            <label key={candidate.id} className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={node.inputs?.includes(candidate.id) ?? false}
+                disabled={readOnly}
+                onCheckedChange={(next) => {
+                  const inputs = next
+                    ? [...(node.inputs ?? []), candidate.id].slice(0, 16)
+                    : (node.inputs ?? []).filter((input) => input !== candidate.id);
+                  onChange({ inputs: inputs.length === 0 ? undefined : inputs });
+                }}
+              />
+              {candidate.name}
+            </label>
+          ))
+        )}
+        <span className="text-xs text-muted-foreground">
+          <T>The script gets the message and these results as JSON on standard input.</T>
+        </span>
+      </fieldset>
     </div>
   );
 }

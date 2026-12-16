@@ -11,6 +11,7 @@ import {
   type EnvironmentId,
   type ProviderInstanceId,
   SERVER_SETTINGS_DEFAULTS_DIGEST,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type ServerConfig,
   type TeamFlowSummary,
   type ServerConfigStreamEvent,
@@ -266,6 +267,12 @@ export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
 }
+
+// Servers refuse a client that names no team format any team it would not keep whole.
+const withTeamFlowFormat = <Input extends object>(input: Input) => ({
+  ...input,
+  formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+});
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
 const EMPTY_SERVER_UPDATE_STATE_ATOM = Atom.make<ServerUpdateState>(IDLE_SERVER_UPDATE_STATE).pipe(
@@ -2270,6 +2277,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:team-flows:version",
       tag: WS_METHODS.teamFlowsGet,
       isFinal: () => true,
+      execute: (input) => request(WS_METHODS.teamFlowsGet, withTeamFlowFormat(input)),
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
@@ -2649,6 +2657,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.teamFlowsPublish,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+      execute: (input) => requestGuarded(WS_METHODS.teamFlowsPublish, withTeamFlowFormat(input)),
     }),
     archiveTeamFlow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:team-flows:archive",
@@ -2666,6 +2675,7 @@ export function createServerEnvironmentAtoms<R, E>(
     proposeTeamFlow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:team-flows:propose",
       tag: WS_METHODS.teamFlowsPropose,
+      execute: (input) => requestGuarded(WS_METHODS.teamFlowsPropose, withTeamFlowFormat(input)),
     }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",

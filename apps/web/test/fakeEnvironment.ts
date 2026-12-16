@@ -125,6 +125,7 @@ const makeServerConfig = (
   scratchWorkspaceRoot?: string,
   agentTeams = false,
   teamFlows = false,
+  teamFlowExecution = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -136,6 +137,7 @@ const makeServerConfig = (
         agentTeamStrategies: agentTeams,
         agentTeamAdvisor: agentTeams,
         teamFlows,
+        teamFlowExecution,
       },
     },
     auth,
@@ -782,6 +784,8 @@ export function installFakeEnvironment(
           readonly versions: ReadonlyArray<TeamFlowVersion>;
           readonly archivedIds?: ReadonlyArray<string>;
         };
+    /** Serves text-only agents, scripts and source steps in team graphs. */
+    readonly teamFlowExecution?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -793,6 +797,7 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
       options?.agentTeams,
       options?.teamFlows !== undefined && options.teamFlows !== false,
+      options?.teamFlowExecution === true,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

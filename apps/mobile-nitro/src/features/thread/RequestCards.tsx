@@ -22,7 +22,10 @@ import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-r
 
 import { useMessages } from "../../i18n/messages.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
-import { teamFlowApprovalStepName } from "@t3tools/client-runtime/team-flows";
+import {
+  teamFlowApprovalStepName,
+  teamFlowScriptApproval,
+} from "@t3tools/client-runtime/team-flows";
 import {
   dismissUserInput,
   respondingRequestsAtom,
@@ -181,6 +184,9 @@ export function PendingApprovalCard(props: {
     structure === null
       ? undefined
       : teamFlowApprovalStepName(structure.projection.turnItems, approval.requestId);
+  // A script step's question names the exact executable and arguments; approving runs it once.
+  const script =
+    teamFlow && approval.detail !== undefined ? teamFlowScriptApproval(approval.detail) : undefined;
   const [note, setNote] = useState("");
   const decline = {
     decision: "decline" as const,
@@ -190,7 +196,10 @@ export function PendingApprovalCard(props: {
     ? [
         {
           decision: "accept",
-          label: m(msg({ context: "button: approve a team step" })`Approve`),
+          label:
+            script === undefined
+              ? m(msg({ context: "button: approve a team step" })`Approve`)
+              : m(msg({ context: "button: approve one run of a team script" })`Run script once`),
         },
         decline,
       ]
@@ -208,7 +217,11 @@ export function PendingApprovalCard(props: {
   return (
     <Card>
       <Eyebrow>
-        {teamFlow ? m(msg("Team step needs your decision")) : m(msg("Approval needed"))}
+        {script !== undefined
+          ? m(msg("Team script needs your approval"))
+          : teamFlow
+            ? m(msg("Team step needs your decision"))
+            : m(msg("Approval needed"))}
       </Eyebrow>
       <Text fontSize={18} fontWeight="bold" color={theme.foreground}>
         {pushHooks
@@ -244,6 +257,19 @@ export function PendingApprovalCard(props: {
             </>
           ) : null}
         </>
+      ) : null}
+      {script !== undefined ? (
+        <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
+          {m(
+            script.sha256 === undefined
+              ? msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+                )
+              : msg(
+                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
+                ),
+          )}
+        </Text>
       ) : null}
       {approval.reason ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>

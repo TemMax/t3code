@@ -3,6 +3,7 @@ import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SchemaGetter from "effect/SchemaGetter";
@@ -74,6 +75,7 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TeamFlow,
   TeamFlowEdgeUse,
   TeamFlowId,
@@ -81,8 +83,12 @@ import {
   TeamFlowNodeKind,
   TeamFlowProgress,
   TeamFlowRunStatus,
+  TeamFlowScript,
+  TeamFlowScriptSha256,
   TeamFlowStepProgress,
   TeamFlowStepStatus,
+  TeamFlowUsage,
+  teamFlowUsesExecution,
 } from "./teamFlow.ts";
 import {
   PullRequestChecksState,
@@ -1054,7 +1060,7 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   /** On a consult or delegate call: the step that made it, and how. */
   callerKey: Schema.optional(TeamFlowStepKey),
   callKind: Schema.optional(Schema.Literals(["consult", "delegate"])),
-  /** What a call or a subflow was handed. */
+  /** What a call or subflow was handed, or the summary for a fresh agent session. */
   input: Schema.optional(TeamFlowText),
   /** Why this attempt runs again: the step that sent the work back, and what it said. */
   feedback: Schema.optional(TeamFlowText),
@@ -1067,13 +1073,25 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   branch: TeamFlowStepProgress.fields.branch,
   result: Schema.optional(TeamFlowText),
   threadId: Schema.optional(ThreadId),
+  /**
+   * The turn the step waits for. Scripts, text-only steps and compact handoffs use a launch id
+   * recorded before work starts, so a restart can tell what was under way.
+   */
   turnId: Schema.optional(RunId),
   startedAt: Schema.optional(IsoDateTime),
   completedAt: Schema.optional(IsoDateTime),
   tokens: Schema.optional(NonNegativeInt),
+  /** Every turn of this attempt added up, failed ones included. */
+  usage: Schema.optional(TeamFlowUsage),
+  /** A turn of this attempt reported no usage, so any total of it is partial. */
+  usageUnknown: Schema.optional(Schema.Boolean),
   error: TeamFlowStepProgress.fields.error,
 });
 export type OrchestrationV2TeamFlowStep = typeof OrchestrationV2TeamFlowStep.Type;
+
+const TeamFlowScriptDigests = Schema.Array(
+  Schema.Struct({ path: TeamFlowScript.fields.path, sha256: TeamFlowScriptSha256 }),
+).check(Schema.isMaxLength(512));
 
 /**
  * Where a team flow run stands, kept on its run and written only through `team-flow.apply`. It
@@ -1093,6 +1111,11 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
   edges: Schema.Array(TeamFlowEdgeUse),
   /** The thread each agent last worked in, which `continue` context goes on in. */
   agentThreads: Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
+  /**
+   * The SHA-256 of each script file the graph names, read before any step worked. A script runs
+   * only while its file still matches; a run without its path here never runs it.
+   */
+  scriptDigests: Schema.optional(TeamFlowScriptDigests),
   /** Agent turns started, bounded before each new one. */
   launches: NonNegativeInt,
   /** Server restarts this run went on through, bounded. */
@@ -1103,6 +1126,55 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
 });
 export type OrchestrationV2TeamFlowRunState = typeof OrchestrationV2TeamFlowRunState.Type;
 
+const TeamFlowRunStateInExecutionFormat = Schema.Struct({
+  format: Schema.Literal(TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION),
+  state: OrchestrationV2TeamFlowRunState,
+});
+const readExecutionFormat = Schema.decodeUnknownOption(TeamFlowRunStateInExecutionFormat);
+const writeExecutionFormat = Schema.encodeSync(TeamFlowRunStateInExecutionFormat);
+
+const teamFlowRunNeedsExecutionFormat = (state: OrchestrationV2TeamFlowRunState) =>
+  state.graph === undefined
+    ? state.steps.some((step) => step.kind === "script")
+    : teamFlowUsesExecution(state.graph);
+
+/**
+ * Older servers run a text-only agent as a full one and drop a script run to provider recovery.
+ * Such a run is stored as a paused flow with nothing to launch, stop or resume, real state once in
+ * `executionRun`. An ended run keeps its status unless stops are pending, so recovery reads it.
+ */
+const StoredTeamFlowRunState = Schema.Struct({
+  ...OrchestrationV2TeamFlowRunState.fields,
+  executionRun: Schema.optionalKey(Schema.Unknown),
+}).pipe(
+  Schema.decodeTo(
+    Schema.toType(OrchestrationV2TeamFlowRunState),
+    SchemaTransformation.transform({
+      decode: ({ executionRun, ...state }) => {
+        const real = executionRun === undefined ? Option.none() : readExecutionFormat(executionRun);
+        return Option.isSome(real) ? real.value.state : state;
+      },
+      encode: (state) => {
+        if (!teamFlowRunNeedsExecutionFormat(state)) return state;
+        const { graph: _graph, request: _request, pendingStops, ...kept } = state;
+        const ended =
+          state.status === "completed" || state.status === "failed" || state.status === "cancelled";
+        return {
+          ...kept,
+          status: ended && (pendingStops?.length ?? 0) === 0 ? state.status : "paused",
+          steps: [],
+          edges: [],
+          agentThreads: [],
+          executionRun: writeExecutionFormat({
+            format: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+            state,
+          }),
+        };
+      },
+    }),
+  ),
+);
+
 /** What a step's agent submitted, as the server read it from its result. */
 export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
   Schema.Struct({
@@ -1112,12 +1184,16 @@ export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
     returnTo: Schema.optional(Schema.String),
     call: Schema.optional(Schema.Struct({ to: Schema.String, question: Schema.String })),
     tokens: Schema.optional(NonNegativeInt),
+    /** What this one turn used; the run adds it to the attempt's usage. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
     error: Schema.String,
     /** Someone stopped the step's thread, which is not a reason to try it again by itself. */
     stopped: Schema.optional(Schema.Boolean),
+    /** What the turn used before it failed. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
 ]);
 export type OrchestrationV2TeamFlowStepOutcome = typeof OrchestrationV2TeamFlowStepOutcome.Type;
@@ -1129,12 +1205,19 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     graph: TeamFlow,
     request: Schema.String,
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
+    scriptDigests: OrchestrationV2TeamFlowRunState.fields.scriptDigests,
   }),
+  /**
+   * A full agent names its thread and turn. For a script, text answer or compact handoff,
+   * the runtime records the launch id before starting work to avoid repeats after a restart.
+   */
   Schema.Struct({
     type: Schema.Literal("launched"),
     key: TeamFlowStepKey,
-    threadId: ThreadId,
+    threadId: Schema.optional(ThreadId),
     turnId: RunId,
+    /** Any model usage supplied with the start, excluding work already recorded on this step. */
+    usage: Schema.optional(TeamFlowUsage),
   }),
   Schema.Struct({
     type: Schema.Literal("finished"),
@@ -3492,6 +3575,7 @@ export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => (
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
+  teamFlowRun: ForwardCompatibleOptional(StoredTeamFlowRunState),
 }));
 export type OrchestrationV2RunJson = typeof OrchestrationV2RunJson.Type;
 

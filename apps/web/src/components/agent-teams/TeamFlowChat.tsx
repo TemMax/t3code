@@ -6,6 +6,8 @@ import {
   type TeamFlowNode,
   type TeamFlowProposalTurn,
   type TeamFlowRunEvidence,
+  isTextOnlyTeamFlowAgent,
+  teamFlowExecutionEscalations,
   validateTeamFlow,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT } from "gt-react";
@@ -37,6 +39,7 @@ import {
   editTeamFlowDraft,
   getTeamFlowDraft,
   nextTeamFlowRequestId,
+  setTeamFlowEditorModel,
   setTeamFlowProposal,
   type TeamFlowChatEntry,
   type TeamFlowDraftSession,
@@ -117,6 +120,12 @@ function useDescribeChange(environmentId: EnvironmentId) {
         return gt({ context: "changed field of a team step" })`kind`;
       case "subflow":
         return gt({ context: "changed field of a team step" })`subflow`;
+      case "source":
+        return gt({ context: "changed field of a team step" })`source step`;
+      case "script":
+        return gt({ context: "changed field of a team step" })`script`;
+      case "execution":
+        return gt({ context: "changed field of a team agent" })`how it works`;
       case "model":
         return gt({ context: "changed field of a team agent" })`model`;
       case "instructions":
@@ -162,12 +171,19 @@ function useDescribeChange(environmentId: EnvironmentId) {
           title: change.name,
           detail:
             change.change === "added"
-              ? gt`New step`
+              ? change.after?.kind === "script"
+                ? gt`New script step`
+                : gt`New step`
               : change.change === "removed"
                 ? gt`Removed from the graph`
                 : gt`Changes its ${{ fields: change.fields.map(nodeField).join(", ") }}`,
           tone: change.change,
-          sensitive: false,
+          // What runs on the machine, and which session a step goes on in, deserve a second look.
+          sensitive:
+            change.fields.includes("script") ||
+            change.fields.includes("kind") ||
+            change.fields.includes("source") ||
+            (change.change === "added" && change.after?.kind === "script"),
         };
       case "agent": {
         const model =
@@ -183,6 +199,10 @@ function useDescribeChange(environmentId: EnvironmentId) {
             other: part`${{ count: change.uses.length }} steps`,
           },
         )}`;
+        const mode = (agent: TeamFlow["agents"][number]) =>
+          isTextOnlyTeamFlowAgent(agent)
+            ? gt({ context: "how a team agent works" })`Text only`
+            : gt({ context: "how a team agent works" })`Full agent`;
         return {
           title: change.name,
           detail:
@@ -192,10 +212,15 @@ function useDescribeChange(environmentId: EnvironmentId) {
                 ? gt`Agent removed`
                 : model !== null && change.fields.length === 1
                   ? gt`${{ model }} · ${{ reach }}`
-                  : gt`Changes its ${{ fields: change.fields.map(nodeField).join(", ") }} · ${{ reach }}`,
+                  : change.fields.length === 1 && change.fields[0] === "execution"
+                    ? gt`${{ before: mode(change.before!) }} → ${{ after: mode(change.after!) }} · ${{ reach }}`
+                    : gt`Changes its ${{ fields: change.fields.map(nodeField).join(", ") }} · ${{ reach }}`,
           tone: change.change,
-          // Permissions and workspace widen what an agent may do, so the person looks twice.
-          sensitive: change.fields.includes("runtimeMode") || change.fields.includes("workspace"),
+          // Permissions, workspace and mode widen what an agent may do, so the person looks twice.
+          sensitive:
+            change.fields.includes("runtimeMode") ||
+            change.fields.includes("workspace") ||
+            change.fields.includes("execution"),
         };
       }
       case "edge": {
@@ -252,7 +277,8 @@ export function TeamFlowChat({
   const models = useTeamFlowModels(environmentId);
   const describeChange = useDescribeChange(environmentId);
   const [text, setText] = useState(seedRequest ?? "");
-  const [model, setModel] = useState<ModelSelection | null>(() => models.editorModel());
+  const [initialModel] = useState(() => models.editorModel());
+  const model = session.editorModel ?? initialModel;
   const [pending, setPending] = useState<{
     readonly id: number;
     readonly controller: AbortController;
@@ -263,6 +289,9 @@ export function TeamFlowChat({
   const proposal = session.proposal;
   const changes = proposal === null ? [] : diffTeamFlows(session.draft, proposal.graph);
   const issues = proposal === null ? [] : validateTeamFlow(proposal.graph);
+  // The server refuses these too; an older one may not, so Apply checks again.
+  const widens =
+    proposal !== null && teamFlowExecutionEscalations(session.draft, proposal.graph).length > 0;
   const stale = proposal !== null && !sameTeamFlow(session.draft, proposal.against);
   const available = onPropose !== undefined && readOnlyReason === undefined;
 
@@ -360,7 +389,11 @@ export function TeamFlowChat({
     const current = getTeamFlowDraft(session.key);
     if (current?.proposal == null) return;
     const { proposal: shown } = current;
-    if (!sameTeamFlow(current.draft, shown.against) || validateTeamFlow(shown.graph).length > 0)
+    if (
+      !sameTeamFlow(current.draft, shown.against) ||
+      validateTeamFlow(shown.graph).length > 0 ||
+      teamFlowExecutionEscalations(current.draft, shown.graph).length > 0
+    )
       return;
     const count = diffTeamFlows(current.draft, shown.graph).length;
     if (count === 0) return;
@@ -580,8 +613,8 @@ export function TeamFlowChat({
                     return (
                       <li key={`${issue.code}:${issue.path}:${issue.message}`}>
                         {where === undefined
-                          ? explainIssue(issue.code)
-                          : gt`${{ step: where }}: ${{ problem: explainIssue(issue.code) }}`}
+                          ? explainIssue(issue)
+                          : gt`${{ step: where }}: ${{ problem: explainIssue(issue) }}`}
                       </li>
                     );
                   })}
@@ -591,6 +624,14 @@ export function TeamFlowChat({
                 </span>
               </div>
             )}
+            {widens ? (
+              <p className="text-xs text-warning-foreground" role="alert">
+                <T>
+                  This proposal adds or widens a script or a text-only step. Only you can make that
+                  change, in the editor.
+                </T>
+              </p>
+            ) : null}
             {stale ? (
               <p className="text-xs text-warning-foreground" role="alert">
                 <T>The draft changed since this proposal. Reject it and ask again.</T>
@@ -606,7 +647,11 @@ export function TeamFlowChat({
                 size="sm"
                 className="flex-1"
                 disabled={
-                  issues.length > 0 || stale || changes.length === 0 || readOnlyReason !== undefined
+                  issues.length > 0 ||
+                  widens ||
+                  stale ||
+                  changes.length === 0 ||
+                  readOnlyReason !== undefined
                 }
                 onClick={apply}
               >
@@ -680,7 +725,7 @@ export function TeamFlowChat({
                 selection={model}
                 hiddenModels="unusable"
                 drivers={TEAM_FLOW_EDITOR_DRIVERS}
-                onChange={setModel}
+                onChange={(selection) => setTeamFlowEditorModel(session.key, selection)}
               />
             </div>
           ) : (

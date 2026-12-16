@@ -76,14 +76,23 @@ export const TeamFlowNodeKind = Schema.Literals([
   "approval",
   "output",
   "subflow",
+  "script",
 ]);
 export type TeamFlowNodeKind = typeof TeamFlowNodeKind.Type;
 
 /**
- * What a step's agent sees: the parent thread itself, a fresh session, the session the same
- * agent used last in this run, or only the results of the steps named in `inputs`.
+ * What a step's agent sees: the parent thread, a fresh session, the same agent's last session,
+ * the results named in `inputs`, a fresh session from a summary of `sourceStepId`'s work by any
+ * agent (`compact`), or the session of `sourceStepId`, the same full agent's step (`from-step`).
  */
-export const TeamFlowContext = Schema.Literals(["thread", "fresh", "continue", "selected"]);
+export const TeamFlowContext = Schema.Literals([
+  "thread",
+  "fresh",
+  "continue",
+  "selected",
+  "compact",
+  "from-step",
+]);
 export type TeamFlowContext = typeof TeamFlowContext.Type;
 
 /**
@@ -100,6 +109,77 @@ export type TeamFlowWorkspace = typeof TeamFlowWorkspace.Type;
 
 export const TeamFlowTone = Schema.Literals(["blue", "green", "purple", "amber", "muted"]);
 export type TeamFlowTone = typeof TeamFlowTone.Type;
+
+/**
+ * How an agent works: `full` is an agent session with the project, tools and skills; `text` only
+ * answers from the data the step hands it, with no project, tools, skills or thread history.
+ * Absent means `full`.
+ */
+export const TeamFlowAgentExecution = Schema.Literals(["full", "text"]);
+export type TeamFlowAgentExecution = typeof TeamFlowAgentExecution.Type;
+
+const SCRIPT_PATH_MAX_CHARS = 240;
+const SCRIPT_ARG_MAX_CHARS = 500;
+const SCRIPT_MAX_ARGS = 16;
+// Controls and invisible direction or width marks would let a shown command differ from the run one.
+const HIDDEN_CHARACTER =
+  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u;
+
+/** Why `path` cannot name a project executable, or undefined when it can. */
+function teamFlowScriptPathProblem(path: string): string | undefined {
+  if (path.length === 0 || path.length > SCRIPT_PATH_MAX_CHARS)
+    return `Use 1 to ${SCRIPT_PATH_MAX_CHARS} characters.`;
+  if (HIDDEN_CHARACTER.test(path)) return "The path has a control or invisible character.";
+  if (path.trim() !== path) return "The path starts or ends with a space.";
+  if (path.includes("\\")) return "Separate folders with `/`.";
+  if (path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:/.test(path))
+    return "Use a path inside the project, relative to its folder.";
+  const segments = path.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
+    return "Use a plain relative path without `.`, `..` or empty parts.";
+  return undefined;
+}
+
+const ScriptPath = Schema.String.check(
+  Schema.makeFilter((path: string) => teamFlowScriptPathProblem(path) ?? true),
+);
+const ScriptArg = Schema.String.check(
+  Schema.isMaxLength(SCRIPT_ARG_MAX_CHARS),
+  Schema.makeFilter((arg: string) =>
+    HIDDEN_CHARACTER.test(arg) ? "An argument has a control or invisible character." : true,
+  ),
+);
+
+/**
+ * A project executable a `script` step runs after a person approves each attempt: a path inside
+ * the project, never a command line, and arguments passed as they are, never expanded.
+ */
+export const TeamFlowScript = Schema.Struct({
+  path: ScriptPath,
+  args: Schema.optionalKey(Schema.Array(ScriptArg).check(Schema.isMaxLength(SCRIPT_MAX_ARGS))),
+});
+export type TeamFlowScript = typeof TeamFlowScript.Type;
+
+/** The lowercase hex SHA-256 of a script's file, which a run pins before any of its steps work. */
+export const TeamFlowScriptSha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+
+/**
+ * The question a script attempt's approval asks, built only from the pinned path, file digest and
+ * arguments. Each is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
+ * Simulations and questions saved by older servers omit the digest.
+ */
+export function teamFlowScriptApprovalQuestion(
+  script: TeamFlowScript,
+  sha256?: string | undefined,
+): string {
+  const args = script.args ?? [];
+  return [
+    "Run this project script? It executes code from this project on the machine that runs T3 Code.",
+    `Executable: ${JSON.stringify(script.path)}`,
+    ...(sha256 === undefined ? [] : [`SHA-256: ${sha256}`]),
+    `Arguments (${args.length}): ${JSON.stringify(args)}`,
+  ].join("\n");
+}
 
 /** Where an agent came from: a detached copy keeps no tie, a link follows its source on update. */
 export const TeamFlowAgentOrigin = Schema.Struct({
@@ -120,6 +200,7 @@ export const TeamFlowAgent = Schema.Struct({
   skills: Schema.optionalKey(Schema.Array(AgentTeamStrategySkill).check(Schema.isMaxLength(8))),
   workspace: Schema.optionalKey(TeamFlowWorkspace),
   origin: Schema.optionalKey(TeamFlowAgentOrigin),
+  execution: Schema.optionalKey(TeamFlowAgentExecution),
 });
 export type TeamFlowAgent = typeof TeamFlowAgent.Type;
 
@@ -135,10 +216,14 @@ export const TeamFlowNode = Schema.Struct({
   /** The step's job; for `approval`, the question put to the person. */
   task: Schema.optionalKey(Text),
   context: Schema.optionalKey(TeamFlowContext),
-  /** With `selected` context: the earlier steps whose results this one reads. */
+  /** With `selected` context, or for a `script`: the earlier steps whose results this one reads. */
   inputs: Schema.optionalKey(Schema.Array(TeamFlowKey).check(Schema.isMaxLength(16))),
   /** For `subflow`: the id of one of the graph's `subflows`. */
   subflowId: Schema.optionalKey(TeamFlowKey),
+  /** With `compact` or `from-step` context: the earlier step whose work this one goes on from. */
+  sourceStepId: Schema.optionalKey(TeamFlowKey),
+  /** For `script`: the project executable it runs. */
+  script: Schema.optionalKey(TeamFlowScript),
   position: Schema.optionalKey(TeamFlowPosition),
   icon: Schema.optionalKey(Label),
   tone: Schema.optionalKey(TeamFlowTone),
@@ -305,6 +390,10 @@ export function teamFlowReliableInputs(
   scope: Pick<GraphScope, "nodes" | "edges">,
   nodeId: string,
 ): ReadonlySet<string> {
+  return teamFlowRoutes(scope, nodeId).earlier;
+}
+
+function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: string) {
   const kinds = new Map(scope.nodes.map((node) => [node.id, node.kind]));
   const after = new Map<string, string[]>();
   const before = new Map<string, string[]>();
@@ -355,16 +444,24 @@ export function teamFlowReliableInputs(
     earlier.add(id);
     stack.push(...(before.get(id) ?? []));
   }
-  const ran = ranWith(nodeId);
-  return new Set([...earlier].filter((id) => ran.has(id)));
+  const together = ranWith(nodeId);
+  return { earlier: new Set([...earlier].filter((id) => together.has(id))), together };
 }
 
 const AGENT_KINDS: ReadonlySet<TeamFlowNodeKind> = new Set(["agent", "router"]);
 const BOUNDED_KINDS: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult", "delegate"]);
 
+/** Whether `agent` runs only as a tool-free text answer. */
+export const isTextOnlyTeamFlowAgent = (agent: Pick<TeamFlowAgent, "execution"> | undefined) =>
+  agent?.execution === "text";
+
+/** Contexts that read a session or the parent thread, which a text-only agent does not have. */
+const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set(["thread", "continue", "from-step"]);
+const SOURCE_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set(["compact", "from-step"]);
+
 function validateScope(
   scope: GraphScope,
-  agentIds: ReadonlySet<string>,
+  agents: ReadonlyMap<string, TeamFlowAgent>,
   subflowIds: ReadonlySet<string>,
   issues: TeamFlowIssue[],
 ): void {
@@ -393,8 +490,29 @@ function validateScope(
       issue("agent", path, "This step needs an agent.");
     if (node.agentId !== undefined && node.kind !== "output" && !AGENT_KINDS.has(node.kind))
       issue("agent", path, `A ${node.kind} step has no agent.`);
-    if (node.agentId !== undefined && !agentIds.has(node.agentId))
+    if (node.agentId !== undefined && !agents.has(node.agentId))
       issue("missing-reference", path, `No agent "${node.agentId}".`);
+    if (node.kind === "script") {
+      if (node.script === undefined)
+        issue("agent", path, "Choose the project file this script step runs.");
+    } else if (node.script !== undefined) {
+      issue("agent", path, "Only a script step runs a script.");
+    }
+    const textOnly = isTextOnlyTeamFlowAgent(
+      node.agentId === undefined ? undefined : agents.get(node.agentId),
+    );
+    if (textOnly && node.context !== undefined && SESSION_CONTEXTS.has(node.context))
+      issue(
+        "context",
+        path,
+        "A text-only agent has no session or thread to go on in; use fresh, selected or compact context.",
+      );
+    if (node.context !== undefined && SOURCE_CONTEXTS.has(node.context)) {
+      if (node.sourceStepId === undefined)
+        issue("context", path, "Choose the earlier step this one goes on from.");
+    } else if (node.sourceStepId !== undefined) {
+      issue("context", path, "Only compact or from-step context names a source step.");
+    }
     if (node.kind === "subflow") {
       if (node.subflowId === undefined) issue("subflow", path, "Choose the subflow to run.");
       else if (!subflowIds.has(node.subflowId))
@@ -406,7 +524,12 @@ function validateScope(
       issue("context", path, "Only a step with an agent has context.");
     if (node.context === "selected" && (node.inputs?.length ?? 0) === 0)
       issue("context", path, "Name the steps whose results this step reads.");
-    if (node.inputs !== undefined && node.inputs.length > 0 && node.context !== "selected")
+    if (
+      node.inputs !== undefined &&
+      node.inputs.length > 0 &&
+      node.context !== "selected" &&
+      node.kind !== "script"
+    )
       issue("context", path, "Inputs are read only with selected context.");
   }
 
@@ -441,9 +564,17 @@ function validateScope(
       if (from.kind === "router" && edge.when === undefined)
         issue("route", path, "Label each of the router's branches.");
     }
+    if (edge.kind === "return" && from.kind === "script")
+      issue("edge", path, "A script hands its output on; it cannot send work back.");
     if (edge.kind === "consult" || edge.kind === "delegate") {
       if (from.agentId === undefined)
         issue("edge", path, `Only a step with an agent can ${edge.kind}.`);
+      else if (isTextOnlyTeamFlowAgent(agents.get(from.agentId)))
+        issue(
+          "edge",
+          path,
+          `A text-only agent has no session to wait in, so it cannot ${edge.kind}.`,
+        );
       if (to.kind !== "agent") issue("edge", path, `A ${edge.kind} target is an agent step.`);
       sideSources.add(edge.from);
       sideTargets.add(edge.to);
@@ -506,7 +637,52 @@ function validateScope(
   });
 
   for (const node of scope.nodes) {
-    const reliable = (node.inputs?.length ?? 0) > 0 ? teamFlowReliableInputs(scope, node.id) : null;
+    const routes =
+      (node.inputs?.length ?? 0) > 0 || node.sourceStepId !== undefined
+        ? teamFlowRoutes(scope, node.id)
+        : undefined;
+    const reliable = routes?.earlier;
+    const sourceId = node.sourceStepId;
+    if (sourceId !== undefined && node.context !== undefined && SOURCE_CONTEXTS.has(node.context)) {
+      const source = nodes.get(sourceId);
+      const path = `nodes.${node.id}`;
+      if (source === undefined)
+        issue("missing-reference", path, `No step "${sourceId}" to go on from.`);
+      else if (source.agentId === undefined)
+        issue(
+          "context",
+          path,
+          `"${source.name}" has no agent whose work this step could go on from.`,
+        );
+      else if (!(reliable?.has(sourceId) ?? false))
+        issue(
+          "context",
+          path,
+          `"${source.name}" does not finish on every route before this step; a router can skip it.`,
+        );
+      else if (node.context === "from-step") {
+        if (source.agentId !== node.agentId)
+          issue("context", path, `Only "${source.name}"'s own agent can go on in its session.`);
+        else if (isTextOnlyTeamFlowAgent(agents.get(source.agentId)))
+          issue("context", path, "A text-only agent has no session to go on in.");
+        else {
+          // A turn can be continued only once. Mutually exclusive router branches never compete.
+          const other = scope.nodes.find(
+            (step) =>
+              step.id !== node.id &&
+              step.context === "from-step" &&
+              step.sourceStepId === sourceId &&
+              routes?.together.has(step.id),
+          );
+          if (other)
+            issue(
+              "context",
+              `${path}.sourceStepId`,
+              `"${other.name}" also continues "${source.name}". Choose a different source or start a fresh session.`,
+            );
+        }
+      }
+    }
     for (const input of node.inputs ?? []) {
       if (!nodes.has(input))
         issue("missing-reference", `nodes.${node.id}`, `No step "${input}" to read.`);
@@ -546,15 +722,29 @@ function validateScope(
 /** Every reason the graph cannot be published, empty when it can. */
 export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> {
   const issues: TeamFlowIssue[] = [];
-  const agentIds = new Set<string>();
+  const agents = new Map<string, TeamFlowAgent>();
   for (const agent of graph.agents) {
-    if (agentIds.has(agent.id))
+    if (agents.has(agent.id))
       issues.push({
         code: "duplicate-id",
         path: `agents.${agent.id}`,
         message: "Every agent needs its own id.",
       });
-    agentIds.add(agent.id);
+    agents.set(agent.id, agent);
+    if (isTextOnlyTeamFlowAgent(agent)) {
+      if ((agent.skills?.length ?? 0) > 0)
+        issues.push({
+          code: "agent",
+          path: `agents.${agent.id}`,
+          message: "A text-only agent uses no skills.",
+        });
+      if (agent.workspace === "isolated")
+        issues.push({
+          code: "agent",
+          path: `agents.${agent.id}`,
+          message: "A text-only agent works in no workspace, so it cannot have its own worktree.",
+        });
+    }
   }
   const subflows = graph.subflows ?? [];
   const subflowIds = new Set<string>();
@@ -573,12 +763,12 @@ export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> 
 
   validateScope(
     { path: "", entry: graph.entry, nodes: graph.nodes, edges: graph.edges },
-    agentIds,
+    agents,
     subflowIds,
     issues,
   );
   for (const subflow of subflows)
-    validateScope({ path: `subflows.${subflow.id}`, ...subflow }, agentIds, subflowIds, issues);
+    validateScope({ path: `subflows.${subflow.id}`, ...subflow }, agents, subflowIds, issues);
 
   // Subflows may nest, but not into themselves and not deeper than the bound.
   const calls = new Map(
@@ -620,7 +810,13 @@ export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> 
 }
 
 export const TEAM_FLOW_FILE_FORMAT = "t3code.team-flow";
+/** The version of a file whose graph uses nothing the first format lacks. */
 export const TEAM_FLOW_FILE_FORMAT_VERSION = 1;
+/**
+ * The version of a file with text-only agents, scripts or source steps. Importers of version 1
+ * refuse it instead of dropping those fields, which would turn a text-only agent into a full one.
+ */
+export const TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION = 2;
 
 const PortableOptionValue = Schema.Union([
   Schema.Boolean,
@@ -649,12 +845,16 @@ export const TeamFlowPortableAgent = Schema.Struct({
   runtimeMode: Schema.optionalKey(RuntimeMode),
   skills: TeamFlowAgent.fields.skills,
   workspace: Schema.optionalKey(TeamFlowWorkspace),
+  execution: Schema.optionalKey(TeamFlowAgentExecution),
 });
 export type TeamFlowPortableAgent = typeof TeamFlowPortableAgent.Type;
 
 export const TeamFlowFile = Schema.Struct({
   format: Schema.Literal(TEAM_FLOW_FILE_FORMAT),
-  formatVersion: Schema.Literal(TEAM_FLOW_FILE_FORMAT_VERSION),
+  formatVersion: Schema.Literals([
+    TEAM_FLOW_FILE_FORMAT_VERSION,
+    TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  ]),
   flow: Schema.Struct({
     ...TeamFlow.fields,
     agents: Schema.Array(TeamFlowPortableAgent).check(Schema.isMaxLength(MAX_TEAM_FLOW_AGENTS)),
@@ -671,6 +871,15 @@ const pickNode = (node: TeamFlowNode): TeamFlowNode => ({
   ...(node.context === undefined ? {} : { context: node.context }),
   ...(node.inputs === undefined ? {} : { inputs: [...node.inputs] }),
   ...(node.subflowId === undefined ? {} : { subflowId: node.subflowId }),
+  ...(node.sourceStepId === undefined ? {} : { sourceStepId: node.sourceStepId }),
+  ...(node.script === undefined
+    ? {}
+    : {
+        script: {
+          path: node.script.path,
+          ...(node.script.args === undefined ? {} : { args: [...node.script.args] }),
+        },
+      }),
   ...(node.position === undefined ? {} : { position: { x: node.position.x, y: node.position.y } }),
   ...(node.icon === undefined ? {} : { icon: node.icon }),
   ...(node.tone === undefined ? {} : { tone: node.tone }),
@@ -701,6 +910,49 @@ const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows
       }),
 });
 
+/**
+ * Whether a graph uses what only the execution format carries: text-only agents, scripts or
+ * source steps. A client checks it against the server's `teamFlowExecution` before saving one.
+ */
+export function teamFlowUsesExecution(
+  graph: Pick<TeamFlow, "nodes" | "subflows"> & {
+    readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution">>;
+  },
+): boolean {
+  if (graph.agents.some((agent) => agent.execution !== undefined)) return true;
+  return [graph.nodes, ...(graph.subflows ?? []).map((subflow) => subflow.nodes)].some((nodes) =>
+    nodes.some(
+      (node) =>
+        node.kind === "script" ||
+        node.script !== undefined ||
+        node.sourceStepId !== undefined ||
+        node.context === "compact" ||
+        node.context === "from-step",
+    ),
+  );
+}
+
+/** The format a graph needs: the execution format when it uses what only that format carries. */
+export function teamFlowFormatVersion(
+  graph: Parameters<typeof teamFlowUsesExecution>[0],
+): typeof TEAM_FLOW_FILE_FORMAT_VERSION | typeof TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION {
+  return teamFlowUsesExecution(graph)
+    ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
+    : TEAM_FLOW_FILE_FORMAT_VERSION;
+}
+
+/**
+ * Whether a client that keeps team formats up to `formatVersion` keeps all of `graph`. A client
+ * that names none predates the execution format: decoding would drop a text-only agent's
+ * `execution` and the next publication would give it full tools.
+ */
+export function teamFlowReadableAt(
+  graph: Parameters<typeof teamFlowUsesExecution>[0],
+  formatVersion: number | undefined,
+): boolean {
+  return teamFlowFormatVersion(graph) <= (formatVersion ?? TEAM_FLOW_FILE_FORMAT_VERSION);
+}
+
 // Provider-specific options can name accounts, machines or credentials even in a short identifier.
 const portableEfforts = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const portableModelName = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._+-]*)?$/;
@@ -713,7 +965,7 @@ const portableModelName = /^[a-zA-Z0-9][a-zA-Z0-9._+-]*(?:\/[a-zA-Z0-9][a-zA-Z0-
 export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
   return {
     format: TEAM_FLOW_FILE_FORMAT,
-    formatVersion: TEAM_FLOW_FILE_FORMAT_VERSION,
+    formatVersion: teamFlowFormatVersion(graph),
     flow: {
       name: graph.name,
       ...(graph.description === undefined ? {} : { description: graph.description }),
@@ -741,6 +993,7 @@ export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
           ...(agent.runtimeMode === undefined ? {} : { runtimeMode: agent.runtimeMode }),
           ...(agent.skills === undefined ? {} : { skills: [...agent.skills] }),
           ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
+          ...(agent.execution === undefined ? {} : { execution: agent.execution }),
         };
       }),
       ...pickSteps(graph),
@@ -754,7 +1007,9 @@ export type TeamFlowImportResult =
 
 /**
  * A file's graph with the models the importer chose, keyed by agent id. Every agent needs one;
- * nothing in the file is run or loaded. `issues` is what `validateTeamFlow` finds.
+ * nothing in the file is run or loaded, scripts included. An agent keeps the execution the file
+ * names, so a text-only agent never comes in as a full one. `issues` is what `validateTeamFlow`
+ * finds.
  */
 export function importTeamFlowFile(
   file: TeamFlowFile,
@@ -776,6 +1031,7 @@ export function importTeamFlowFile(
       ...(agent.runtimeMode === undefined ? {} : { runtimeMode: agent.runtimeMode }),
       ...(agent.skills === undefined ? {} : { skills: [...agent.skills] }),
       ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
+      ...(agent.execution === undefined ? {} : { execution: agent.execution }),
     })),
   };
   return { ok: true, graph, issues: validateTeamFlow(graph) };
@@ -803,6 +1059,53 @@ export const TeamFlowStepStatus = Schema.Literals([
 ]);
 export type TeamFlowStepStatus = typeof TeamFlowStepStatus.Type;
 
+/**
+ * What a step attempt's model work used, as its provider reported it. A missing counter is
+ * unknown, never zero. Cached and cache-creation tokens are part of `inputTokens`, not added to
+ * it. `partial` marks a total that is missing some turn's or provider's counts.
+ */
+export const TeamFlowUsage = Schema.Struct({
+  inputTokens: Schema.optionalKey(NonNegativeInt),
+  outputTokens: Schema.optionalKey(NonNegativeInt),
+  cachedInputTokens: Schema.optionalKey(NonNegativeInt),
+  cacheCreationTokens: Schema.optionalKey(NonNegativeInt),
+  /** Model requests the provider made, when it says; a T3 turn is not one request. */
+  requests: Schema.optionalKey(NonNegativeInt),
+  partial: Schema.optionalKey(Schema.Boolean),
+});
+export type TeamFlowUsage = typeof TeamFlowUsage.Type;
+
+const USAGE_COUNTERS = [
+  "inputTokens",
+  "outputTokens",
+  "cachedInputTokens",
+  "cacheCreationTokens",
+  "requests",
+] as const;
+
+/**
+ * Two usages of separate turns added up. A counter one of them lacks stays the other's and the
+ * total is marked partial; unknown stays unknown when both lack it. Neither input is changed.
+ */
+export function addTeamFlowUsage(
+  total: TeamFlowUsage | undefined,
+  more: TeamFlowUsage | undefined,
+): TeamFlowUsage | undefined {
+  if (total === undefined) return more === undefined ? undefined : { ...more };
+  if (more === undefined) return { ...total, partial: true };
+  const sum: { -readonly [K in keyof TeamFlowUsage]: TeamFlowUsage[K] } = {};
+  let partial = total.partial === true || more.partial === true;
+  for (const counter of USAGE_COUNTERS) {
+    const a = total[counter];
+    const b = more[counter];
+    if (a === undefined && b === undefined) continue;
+    if (a === undefined || b === undefined) partial = true;
+    sum[counter] = Math.min(Number.MAX_SAFE_INTEGER, (a ?? 0) + (b ?? 0));
+  }
+  if (partial) sum.partial = true;
+  return sum;
+}
+
 export const TeamFlowStepProgress = Schema.Struct({
   /** Stable across restarts and retries of delivery: names the step and its attempt. */
   key: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
@@ -820,6 +1123,8 @@ export const TeamFlowStepProgress = Schema.Struct({
   startedAt: Schema.optionalKey(IsoDateTime),
   completedAt: Schema.optionalKey(IsoDateTime),
   tokens: Schema.optionalKey(NonNegativeInt),
+  /** Every turn of this attempt, failed ones and those around a consultation included. */
+  usage: Schema.optionalKey(TeamFlowUsage),
   summary: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(SUMMARY_MAX_CHARS))),
   error: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(SUMMARY_MAX_CHARS))),
 });
@@ -866,17 +1171,31 @@ export const TeamFlowHistoryResult = Schema.Struct({
 });
 export type TeamFlowHistoryResult = typeof TeamFlowHistoryResult.Type;
 
-export const TeamFlowGetInput = Schema.Struct({ id: TeamFlowId, version: PositiveInt });
+/**
+ * The newest team format the client keeps whole (`TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION` for
+ * one that knows text-only agents, scripts and source steps). Older clients send none, so the
+ * server refuses them a team that needs a later format (`forbidden`) instead of letting them drop
+ * fields; servers that predate this field ignore it.
+ */
+export const TeamFlowReaderFormatVersion = Schema.optionalKey(PositiveInt);
+
+export const TeamFlowGetInput = Schema.Struct({
+  id: TeamFlowId,
+  version: PositiveInt,
+  formatVersion: TeamFlowReaderFormatVersion,
+});
 export type TeamFlowGetInput = typeof TeamFlowGetInput.Type;
 
 /**
  * Without `id`, creates a team at version 1. With `id`, publishes the next version only while
- * `expectedVersion` is still the latest; otherwise fails with `conflict`.
+ * `expectedVersion` is still the latest; otherwise fails with `conflict`. A client whose
+ * `formatVersion` does not keep the latest version whole cannot publish over it (`forbidden`).
  */
 export const TeamFlowPublishInput = Schema.Struct({
   graph: TeamFlow,
   id: Schema.optionalKey(TeamFlowId),
   expectedVersion: Schema.optionalKey(PositiveInt),
+  formatVersion: TeamFlowReaderFormatVersion,
 });
 export type TeamFlowPublishInput = typeof TeamFlowPublishInput.Type;
 

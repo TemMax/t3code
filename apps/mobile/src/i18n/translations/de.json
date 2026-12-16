@@ -3967,8 +3967,10 @@
   "00c7d74fcc606d43": "Der Anbieterprozess für diese Anfrage ist nicht mehr verfügbar. Unterbrich den Lauf oder starte ihn neu, um fortzufahren.",
   "92c2bd8b839ab9ac": "Ablehnen",
   "6f3ea8e2e3a2a640": "Genehmigen",
+  "08ec300a9553a6a1": "Skript einmal ausführen",
   "47e42d183b693f86": "Einmal erlauben",
   "24f078c46b1fd531": "Für die Sitzung erlauben",
+  "1f9b696875d84416": "Team-Skript braucht deine Freigabe",
   "f4e4e51fed708f2a": "Teamschritt braucht deine Entscheidung",
   "641b628eee739c41": "Genehmigung erforderlich",
   "08d1c50bb67429c0": "Genehmigungsschritt",
@@ -3983,6 +3985,8 @@
     ],
     " Der Text endet mit:"
   ],
+  "65efc6d52bbea830": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben. Ein erneuter Versuch fragt wieder.",
+  "376041b0c1b9e1b4": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben, und nur solange ihre Datei noch den SHA-256 oben hat. Ein erneuter Versuch fragt wieder.",
   "8c7cf7c903cf8f2d": "Notiz für das Team (optional)",
   "1da0581ed9634ac7": "Diese Verbindung kann nicht auf Genehmigungsanfragen antworten.",
   "c7fbdfe4a3bb4ac9": "Benutzereingabe erforderlich",
@@ -4032,8 +4036,28 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Gesamt: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (Versuch ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "Keine Modellnutzung",
+  "cba7c2fa19a0283a": ["Versuch ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Schritt öffnen",
+  "5cc73800aa15c098": [["tokens"], " ein"],
+  "e93645264a86e5fd": [["tokens"], " aus dem Cache"],
+  "05befefb94a3460f": [["tokens"], " in den Cache"],
+  "0ac666013624aeea": [["tokens"], " aus"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " Modellanfrage"],
+        "other": [["requests"], " Modellanfragen"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " Tokens"],
+  "b86b172aba273553": "Nutzung nicht gemeldet",
+  "a5f214047d3d0a4d": [["usage"], " (unvollständig)"],
   "7a101aceb8045610": [
     [
       "count",

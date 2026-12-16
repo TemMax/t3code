@@ -3992,8 +3992,10 @@
   "00c7d74fcc606d43": "El proceso del proveedor de esta solicitud ya no está disponible. Interrumpe o reinicia la ejecución para continuar.",
   "92c2bd8b839ab9ac": "Rechazar",
   "6f3ea8e2e3a2a640": "Aprobar",
+  "08ec300a9553a6a1": "Ejecutar script una vez",
   "47e42d183b693f86": "Permitir una vez",
   "24f078c46b1fd531": "Permitir en la sesión",
+  "1f9b696875d84416": "Un script del equipo necesita tu aprobación",
   "f4e4e51fed708f2a": "Un paso del equipo necesita tu decisión",
   "641b628eee739c41": "Se necesita aprobación",
   "08d1c50bb67429c0": "Paso de aprobación",
@@ -4008,6 +4010,8 @@
     ],
     " El texto termina con:"
   ],
+  "65efc6d52bbea830": "Al aprobar, este ejecutable se ejecuta una vez, en la máquina donde se ejecuta T3 Code, exactamente con los argumentos de arriba. Un reintento vuelve a preguntar.",
+  "376041b0c1b9e1b4": "Al aprobar, este ejecutable se ejecuta una vez, en la máquina donde se ejecuta T3 Code, exactamente con los argumentos de arriba, y solo mientras su archivo siga teniendo el SHA-256 de arriba. Un reintento vuelve a preguntar.",
   "8c7cf7c903cf8f2d": "Nota para el equipo (opcional)",
   "1da0581ed9634ac7": "Esta conexión no puede responder a aprobaciones.",
   "c7fbdfe4a3bb4ac9": "Se necesita una respuesta del usuario",
@@ -4057,8 +4061,28 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Total: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (intento ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "Sin uso de modelos",
+  "cba7c2fa19a0283a": ["Intento ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Abrir paso",
+  "5cc73800aa15c098": [["tokens"], " de entrada"],
+  "e93645264a86e5fd": [["tokens"], " en caché"],
+  "05befefb94a3460f": [["tokens"], " escritos en caché"],
+  "0ac666013624aeea": [["tokens"], " de salida"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " solicitud al modelo"],
+        "other": [["requests"], " solicitudes al modelo"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "b86b172aba273553": "Uso no informado",
+  "a5f214047d3d0a4d": [["usage"], " (incompleto)"],
   "7a101aceb8045610": [
     [
       "count",

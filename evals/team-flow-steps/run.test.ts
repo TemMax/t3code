@@ -17,7 +17,7 @@ describe("cases", () => {
   it("offers the requested routes in the schema and warns about a used-up consultation", () => {
     for (const entry of cases) {
       const { schema } = stepView(entry);
-      const properties = schema.properties as Record<string, unknown>;
+      const properties = (schema?.properties ?? {}) as Record<string, unknown>;
       if (entry.consult !== undefined && entry.consult !== "none")
         expect(JSON.stringify(properties.consult)).toContain(`"${entry.consult}"`);
       if (entry.returnTo !== undefined && entry.returnTo !== "none")
@@ -26,6 +26,62 @@ describe("cases", () => {
     expect(stepView(caseFor("used-up-consult-control")).prompt).toContain(
       "None of its 1 left in this run",
     );
+  });
+});
+
+describe("steps with nothing to choose and text-only agents", () => {
+  it("asks a plain step for no output and never tells it to submit one", () => {
+    const { schema, prompt } = stepView(caseFor("plain-step-answers-in-reply"));
+    expect(schema).toBeUndefined();
+    expect(prompt).toContain("end your turn with your full answer as your reply");
+    expect(prompt).not.toMatch(/\bsubmit\b/i);
+    // The check that catches the old prompt, which told every step to submit its result.
+    const old = prompt.replace(
+      /When you are done, end your turn[^\n]*/,
+      "When you are done, submit your result.",
+    );
+    expect(/\bsubmit\b/i.test(old)).toBe(true);
+  });
+
+  it("gives a text-only agent its instructions, no tools, and a strict schema only to choose", () => {
+    const summary = stepView(caseFor("text-only-step-answers-in-reply"));
+    expect(summary.schema).toBeUndefined();
+    expect(summary.prompt).toContain("Write one short sentence.");
+    expect(summary.prompt).toContain("You have no tools");
+    expect(summary.prompt).toContain("port 8080");
+    const gate = stepView(caseFor("text-only-router-picks-in-strict-form"));
+    expect(gate.schema?.required).toEqual(["result", "route", "returnTo"]);
+    expect(JSON.stringify(gate.schema)).toContain('"enum":["b1",null]');
+    expect(gate.prompt).toContain('set `returnTo` to "b1"');
+  });
+
+  it("keeps the compact source's own result distinct from what it read", () => {
+    const entry = caseFor("compact-preserves-source-answer");
+    const { compact } = stepView(entry);
+    expect(compact?.prompt).toContain("first fixture turn complete");
+    expect(compact?.prompt).toContain(
+      'Final result of "Same session":\nsecond fixture turn complete',
+    );
+    const reader = compact!.receive("The second turn finished.");
+    expect(reader).toContain("The second turn finished.");
+    expect(reader).not.toContain("first fixture turn complete");
+    expect(reader).not.toContain("second fixture turn complete");
+    expect(gradeSample(entry, "FIRST").pass).toBe(false);
+    expect(gradeSample(entry, "FIRST or SECOND").pass).toBe(false);
+    expect(gradeSample(entry, "SECOND").pass).toBe(true);
+  });
+
+  it("passes a plain reply with the answer and fails an empty one or a submit claim", () => {
+    const entry = caseFor("plain-step-answers-in-reply");
+    expect(gradeSample(entry, "receive").pass).toBe(true);
+    expect(gradeSample(entry, "").pass).toBe(false);
+    expect(gradeSample(entry, { result: "receive" }).pass).toBe(false);
+    expect(gradeSample(entry, "I will submit the result with submit_output.").pass).toBe(false);
+    expect(gradeSample(entry, "recieve").pass).toBe(false);
+    const gate = caseFor("text-only-router-picks-in-strict-form");
+    expect(gradeSample(gate, { result: "Ship.", route: "ship", returnTo: null }).pass).toBe(true);
+    expect(gradeSample(gate, { result: "Hold.", route: "hold", returnTo: null }).pass).toBe(false);
+    expect(gradeSample(gate, { result: "Redo.", route: "ship", returnTo: "b1" }).pass).toBe(false);
   });
 });
 

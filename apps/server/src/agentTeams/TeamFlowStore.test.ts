@@ -48,6 +48,23 @@ const graph = (name: string): TeamFlow =>
     edges: [{ from: "start", to: "out", kind: "next" }],
   });
 
+/** The same team with a text-only lead: it needs the execution format. */
+const textGraph = (name: string): TeamFlow => {
+  const base = graph(name);
+  return decodeFlow({
+    ...base,
+    agents: base.agents.map((agent) => ({ ...agent, execution: "text" })),
+    nodes: base.nodes.map((node) =>
+      node.kind === "output" ? { ...node, context: "fresh" } : node,
+    ),
+  });
+};
+
+// How a server before the execution format reads a version file.
+const decodeOldVersionFile = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ format: Schema.Literal(1), version: Schema.Unknown })),
+);
+
 /** A server booted on `baseDir`; providing it again over the same folder is a restart. */
 const boot = (
   baseDir: string,
@@ -167,6 +184,100 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
             person,
           );
           assert.equal(yield* reason(publish), "storage");
+        }).pipe(Effect.provide(boot(dir)));
+      }),
+    ),
+  );
+
+  it.effect("keeps text-only agents from old clients, older servers and across restarts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dir = yield* tempDir;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const current = { formatVersion: 2 };
+        const { text, plain, folder } = yield* Effect.gen(function* () {
+          const flows = yield* store;
+          const { teamFlowsDir } = yield* ServerConfig.ServerConfig;
+          const text = yield* flows.publish({ graph: textGraph("Text") }, person);
+          const plain = yield* flows.publish({ graph: graph("Plain") }, person);
+          const folder = (id: string) => path.join(teamFlowsDir, id);
+          const raw = (id: string) => fs.readFileString(path.join(folder(id), "v000001.json"));
+
+          // Only the extended file changes format, so older servers refuse just that one.
+          const textFile = yield* raw(text.summary.id);
+          assert.throws(() => decodeOldVersionFile(textFile));
+          assert.equal(decodeOldVersionFile(yield* raw(plain.summary.id)).format, 1);
+
+          // Runs read every version as it is; an old client is refused, a current one is not.
+          assert.equal((yield* flows.get(text.summary.id, 1)).graph.agents[0]?.execution, "text");
+          const refused = yield* flows.get(text.summary.id, 1, {}).pipe(Effect.flip);
+          assert.equal(refused.reason, "forbidden");
+          assert.include(refused.detail, "Update T3 Code");
+          assert.deepEqual(yield* flows.get(text.summary.id, 1, current), text.version);
+          assert.deepEqual(yield* flows.get(plain.summary.id, 1, {}), plain.version);
+
+          // An old client cannot publish over the text team, even knowing the latest number.
+          const blind = { graph: graph("Old"), id: text.summary.id, expectedVersion: 1 };
+          assert.equal(yield* reason(flows.publish(blind, person)), "forbidden");
+          assert.equal((yield* flows.history(text.summary.id)).versions.length, 1);
+          // Plain teams keep the old read-write path.
+          const legacy = yield* flows.publish(
+            { graph: graph("Plain v2"), id: plain.summary.id, expectedVersion: 1 },
+            person,
+          );
+          assert.equal(legacy.version.version, 2);
+          return { text, plain, folder };
+        }).pipe(Effect.provide(boot(dir)));
+
+        yield* Effect.gen(function* () {
+          const flows = yield* store;
+          assert.deepEqual(yield* flows.get(text.summary.id, 1), text.version);
+          assert.equal(
+            yield* reason(
+              flows.publish(
+                { graph: graph("Old"), id: text.summary.id, expectedVersion: 1 },
+                person,
+              ),
+            ),
+            "forbidden",
+          );
+          // A current client may replace the text team with a plain version; then old ones may too.
+          const next = yield* flows.publish(
+            { graph: graph("Plain now"), id: text.summary.id, expectedVersion: 1, ...current },
+            person,
+          );
+          assert.equal(next.version.version, 2);
+          assert.equal(
+            (yield* flows.publish(
+              { graph: graph("Old again"), id: text.summary.id, expectedVersion: 2 },
+              person,
+            )).version.version,
+            3,
+          );
+          assert.equal(yield* reason(flows.get(text.summary.id, 1, {})), "forbidden");
+        }).pipe(Effect.provide(boot(dir)));
+
+        // A newest file of a format this server does not know reads as unreadable after restart.
+        const known = yield* fs.readFileString(path.join(folder(plain.summary.id), "v000002.json"));
+        yield* fs.writeFileString(
+          path.join(folder(plain.summary.id), "v000003.json"),
+          known.replace('"format":1', '"format":3').replace('"version":2', '"version":3'),
+        );
+        yield* Effect.gen(function* () {
+          const flows = yield* store;
+          const summary = (yield* flows.list).find((flow) => flow.id === plain.summary.id);
+          assert.equal(summary?.version, 2);
+          assert.equal(yield* reason(flows.get(plain.summary.id, 3, current)), "storage");
+          const over = { graph: graph("Over"), id: plain.summary.id, ...current };
+          assert.equal(
+            yield* reason(flows.publish({ ...over, expectedVersion: 2 }, person)),
+            "storage",
+          );
+          assert.equal(
+            yield* reason(flows.publish({ ...over, expectedVersion: 3 }, person)),
+            "storage",
+          );
         }).pipe(Effect.provide(boot(dir)));
       }),
     ),

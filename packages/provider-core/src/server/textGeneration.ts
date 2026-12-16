@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
+import type * as Schema from "effect/Schema";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
@@ -148,6 +149,32 @@ export interface TeamFlowProposalGenerationResult {
   graph: string;
 }
 
+export interface TeamFlowTextGenerationInput extends TeamFlowProposalGenerationInput {
+  /** A JSON Schema whose root is an object; absent asks for a plain-text reply. */
+  outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+}
+
+/**
+ * What the provider reported; an absent counter is unknown, never zero. Input counts cache
+ * reads and writes, so the cache counters are parts of it, not additions to it.
+ */
+export interface TeamFlowTextUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  cacheCreationTokens?: number;
+  /** Model responses, each counted once. */
+  requests?: number;
+  /** The provider reported less than the whole request. */
+  partial?: boolean;
+}
+
+/** With an output schema, `text` is the reply object as a JSON string. */
+export interface TeamFlowTextGenerationResult {
+  text: string;
+  usage?: TeamFlowTextUsage;
+}
+
 export interface ProviderTextGeneration {
   /**
    * Present only where the provider answers with every tool turned off, which an editor
@@ -156,6 +183,14 @@ export interface ProviderTextGeneration {
   readonly generateTeamFlowProposal?: (
     input: TeamFlowProposalGenerationInput,
   ) => Effect.Effect<TeamFlowProposalGenerationResult, TextGenerationError>;
+
+  /**
+   * One tool-free reply from exactly the selected model, for a team step that only writes text.
+   * Present only where generateTeamFlowProposal is; it never falls back to another model.
+   */
+  readonly generateTeamFlowText?: (
+    input: TeamFlowTextGenerationInput,
+  ) => Effect.Effect<TeamFlowTextGenerationResult, TextGenerationError>;
 
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,

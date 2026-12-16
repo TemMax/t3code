@@ -3932,8 +3932,10 @@
   "00c7d74fcc606d43": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
   "92c2bd8b839ab9ac": "Decline",
   "6f3ea8e2e3a2a640": "Approve",
+  "08ec300a9553a6a1": "Run script once",
   "47e42d183b693f86": "Allow once",
   "24f078c46b1fd531": "Allow session",
+  "1f9b696875d84416": "Team script needs your approval",
   "f4e4e51fed708f2a": "Team step needs your decision",
   "641b628eee739c41": "Approval needed",
   "08d1c50bb67429c0": "Approval step",
@@ -3948,6 +3950,8 @@
     ],
     " The text ends with:"
   ],
+  "65efc6d52bbea830": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+  "376041b0c1b9e1b4": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
   "8c7cf7c903cf8f2d": "Note for the team (optional)",
   "1da0581ed9634ac7": "This connection cannot respond to approvals.",
   "c7fbdfe4a3bb4ac9": "User input needed",
@@ -3997,8 +4001,28 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Total: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (attempt ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "No model use",
+  "cba7c2fa19a0283a": ["Attempt ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Open step",
+  "5cc73800aa15c098": [["tokens"], " in"],
+  "e93645264a86e5fd": [["tokens"], " cached"],
+  "05befefb94a3460f": [["tokens"], " cache write"],
+  "0ac666013624aeea": [["tokens"], " out"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " model request"],
+        "other": [["requests"], " model requests"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "b86b172aba273553": "Usage not reported",
+  "a5f214047d3d0a4d": [["usage"], " (incomplete)"],
   "7a101aceb8045610": [
     [
       "count",

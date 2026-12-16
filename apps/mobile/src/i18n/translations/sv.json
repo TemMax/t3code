@@ -3950,8 +3950,10 @@
   "00c7d74fcc606d43": "Leverantörsprocessen för den här begäran är inte längre tillgänglig. Avbryt eller starta om körningen för att fortsätta.",
   "92c2bd8b839ab9ac": "Avböj",
   "6f3ea8e2e3a2a640": "Godkänn",
+  "08ec300a9553a6a1": "Kör skriptet en gång",
   "47e42d183b693f86": "Tillåt en gång",
   "24f078c46b1fd531": "Tillåt för sessionen",
+  "1f9b696875d84416": "Ett teamskript behöver ditt godkännande",
   "f4e4e51fed708f2a": "Ett teamsteg behöver ditt beslut",
   "641b628eee739c41": "Godkännande behövs",
   "08d1c50bb67429c0": "Godkännandesteg",
@@ -3966,6 +3968,8 @@
     ],
     " Texten slutar med:"
   ],
+  "65efc6d52bbea830": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan. Ett nytt försök frågar igen.",
+  "376041b0c1b9e1b4": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan, och bara så länge filen fortfarande har SHA-256 ovan. Ett nytt försök frågar igen.",
   "8c7cf7c903cf8f2d": "Anteckning till teamet (valfritt)",
   "1da0581ed9634ac7": "Den här anslutningen kan inte svara på godkännanden.",
   "c7fbdfe4a3bb4ac9": "Användarindata krävs",
@@ -4015,8 +4019,28 @@
     "/",
     ["total"]
   ],
+  "193ffcbf6a1b75a4": ["Totalt: ", ["usage"]],
   "51a5fc92edf7fcd7": [["step"], " (försök ", ["attempt"], ")"],
+  "2cbff2271362c2c2": "Ingen modellanvändning",
+  "cba7c2fa19a0283a": ["Försök ", ["attempt"], ": ", ["usage"]],
   "1c9b7e94746b8384": "Öppna steget",
+  "5cc73800aa15c098": [["tokens"], " in"],
+  "e93645264a86e5fd": [["tokens"], " från cache"],
+  "05befefb94a3460f": [["tokens"], " till cache"],
+  "0ac666013624aeea": [["tokens"], " ut"],
+  "4084423044c2e836": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["requests"], " modellanrop"],
+        "other": [["requests"], " modellanrop"]
+      }
+    ]
+  ],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "b86b172aba273553": "Användning rapporteras inte",
+  "a5f214047d3d0a4d": [["usage"], " (ofullständigt)"],
   "7a101aceb8045610": [
     [
       "count",

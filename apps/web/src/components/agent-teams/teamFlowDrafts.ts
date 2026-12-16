@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ModelSelection,
   ProjectId,
   RunId,
   TeamFlow,
@@ -57,6 +58,7 @@ export interface TeamFlowDraftSession {
   readonly past: ReadonlyArray<TeamFlow>;
   readonly future: ReadonlyArray<TeamFlow>;
   readonly chat: ReadonlyArray<TeamFlowChatEntry>;
+  readonly editorModel?: ModelSelection;
   readonly proposal: TeamFlowProposal | null;
   /** Set when the draft was opened to review a run of `base`. */
   readonly review?: TeamFlowRunReview;
@@ -289,6 +291,10 @@ export function addTeamFlowChat(key: string, entry: NewChatEntry): void {
     ...session,
     chat: [...session.chat, { ...entry, id: ++counter } as TeamFlowChatEntry].slice(-80),
   }));
+}
+
+export function setTeamFlowEditorModel(key: string, editorModel: ModelSelection): void {
+  update(key, (session) => ({ ...session, editorModel }));
 }
 
 export function setTeamFlowProposal(key: string, proposal: TeamFlowProposal | null): void {

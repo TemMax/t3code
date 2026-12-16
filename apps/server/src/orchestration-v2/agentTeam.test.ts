@@ -443,6 +443,8 @@ it.effect("counts a team task's tokens from its own finished turns", () =>
     for (const [name, usages, attemptOrdinal] of [
       ["no turn", [], 1],
       ["unreported", [undefined], 1],
+      ["unreported then reported", [undefined, complete(10, 1)], 1],
+      ["reported then unreported", [complete(10, 1), undefined], 1],
       ["partial", [complete(10, 1), partial], 1],
       ["restarted", [complete(10, 1)], 2],
     ] as const) {

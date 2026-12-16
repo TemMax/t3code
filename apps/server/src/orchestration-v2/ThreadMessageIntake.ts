@@ -12,8 +12,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { teamFlowScriptPolicyProblem } from "../agentTeams/TeamFlowExecution.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -131,13 +133,21 @@ type TeamFlowPersonCommand =
   | Extract<OrchestrationV2Command, { readonly type: "team-flow.control" }>
   | Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>;
 
+interface TeamFlowSender {
+  readonly person: boolean;
+  /** The session may run commands on this machine (`terminal:operate`). */
+  readonly operatesTerminal: boolean;
+}
+
 /**
  * A team flow's approvals and controls are a person's to give. Nothing in the command says who
- * sent it, so only `sender.person`, set from the authenticated session, lets one through.
+ * sent it, so only `sender.person`, set from the authenticated session, lets one through. Running
+ * a script takes more: the same authority as running a command, for this one attempt.
  */
 const dispatchTeamFlowPersonCommand = Effect.fn(
   "ThreadMessageIntake.dispatchTeamFlowPersonCommand",
-)(function* (command: TeamFlowPersonCommand, person: boolean) {
+)(function* (command: TeamFlowPersonCommand, sender: TeamFlowSender) {
+  const person = sender.person;
   const refuse = (cause: string) =>
     new Orchestrator.OrchestratorCommandRejectedError({
       commandId: command.commandId,
@@ -179,7 +189,7 @@ const dispatchTeamFlowPersonCommand = Effect.fn(
   const owner = runs.flatMap((run) =>
     (run.teamFlowRun?.steps ?? []).flatMap((step) =>
       teamFlowApprovalRequestId(run.id, step.key) === command.requestId
-        ? [{ runId: run.id, key: step.key }]
+        ? [{ runId: run.id, key: step.key, kind: step.kind }]
         : [],
     ),
   )[0];
@@ -190,6 +200,21 @@ const dispatchTeamFlowPersonCommand = Effect.fn(
     command.decision === "accept" ||
     command.decision === "acceptForSession" ||
     command.decision === "acceptAlways";
+  // Refusing a script is always allowed and runs nothing; only running it is checked.
+  if (owner.kind === "script" && approve) {
+    if (command.decision !== "accept")
+      return yield* refuse("A script is approved one run at a time: approve this run only.");
+    if (!sender.operatesTerminal)
+      return yield* refuse(
+        "Running a project script needs permission to run commands on this machine.",
+      );
+    const shell = yield* threads.getThreadShell(command.threadId);
+    if (shell === null || shell.deletedAt !== null)
+      return yield* refuse("The thread of this team flow no longer exists.");
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const problem = teamFlowScriptPolicyProblem(shell, settings.managedPolicy?.limits);
+    if (problem !== undefined) return yield* refuse(problem);
+  }
   const note = command.feedback?.trim();
   return yield* threads.dispatch({
     type: "team-flow.apply",
@@ -208,13 +233,21 @@ const dispatchTeamFlowPersonCommand = Effect.fn(
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean; readonly person?: boolean },
+  sender: {
+    readonly managesProviders: boolean;
+    readonly person?: boolean;
+    /** Holds `terminal:operate`, which running a team flow's script needs. */
+    readonly operatesTerminal?: boolean;
+  },
 ) {
   if (
     incoming.type === "team-flow.control" ||
     (incoming.type === "runtime-request.respond" && isTeamFlowApprovalRequestId(incoming.requestId))
   ) {
-    return yield* dispatchTeamFlowPersonCommand(incoming, sender.person === true);
+    return yield* dispatchTeamFlowPersonCommand(incoming, {
+      person: sender.person === true,
+      operatesTerminal: sender.operatesTerminal === true,
+    });
   }
   const command =
     incoming.type === "message.dispatch"

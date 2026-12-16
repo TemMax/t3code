@@ -2,10 +2,13 @@ import {
   MAX_TEAM_FLOW_JSON_BYTES,
   MAX_TEAM_FLOW_VERSIONS,
   MAX_TEAM_FLOWS,
+  TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlowError,
   TeamFlowVersion,
   isManagedSettingPath,
+  teamFlowFormatVersion,
   teamFlowPick,
+  teamFlowReadableAt,
   validateTeamFlow,
   type TeamFlowCatalogEvent,
   type TeamFlowHistoryResult,
@@ -35,12 +38,19 @@ export interface TeamFlowWriter {
   readonly person?: true;
 }
 
+/** A client reading a version: the newest team format it keeps, none for an older client. */
+export interface TeamFlowReader {
+  readonly formatVersion?: number | undefined;
+}
+
 const VERSION_FILE = /^v([0-9]{6,9})\.json$/;
 const ARCHIVE_FILE = "archive.json";
 const FLOW_DIR = /^[A-Za-z0-9_-]{1,40}$/;
 
+// A graph that needs the execution format is saved as format 2, which servers that know only 1
+// refuse to decode: they would drop `execution` and hand out a text-only agent with full tools.
 const VersionFileJson = Schema.fromJsonString(
-  Schema.Struct({ format: Schema.Literal(1), version: TeamFlowVersion }),
+  Schema.Struct({ format: Schema.Literals([1, 2]), version: TeamFlowVersion }),
 );
 const ArchiveFileJson = Schema.fromJsonString(
   Schema.Struct({ format: Schema.Literal(1), archivedAt: Schema.NullOr(Schema.String) }),
@@ -55,6 +65,8 @@ interface FlowIndex {
   /** Reserve every number on disk, even if unreadable. Only history needs older versions' names. */
   readonly versions: ReadonlyMap<number, TeamFlowVersionInfo | undefined>;
   readonly latest: TeamFlowVersionInfo;
+  /** The team format the latest version needs. */
+  readonly latestFormat: number;
   readonly archivedAt: string | null;
 }
 
@@ -94,6 +106,12 @@ const toSummary = (flow: FlowIndex): TeamFlowSummary => ({
 const storageError = (error: { readonly message: string }) =>
   new TeamFlowError({ reason: "storage", detail: error.message });
 
+const unreadable = (detail: string) =>
+  new TeamFlowError({
+    reason: "forbidden",
+    detail: `${detail} uses text-only agents, scripts or source steps, which this version of T3 Code would drop. Update T3 Code to open it.`,
+  });
+
 const notFound = (id: string, version?: number) =>
   new TeamFlowError({
     reason: "not-found",
@@ -109,8 +127,16 @@ export class TeamFlowStore extends Context.Service<
   {
     /** Every team, archived ones included, newest publication first. */
     readonly list: Effect.Effect<ReadonlyArray<TeamFlowSummary>, TeamFlowError>;
-    /** A published version; it never changes and stays readable after archiving. */
-    readonly get: (id: string, version: number) => Effect.Effect<TeamFlowVersion, TeamFlowError>;
+    /**
+     * A published version; it never changes and stays readable after archiving. With `reader`,
+     * a version the client would not keep whole fails with `forbidden`; the server's own reads
+     * pass none and get every version as it is.
+     */
+    readonly get: (
+      id: string,
+      version: number,
+      reader?: TeamFlowReader,
+    ) => Effect.Effect<TeamFlowVersion, TeamFlowError>;
     readonly history: (id: string) => Effect.Effect<TeamFlowHistoryResult, TeamFlowError>;
     /** Creates version 1, or the next version while `expectedVersion` is still the latest. */
     readonly publish: (
@@ -197,7 +223,13 @@ const make = Effect.gen(function* () {
       if (stored === undefined) continue;
       const latest = versionInfo(stored);
       versions.set(number, latest);
-      return { id, versions, latest, archivedAt: yield* readArchive(id) } satisfies FlowIndex;
+      return {
+        id,
+        versions,
+        latest,
+        latestFormat: teamFlowFormatVersion(stored.graph),
+        archivedAt: yield* readArchive(id),
+      } satisfies FlowIndex;
     }
     return undefined;
   });
@@ -323,6 +355,9 @@ const make = Effect.gen(function* () {
           detail:
             "The latest version cannot be read. Duplicate an earlier version to keep editing.",
         });
+      // A client that would drop what the latest version uses must not replace it, even blind.
+      if (flow.latestFormat > (input.formatVersion ?? TEAM_FLOW_FILE_FORMAT_VERSION))
+        return yield* unreadable("The latest version of this team");
       if (input.expectedVersion !== highest)
         return yield* new TeamFlowError({
           reason: "conflict",
@@ -344,7 +379,8 @@ const make = Effect.gen(function* () {
     }
     const publishedAt = DateTime.formatIso(yield* DateTime.now);
     const stored: TeamFlowVersion = { id, version, publishedAt, graph: input.graph };
-    const contents = yield* encodeVersionFile({ format: 1, version: stored }).pipe(
+    const format = teamFlowFormatVersion(input.graph);
+    const contents = yield* encodeVersionFile({ format, version: stored }).pipe(
       Effect.mapError(storageError),
     );
     if (Buffer.byteLength(contents) > MAX_TEAM_FLOW_JSON_BYTES * 2)
@@ -371,6 +407,7 @@ const make = Effect.gen(function* () {
       id,
       versions: new Map([...(previous?.versions ?? []), [version, info]]),
       latest: info,
+      latestFormat: format,
       archivedAt: null,
     });
     return { summary, version: stored } satisfies TeamFlowPublishResult;
@@ -417,7 +454,7 @@ const make = Effect.gen(function* () {
 
   return {
     list,
-    get: (id, version) =>
+    get: (id, version, reader) =>
       serialized(
         Effect.gen(function* () {
           const flow = (yield* loadIndex()).get(id);
@@ -429,6 +466,8 @@ const make = Effect.gen(function* () {
               reason: "storage",
               detail: `Version ${version} of team ${id} cannot be read.`,
             });
+          if (reader !== undefined && !teamFlowReadableAt(stored.graph, reader.formatVersion))
+            return yield* unreadable(`Version ${version} of this team`);
           return stored;
         }),
       ),

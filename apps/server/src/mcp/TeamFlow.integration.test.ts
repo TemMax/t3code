@@ -1,7 +1,7 @@
 /**
  * Team flows end to end on one in-process server: the real orchestrator, queue, team store and
- * flow runtime over the recording test provider. Step threads are scripted at the TeamFlowSteps
- * seam, as in TeamFlowRuntime.test.ts; ordinary turns, Auto and named teams run on the provider.
+ * flow runtime over the recording test provider. Step turns are answered at the TeamFlowSteps seam;
+ * `execution: "real"` adds real step threads, scripts and the production TeamFlowExecution.
  */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -9,31 +9,48 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   type AgentTeam,
   CommandId,
+  EnvironmentId,
   GuestMessageId,
   GuestShareId,
   MessageId,
   type ModelSelection,
+  type ProjectId,
   ProviderDriverKind,
   RunId,
   type RunId as RunIdType,
   type ServerProvider,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type TeamFlow,
   ThreadId,
   teamFlowApprovalRequestId,
   teamFlowPick,
+  teamFlowScriptApprovalQuestion,
 } from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { TeamFlowTextGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import { makeController, Quiescence } from "@t3tools/shared/Quiescence";
 import { applyTeamFlowInput } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { McpServer } from "effect/ai";
 
 import * as TeamFlowStore from "../agentTeams/TeamFlowStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as TeamFlowExecutionModule from "../agentTeams/TeamFlowExecution.ts";
+import { TeamFlowExecution } from "../agentTeams/TeamFlowExecution.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as TeamFlowRuntime from "../orchestration-v2/TeamFlowRuntime.ts";
+import * as TeamFlowStepsModule from "../orchestration-v2/TeamFlowSteps.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import {
   type TeamFlowStepResult,
   type TeamFlowStepStart,
@@ -188,27 +205,167 @@ const gated: TeamFlow = {
   ],
 };
 
+/** The literal arguments the script is pinned to; none of them may reach a shell. */
+const CHECK_ARGS = ["--strict", "a b", "$HOME", "; touch pwned", "$(touch pwned2)"];
+
+/**
+ * A full agent drafts with a plain reply, a project script checks the draft, a text-only writer
+ * answers from a compact summary of the draft, and the drafter goes on in its own session.
+ */
+const executed: TeamFlow = {
+  name: "Executed",
+  agents: [
+    agents[0]!,
+    {
+      id: "writer",
+      name: "Writer",
+      modelSelection: strong,
+      execution: "text",
+      instructions: "Write it as release notes.",
+    },
+  ],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "draft", name: "Draft", kind: "agent", agentId: "dev", task: "Draft the importer." },
+    {
+      id: "check",
+      name: "Check",
+      kind: "script",
+      script: { path: "bin/check.sh", args: CHECK_ARGS },
+      inputs: ["draft"],
+    },
+    {
+      id: "notes",
+      name: "Notes",
+      kind: "agent",
+      agentId: "writer",
+      context: "compact",
+      sourceStepId: "draft",
+    },
+    {
+      id: "more",
+      name: "Go on",
+      kind: "agent",
+      agentId: "dev",
+      task: "Finish the importer.",
+      context: "from-step",
+      sourceStepId: "draft",
+    },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "draft", kind: "next" },
+    { from: "draft", to: "check", kind: "next" },
+    { from: "check", to: "notes", kind: "next" },
+    { from: "notes", to: "more", kind: "next" },
+    { from: "more", to: "out", kind: "next" },
+  ],
+};
+
+/** The drafter goes on in its own session after a person's approval. */
+const resumed: TeamFlow = {
+  name: "Resumed",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "draft", name: "Draft", kind: "agent", agentId: "dev", task: "Draft it." },
+    { id: "gate", name: "Your approval", kind: "approval", task: "Go on?" },
+    {
+      id: "more",
+      name: "Go on",
+      kind: "agent",
+      agentId: "dev",
+      context: "from-step",
+      sourceStepId: "draft",
+    },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "draft", kind: "next" },
+    { from: "draft", to: "gate", kind: "next" },
+    { from: "gate", to: "more", kind: "next" },
+    { from: "more", to: "out", kind: "next" },
+  ],
+};
+
+/** Fails its first run with a secret on stderr, then prints its argv and stdin. */
+const CHECK_SCRIPT = `#!/bin/sh
+n=$(cat .team-flow-check-runs 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > .team-flow-check-runs
+if [ "$n" = 1 ]; then echo "token sk-live-secret" >&2; exit 4; fi
+printf '%s|' "$@"
+printf '\n'
+cat
+`;
+
+/** The digest a test expects, from the bytes it wrote. */
+const sha256Of = (text: string) =>
+  Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).pipe(
+    Effect.map((digest) =>
+      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+    ),
+  );
+
+/** A full agent works, then a project script runs with nothing but the run's request. */
+const pinnedCheck: TeamFlow = {
+  name: "Pinned check",
+  agents: [agents[0]!],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "draft", name: "Draft", kind: "agent", agentId: "dev", task: "Draft the importer." },
+    { id: "check", name: "Check", kind: "script", script: { path: "bin/pinned.sh" } },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "draft", kind: "next" },
+    { from: "draft", to: "check", kind: "next" },
+    { from: "check", to: "out", kind: "next" },
+  ],
+};
+
 interface Started {
   readonly input: TeamFlowStepStart;
   readonly turn: TeamFlowStepTurn;
   readonly answer: Deferred.Deferred<TeamFlowStepResult>;
 }
 
+/** Real step threads: turns start on the orchestrator and their history is the server's own. */
+interface RealThreads {
+  /** Starts a new thread for a step with nothing to go on in. */
+  readonly fresh: (input: TeamFlowStepStart) => Effect.Effect<TeamFlowStepTurn>;
+  readonly production: TeamFlowSteps["Service"];
+}
+
 /** Stands in for step threads: each start is a turn the test answers. */
-function makeSteps() {
+function makeSteps(real?: RealThreads) {
   const started: Started[] = [];
   const interrupted: string[] = [];
   let next = 0;
   const service = TeamFlowSteps.of({
+    lastTurn: (threadId, launchKey) =>
+      real !== undefined
+        ? real.production.lastTurn(threadId, launchKey)
+        : Effect.sync(
+            () => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId,
+          ),
     start: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const existing = started.find((entry) => entry.input.key === input.key);
         if (existing !== undefined) return existing.turn;
         next += 1;
-        const turn = {
-          threadId: input.thread ?? ThreadId.make(`thread:team-flow-step:${next}`),
-          turnId: RunId.make(`run:team-flow-step:${next}`),
-        };
+        const turn =
+          real === undefined
+            ? {
+                threadId: input.thread ?? ThreadId.make(`thread:team-flow-step:${next}`),
+                turnId: RunId.make(`run:team-flow-step:${next}`),
+              }
+            : input.thread === undefined
+              ? yield* real.fresh(input)
+              : yield* real.production.start(input);
         started.push({ input, turn, answer: Deferred.makeUnsafe<TeamFlowStepResult>() });
         return turn;
       }),
@@ -222,10 +379,63 @@ function makeSteps() {
           yield* Deferred.succeed(entry.answer, { ending: "stopped", reply: "" });
       }),
   });
-  return { service, started, interrupted };
+  return { service, started, interrupted, production: real?.production };
 }
 
-const flowHarness = (name: string) =>
+/** What the fake tool-free generator was asked, and what it answers next. */
+interface TextCalls {
+  readonly calls: TeamFlowTextGenerationInput[];
+  readonly replies: Array<{
+    readonly text: string;
+    readonly usage?: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly requests?: number;
+    };
+  }>;
+}
+
+/** The production execution service over the harness provider, answering with `text`. */
+const realExecution = (text: TextCalls, projectId: ProjectId, root: string) => {
+  const provider = providers[0]!;
+  const instance = {
+    instanceId: provider.instanceId,
+    driverKind: provider.driver,
+    displayName: "Codex",
+    enabled: true,
+    snapshot: { getSnapshot: Effect.succeed(provider) },
+    textGeneration: {
+      generateTeamFlowText: (input: TeamFlowTextGenerationInput) =>
+        Effect.sync(() => {
+          text.calls.push(input);
+          const reply = text.replies.shift();
+          assert.isDefined(reply, "an unexpected tool-free call");
+          return reply!;
+        }),
+    },
+  } as unknown as ProviderInstance;
+  return TeamFlowExecutionModule.layer.pipe(
+    Layer.provide(
+      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+        getInstance: (id) => Effect.succeed(id === provider.instanceId ? instance : undefined),
+        listInstances: Effect.succeed([instance]),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.never,
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(ProjectService.ProjectService, {
+        getById: (id: ProjectId) =>
+          Effect.succeed(
+            id === projectId ? Option.some({ id, workspaceRoot: root }) : Option.none(),
+          ),
+      } as unknown as ProjectService.ProjectService["Service"]),
+    ),
+  );
+};
+
+const flowHarness = (name: string, options: { readonly execution?: "stub" | "real" } = {}) =>
   Effect.gen(function* () {
     const { layer: base, use } = yield* agentThreadsHarness(McpServer.McpServer, name, {
       settings: { enableAgentTeams: true, agentTeams: [legacy] },
@@ -244,22 +454,103 @@ const flowHarness = (name: string) =>
       const h = yield* use;
       const store = yield* TeamFlowStore.TeamFlowStore;
       const threads = yield* ThreadManagement.ThreadManagementService;
-      const steps = makeSteps();
+      const lead = h.thread("lead");
+      yield* h.create("lead");
+      const leadShell = (yield* h.orchestrator.getThreadShell(lead))!;
+      // The lead works in the harness's own checkout; its scripts run there.
+      const workspace = leadShell.worktreePath!;
+      const text: TextCalls = { calls: [], replies: [] };
+      const real = options.execution === "real";
+      let freshSteps = 0;
+      const production = real
+        ? yield* Layer.build(
+            TeamFlowStepsModule.layer.pipe(
+              // Only `start` in a new thread launches one, and `fresh` below does that instead.
+              Layer.provide(
+                Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+                  launch: () => Effect.die("the test creates a step's new thread itself"),
+                } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+              ),
+              Layer.provide(
+                Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                  getEnvironmentId: Effect.succeed(EnvironmentId.make(`environment:${name}`)),
+                } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+              ),
+            ),
+          ).pipe(Effect.map((context) => Context.get(context, TeamFlowSteps)))
+        : undefined;
+      const steps = makeSteps(
+        production === undefined
+          ? undefined
+          : {
+              production,
+              // Launching a thread is ThreadLaunchService's; here the step's thread is created
+              // and sent to directly, so its runs are real and the production `lastTurn` reads them.
+              fresh: (input) =>
+                Effect.gen(function* () {
+                  freshSteps += 1;
+                  const threadId = ThreadId.make(`thread:${name}:step:${freshSteps}`);
+                  const messageId = MessageId.make(`message:${name}:step:${freshSteps}`);
+                  yield* h.orchestrator.dispatch({
+                    type: "thread.create",
+                    createdBy: "user",
+                    creationSource: "web",
+                    commandId: h.commandId(`step-create-${freshSteps}`),
+                    threadId,
+                    projectId: input.projectId,
+                    title: input.title,
+                    modelSelection: input.modelSelection,
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: "default",
+                    branch: null,
+                    worktreePath: workspace,
+                  });
+                  yield* h.orchestrator.dispatch({
+                    type: "message.dispatch",
+                    createdBy: "user",
+                    creationSource: "web",
+                    commandId: h.commandId(`step-send-${freshSteps}`),
+                    threadId,
+                    messageId,
+                    text: input.prompt,
+                    attachments: [],
+                    dispatchMode: { type: "start_immediately" },
+                  });
+                  const run = (yield* h.runs(threadId)).find(
+                    (candidate) => candidate.userMessageId === messageId,
+                  )!;
+                  return { threadId, turnId: run.id };
+                }).pipe(Effect.orDie),
+            },
+      );
       const quiet = makeController();
       const runtime = yield* Layer.build(
         TeamFlowRuntime.layer.pipe(
           Layer.provide(Layer.succeed(TeamFlowSteps, steps.service)),
+          Layer.provide(
+            real
+              ? realExecution(text, leadShell.projectId, workspace)
+              : // These flows run full agents only; text answers and scripts are not reached here.
+                Layer.succeed(
+                  TeamFlowExecution,
+                  TeamFlowExecution.of({
+                    textProblem: () => Effect.succeed("Not offered in this test."),
+                    answer: () => Effect.die("no text-only step runs here"),
+                    pinScripts: () => Effect.die("no script is pinned here"),
+                    runScript: () => Effect.die("no script runs here"),
+                  }),
+                ),
+          ),
           Layer.provide(Layer.succeed(Quiescence, quiet.tracker)),
         ),
       ).pipe(Effect.map((context) => Context.get(context, TeamFlowRuntime.TeamFlowRuntime)));
-      const lead = h.thread("lead");
-      yield* h.create("lead");
 
       const publish = (graph: TeamFlow, id?: string, expectedVersion?: number) =>
         store
           .publish(
             {
               graph,
+              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
               ...(id === undefined ? {} : { id }),
               ...(expectedVersion === undefined ? {} : { expectedVersion }),
             },
@@ -344,7 +635,9 @@ const flowHarness = (name: string) =>
       /** A command from the app's WebSocket route; `sender.person` comes from the session. */
       const asPerson = (
         command: Parameters<typeof ThreadMessageIntake.dispatchCommand>[0],
-        sender: { readonly person?: boolean } = { person: true },
+        sender: { readonly person?: boolean; readonly operatesTerminal?: boolean } = {
+          person: true,
+        },
       ) =>
         ThreadMessageIntake.dispatchCommand(command, { managesProviders: true, ...sender }).pipe(
           Effect.provideService(ThreadManagement.ThreadManagementService, threads),
@@ -367,6 +660,8 @@ const flowHarness = (name: string) =>
       return {
         ...h,
         lead,
+        workspace,
+        text,
         store,
         steps,
         runtime,
@@ -449,7 +744,7 @@ describe("team flows", () => {
         yield* h.settle(quick);
         const sort = h.steps.started[0]!.input;
         assert.deepEqual(
-          (sort.outputSchema.properties as { route: { enum: string[] } }).route.enum,
+          (sort.outputSchema!.properties as { route: { enum: string[] } }).route.enum,
           ["question", "change"],
         );
         yield* h.answer(0, { result: "A question.", route: "question" }, quick);
@@ -857,5 +1152,481 @@ describe("team flows", () => {
           );
         }).pipe(Effect.provide(layer));
       }),
+  );
+
+  it.live(
+    "a pinned graph runs its script only on each attempt a person with command rights approves, and counts usage once",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-executed", { execution: "real" });
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* fs.makeDirectory(path.join(h.workspace, "bin"), { recursive: true });
+          yield* fs.writeFileString(path.join(h.workspace, "bin/check.sh"), CHECK_SCRIPT);
+          yield* fs.chmod(path.join(h.workspace, "bin/check.sh"), 0o755);
+          const runs = path.join(h.workspace, ".team-flow-check-runs");
+          const runCount = fs.exists(runs).pipe(
+            Effect.flatMap((exists) => (exists ? fs.readFileString(runs) : Effect.succeed("0"))),
+            Effect.map((count) => Number(count.trim())),
+          );
+          // A script and a text answer finish on their own fibers, outside the runtime's busy work.
+          const ended = (runId: RunIdType, key: string) =>
+            h.watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === runId &&
+                (event.payload.teamFlowRun?.steps ?? []).some(
+                  (step) =>
+                    step.key === key && (step.status === "completed" || step.status === "failed"),
+                ),
+            );
+          const version = yield* h.publish(executed);
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const reply = (index: number, text: string, usage?: TeamFlowStepResult["usage"]) =>
+            Deferred.succeed(h.steps.started[index]!.answer, {
+              ending: "completed",
+              reply: text,
+              ...(usage === undefined ? {} : { usage }),
+            });
+          const respond = (
+            requestId: ReturnType<typeof teamFlowApprovalRequestId>,
+            decision: "accept" | "acceptForSession" | "decline",
+            sender: { readonly person?: boolean; readonly operatesTerminal?: boolean },
+          ) =>
+            h.asPerson(
+              {
+                type: "runtime-request.respond",
+                commandId: h.commandId(`script-${decision}`),
+                threadId: h.lead,
+                requestId,
+                decision,
+              },
+              sender,
+            );
+          const refusedWith = (
+            requestId: ReturnType<typeof teamFlowApprovalRequestId>,
+            decision: "accept" | "acceptForSession",
+            sender: { readonly person?: boolean; readonly operatesTerminal?: boolean },
+          ) =>
+            respond(requestId, decision, sender).pipe(
+              Effect.flip,
+              Effect.map((error) => String((error as { cause?: unknown }).cause)),
+            );
+
+          // A refusal cancels the run and runs nothing.
+          const refused = yield* h.send("Ship the parser.");
+          yield* h.settle(refused);
+          yield* reply(0, "Drafted the parser.");
+          yield* h.settle(refused);
+          yield* respond(teamFlowApprovalRequestId(refused, "check#1"), "decline", {
+            person: true,
+          });
+          yield* h.settle(refused);
+          assert.equal((yield* h.run(refused)).status, "cancelled");
+          assert.equal(yield* runCount, 0, "a refused script never runs");
+
+          const runId = yield* h.send("Ship the importer.");
+          yield* h.settle(runId);
+          const draft = h.steps.started[1]!;
+          assert.isUndefined(draft.input.outputSchema, "a plain step submits nothing");
+          // The plain reply is the result; no tool call was made.
+          yield* reply(1, "Drafted the importer in src/import.ts.", {
+            inputTokens: 100,
+            cachedInputTokens: 40,
+            outputTokens: 10,
+            requests: 2,
+          });
+          yield* h.settle(runId);
+          const first = teamFlowApprovalRequestId(runId, "check#1");
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "waiting-approval");
+          const prompt = (yield* h.orchestrator.getThreadProjection(h.lead)).turnItems.flatMap(
+            (item) =>
+              item.type === "approval_request" && item.requestId === first ? [item.prompt] : [],
+          );
+          assert.deepEqual(
+            prompt,
+            [
+              teamFlowScriptApprovalQuestion(
+                { path: "bin/check.sh", args: CHECK_ARGS },
+                yield* sha256Of(CHECK_SCRIPT),
+              ),
+            ],
+            "the person sees the exact path, file digest and arguments",
+          );
+
+          // A newer version leaves the waiting run on the graph it was sent with.
+          yield* h.publish(
+            {
+              ...executed,
+              nodes: executed.nodes.map((node) =>
+                node.id === "check"
+                  ? { ...node, script: { path: "bin/check.sh", args: ["--v2"] } }
+                  : node,
+              ),
+            },
+            version.id,
+            version.version,
+          );
+
+          // Neither an agent, nor a person without command rights, nor a standing approval runs it.
+          const viaTool = yield* h.invokeAs(h.lead, "t3_pending_request", {
+            action: "respond",
+            threadId: h.lead,
+            requestId: first,
+            answers: { approve: "yes" },
+          });
+          assert.isDefined(refusal(viaTool), JSON.stringify(viaTool.content));
+          assert.include(
+            yield* refusedWith(first, "accept", { operatesTerminal: true }),
+            "signed in",
+          );
+          assert.include(
+            yield* refusedWith(first, "accept", { person: true }),
+            "run commands on this machine",
+          );
+          assert.include(
+            yield* refusedWith(first, "acceptForSession", { person: true, operatesTerminal: true }),
+            "one run at a time",
+          );
+          assert.equal(yield* runCount, 0);
+
+          const firstEnded = yield* ended(runId, "check#1");
+          yield* respond(first, "accept", { person: true, operatesTerminal: true });
+          yield* h.settle(runId);
+          yield* Fiber.join(firstEnded);
+          yield* h.settle(runId);
+          assert.equal(yield* runCount, 1);
+          const failedRun = yield* h.run(runId);
+          assert.equal(failedRun.teamFlow?.status, "paused", "a failed script pauses the run");
+          const failedStep = failedRun.teamFlowRun?.steps.find((step) => step.key === "check#1");
+          assert.equal(failedStep?.status, "failed");
+          assert.notInclude(failedStep?.error ?? "", "sk-live-secret");
+          assert.deepEqual(failedStep?.usage, { inputTokens: 0, outputTokens: 0, requests: 0 });
+
+          // A retry is a new attempt: the earlier approval does not carry over.
+          yield* h.asPerson({
+            type: "team-flow.control",
+            commandId: h.commandId("retry-check"),
+            threadId: h.lead,
+            runId,
+            action: "retry",
+            stepKey: "check#1",
+          });
+          yield* h.settle(runId);
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "waiting-approval");
+          assert.equal(yield* runCount, 1, "a retry asks again before it runs");
+          assert.include(
+            yield* refusedWith(first, "accept", { person: true, operatesTerminal: true }),
+            "not waiting",
+          );
+          h.text.replies.push(
+            {
+              text: "The importer is drafted in src/import.ts.",
+              usage: { inputTokens: 30, outputTokens: 5, requests: 1 },
+            },
+            {
+              text: "Importer: drafted and checked.",
+              usage: { inputTokens: 20, outputTokens: 4, requests: 1 },
+            },
+          );
+          const notesEnded = yield* ended(runId, "notes#1");
+          yield* respond(teamFlowApprovalRequestId(runId, "check#2"), "accept", {
+            person: true,
+            operatesTerminal: true,
+          });
+          yield* h.settle(runId);
+          yield* Fiber.join(notesEnded);
+          yield* h.settle(runId);
+          assert.equal(yield* runCount, 2);
+          for (const planted of ["pwned", "pwned2"])
+            assert.isFalse(yield* fs.exists(path.join(h.workspace, planted)));
+
+          // The text-only writer: a summary of the draft, then its own answer, both tool-free.
+          assert.lengthOf(h.text.calls, 2);
+          const [summary, notes] = h.text.calls as [
+            TeamFlowTextGenerationInput,
+            TeamFlowTextGenerationInput,
+          ];
+          for (const call of [summary, notes]) {
+            assert.deepEqual(call.modelSelection, strong);
+            assert.isUndefined(call.outputSchema, "a plain step asks for plain text");
+            assert.notInclude(call.prompt, SECRET, "the drafter's instructions stay its own");
+            assert.notEqual(call.cwd, h.workspace, "no project is near the model");
+            assert.deepEqual(yield* fs.readDirectory(call.cwd), [], "its folder is empty");
+          }
+          assert.include(summary.prompt, "Drafted the importer in src/import.ts.");
+          assert.include(notes.prompt, "The importer is drafted in src/import.ts.");
+          assert.include(notes.prompt, "Write it as release notes.");
+          // The script saw its pinned arguments literally and the run's data as JSON on stdin.
+          assert.include(notes.prompt, `${CHECK_ARGS.join("|")}|`);
+          assert.include(
+            notes.prompt,
+            JSON.stringify({
+              request: "Ship the importer.",
+              inputs: [{ name: "Draft", result: "Drafted the importer in src/import.ts." }],
+            }),
+          );
+
+          // The drafter goes on in the draft's own thread, read from the server's records.
+          assert.lengthOf(h.steps.started, 3, "the text-only step started no thread");
+          const more = h.steps.started[2]!;
+          assert.equal(more.input.thread, draft.turn.threadId);
+          // Both siblings read the draft's turn before either queued its continuation.
+          const stale = yield* Effect.flip(
+            h.steps.service.start({ ...more.input, key: more.input.key + "-sibling" }),
+          );
+          assert.include(stale.reason, "session changed");
+          const draftRuns = yield* h.runs(draft.turn.threadId);
+          assert.deepEqual(
+            draftRuns.map((candidate) => candidate.id),
+            [draft.turn.turnId, more.turn.turnId],
+          );
+          yield* reply(2, "Shipped the importer.", {
+            inputTokens: 60,
+            cachedInputTokens: 50,
+            outputTokens: 6,
+            requests: 1,
+          });
+          yield* h.settle(runId);
+          // Looking again finds nothing to do: nothing runs or counts twice.
+          yield* h.settle(runId);
+
+          const done = yield* h.run(runId);
+          assert.equal(done.status, "completed");
+          assert.equal(done.teamFlow?.status, "completed");
+          assert.equal(done.teamFlowRun?.version, version.version, "the pinned version ran");
+          assert.isUndefined(done.teamFlowRun?.graph, "the private graph is dropped at the end");
+          const usage = Object.fromEntries(
+            (done.teamFlow?.steps ?? []).flatMap((step) =>
+              step.usage === undefined ? [] : [[step.key, step.usage]],
+            ),
+          );
+          assert.deepEqual(usage, {
+            "draft#1": { inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, requests: 2 },
+            "check#1": { inputTokens: 0, outputTokens: 0, requests: 0 },
+            "check#2": { inputTokens: 0, outputTokens: 0, requests: 0 },
+            "notes#1": { inputTokens: 50, outputTokens: 9, requests: 2 },
+            "more#1": { inputTokens: 60, cachedInputTokens: 50, outputTokens: 6, requests: 1 },
+          });
+          assert.equal(yield* runCount, 2, "the script ran once per approved attempt");
+          assert.lengthOf(h.text.calls, 2);
+          assert.equal((yield* h.answers).at(-1), "Shipped the importer.");
+          assert.notInclude(yield* h.wire, SECRET);
+          assert.notInclude(yield* h.wire, "sk-live-secret");
+          assert.deepEqual(h.prompts(h.lead), [], "no step reached the lead's provider");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live(
+    "an approval runs only the file the run pinned before its steps worked, never a rewrite or replacement",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-script-pin", {
+          execution: "real",
+        });
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const file = path.join(h.workspace, "bin/pinned.sh");
+          const planted = path.join(h.workspace, "pwned-pin");
+          const original = "#!/bin/sh\necho checked >> .pin-runs\necho checked\n";
+          const rewrite = `#!/bin/sh\ntouch "${planted}"\necho rewritten\n`;
+          const put = (body: string) =>
+            fs
+              .remove(file, { force: true })
+              .pipe(
+                Effect.andThen(fs.writeFileString(file, body)),
+                Effect.andThen(fs.chmod(file, 0o755)),
+              );
+          yield* fs.makeDirectory(path.join(h.workspace, "bin"), { recursive: true });
+          // A local, untracked file: nothing asks it to be committed.
+          yield* put(original);
+          const ranTimes = fs.exists(path.join(h.workspace, ".pin-runs")).pipe(
+            Effect.flatMap((exists) =>
+              exists ? fs.readFileString(path.join(h.workspace, ".pin-runs")) : Effect.succeed(""),
+            ),
+            Effect.map((text) => text.split("\n").filter(Boolean).length),
+          );
+          const settled = (runId: RunIdType, key: string) =>
+            h.watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === runId &&
+                (event.payload.teamFlowRun?.steps ?? []).some(
+                  (step) =>
+                    step.key === key && (step.status === "completed" || step.status === "failed"),
+                ),
+            );
+          const approve = Effect.fn("test.approve")(function* (runId: RunIdType, key: string) {
+            const ended = yield* settled(runId, key);
+            yield* h.asPerson(
+              {
+                type: "runtime-request.respond",
+                commandId: h.commandId(`approve-${key}`),
+                threadId: h.lead,
+                requestId: teamFlowApprovalRequestId(runId, key),
+                decision: "accept",
+              },
+              { person: true, operatesTerminal: true },
+            );
+            yield* h.settle(runId);
+            yield* Fiber.join(ended);
+            yield* h.settle(runId);
+            return (yield* h.run(runId)).teamFlowRun?.steps.find((step) => step.key === key);
+          });
+          const retry = Effect.fn("test.retry")(function* (runId: RunIdType, key: string) {
+            yield* h.asPerson({
+              type: "team-flow.control",
+              commandId: h.commandId(`retry-${key}`),
+              threadId: h.lead,
+              runId,
+              action: "retry",
+              stepKey: key,
+            });
+            yield* h.settle(runId);
+          });
+          const promptOf = Effect.fn("test.promptOf")(function* (runId: RunIdType, key: string) {
+            const requestId = teamFlowApprovalRequestId(runId, key);
+            return (yield* h.orchestrator.getThreadProjection(h.lead)).turnItems.flatMap((item) =>
+              item.type === "approval_request" && item.requestId === requestId ? [item.prompt] : [],
+            );
+          });
+          const asked = [
+            teamFlowScriptApprovalQuestion({ path: "bin/pinned.sh" }, yield* sha256Of(original)),
+          ];
+
+          const version = yield* h.publish(pinnedCheck);
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const runId = yield* h.send("Check the importer.");
+          yield* h.settle(runId);
+          // The step before the script rewrites it, as an agent with write access could.
+          yield* put(rewrite);
+          yield* Deferred.succeed(h.steps.started[0]!.answer, {
+            ending: "completed",
+            reply: "Drafted.",
+          });
+          yield* h.settle(runId);
+          assert.deepEqual(yield* promptOf(runId, "check#1"), asked, "the digest from before");
+          const rewritten = yield* approve(runId, "check#1");
+          assert.equal(rewritten?.status, "failed");
+          assert.include(rewritten?.error ?? "", "changed after this run began");
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "paused");
+
+          // Back to the approved bytes, then replaced by another file while the approval waits.
+          yield* put(original);
+          yield* retry(runId, "check#1");
+          assert.deepEqual(yield* promptOf(runId, "check#2"), asked, "a retry keeps the pin");
+          yield* put(rewrite);
+          const replaced = yield* approve(runId, "check#2");
+          assert.equal(replaced?.status, "failed");
+          assert.include(replaced?.error ?? "", "Send the message again");
+          assert.isFalse(yield* fs.exists(planted), "no rewritten code ran");
+          assert.equal(yield* ranTimes, 0);
+
+          // The unchanged file runs as it was approved.
+          yield* put(original);
+          yield* retry(runId, "check#2");
+          const ran = yield* approve(runId, "check#3");
+          assert.equal(ran?.status, "completed");
+          assert.equal(yield* ranTimes, 1);
+          const done = yield* h.run(runId);
+          assert.equal(done.status, "completed");
+          assert.isUndefined(done.teamFlowRun?.scriptDigests, "the pins go when the run ends");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live(
+    "recovers its own queued continuation if the server stopped before recording the turn",
+    () =>
+      Effect.gen(function* () {
+        const { layer, scenario } = yield* flowHarness("team-flow-replay", { execution: "real" });
+        yield* Effect.gen(function* () {
+          const h = yield* scenario;
+          const version = yield* h.publish(resumed);
+          yield* h.choose(teamFlowPick(version.id, version.version));
+          const runId = yield* h.send("Draft the release.");
+          yield* h.settle(runId);
+          const draft = h.steps.started[0]!;
+          yield* Deferred.succeed(draft.answer, { ending: "completed", reply: "Drafted." });
+          yield* h.settle(runId);
+          yield* h.asPerson({
+            type: "runtime-request.respond",
+            commandId: h.commandId("go-on"),
+            threadId: h.lead,
+            requestId: teamFlowApprovalRequestId(runId, "gate#1"),
+            decision: "accept",
+          });
+          // The thread committed the command, but the flow has not recorded its turn id yet.
+          const queued = yield* h.steps.production!.start({
+            ...draft.input,
+            key: `${runId}|more#1|first`,
+            thread: draft.turn.threadId,
+            expectedLatestRunId: draft.turn.turnId,
+            prompt: "Go on.",
+          });
+          yield* h.settle(runId);
+          assert.deepEqual(
+            h.steps.started[1]?.turn,
+            queued,
+            "reused the receipt of the original send",
+          );
+          assert.lengthOf(yield* h.runs(draft.turn.threadId), 2);
+          yield* Deferred.succeed(h.steps.started[1]!.answer, {
+            ending: "completed",
+            reply: "Done.",
+          });
+          yield* h.settle(runId);
+          assert.equal((yield* h.run(runId)).teamFlow?.status, "completed");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.live("a step goes on in its source's real thread only while nobody else worked there", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* flowHarness("team-flow-from-step", { execution: "real" });
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const version = yield* h.publish(resumed);
+        yield* h.choose(teamFlowPick(version.id, version.version));
+        const runId = yield* h.send("Draft the release.");
+        yield* h.settle(runId);
+        const draft = h.steps.started[0]!;
+        yield* Deferred.succeed(draft.answer, { ending: "completed", reply: "Drafted." });
+        yield* h.settle(runId);
+        assert.equal((yield* h.run(runId)).teamFlow?.status, "waiting-approval");
+
+        // While the run waits, a person sends the drafter's thread other work.
+        yield* h.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: h.commandId("other-work"),
+          threadId: draft.turn.threadId,
+          messageId: MessageId.make("message:team-flow-from-step:other"),
+          text: "Also rename the module.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* h.asPerson({
+          type: "runtime-request.respond",
+          commandId: h.commandId("go-on"),
+          threadId: h.lead,
+          requestId: teamFlowApprovalRequestId(runId, "gate#1"),
+          decision: "accept",
+        });
+        yield* h.settle(runId);
+
+        const refused = yield* h.run(runId);
+        assert.equal(refused.teamFlow?.status, "failed");
+        assert.include(refused.teamFlowRun?.failure ?? "", "has done other work since");
+        assert.lengthOf(h.steps.started, 1, "the changed session is not reused");
+        assert.lengthOf(yield* h.runs(draft.turn.threadId), 2, "nothing was sent to it");
+      }).pipe(Effect.provide(layer));
+    }),
   );
 });

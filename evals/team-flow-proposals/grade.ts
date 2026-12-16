@@ -17,6 +17,10 @@ export interface Expectation {
   /** An approval step the draft had is still there. */
   readonly keepsApproval?: boolean;
   readonly selectedInputs?: { readonly nodeId: string; readonly inputs: ReadonlyArray<string> };
+  /** Every script step and text-only agent of the draft is still there, unchanged. */
+  readonly keepsExecution?: boolean;
+  /** A step that must carry this name. */
+  readonly renamed?: { readonly nodeId: string; readonly name: string };
   /** One step gets its own copy of a shared agent with the offered model; another keeps it. */
   readonly detach?: {
     readonly nodeId: string;
@@ -78,6 +82,25 @@ const graphProblem = (
       )
     )
       return "the route changed";
+  }
+  if (expected.keepsExecution) {
+    for (const node of input.graph?.nodes ?? []) {
+      if (node.kind !== "script") continue;
+      const kept = graph.nodes.find((candidate) => candidate.id === node.id);
+      if (kept?.kind !== "script" || JSON.stringify(kept.script) !== JSON.stringify(node.script))
+        return `script step ${node.id} was lost or changed`;
+    }
+    for (const agent of input.graph?.agents ?? [])
+      if (
+        agent.execution === "text" &&
+        graph.agents.find((candidate) => candidate.id === agent.id)?.execution !== "text"
+      )
+        return `agent ${agent.id} is no longer text-only`;
+  }
+  if (expected.renamed !== undefined) {
+    const { nodeId, name } = expected.renamed;
+    if (graph.nodes.find((node) => node.id === nodeId)?.name !== name)
+      return `${nodeId} is not named ${name}`;
   }
   if (expected.detach !== undefined) {
     const { nodeId, sharedAgentId, otherNodeId } = expected.detach;
