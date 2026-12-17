@@ -179,10 +179,50 @@ it("accepts a valid change, keeps canvas positions and leaves the input untouche
 });
 
 it("answers without a graph when the reply changes nothing", () => {
-  for (const graph of [undefined, draft]) {
+  for (const graph of [undefined, draft, "[]"]) {
     const check = TeamFlowProposal.checkTeamFlowProposalReply(input(), reply(graph, "It reviews."));
-    assert.deepEqual(check, { ok: true, proposal: { explanation: "It reviews." } });
+    assert.deepEqual(check, {
+      ok: true,
+      proposal: { explanation: "It reviews.", ...(graph === undefined ? {} : { unchanged: true }) },
+    });
   }
+});
+
+it("edits the pending preview, preserving unrelated work and refusing invalid or unsafe edits", () => {
+  const proposal = withRework();
+  const request = input({
+    proposal,
+    history: [{ role: "assistant", text: "One more step.", decision: "rejected" }],
+  });
+  assert.include(
+    TeamFlowProposal.buildTeamFlowProposalPrompt(request),
+    "The person rejected this proposal.",
+  );
+  const edit = (changes: ReadonlyArray<unknown>) =>
+    TeamFlowProposal.checkTeamFlowProposalReply(request, reply(JSON.stringify(changes)));
+  const change = edit([
+    { op: "replace", path: "/nodes/1/name", value: "Implement" },
+    { op: "add", path: "/agents/0/instructions", value: "Write tests first." },
+  ]);
+  assert.isTrue(change.ok);
+  const graph = change.ok ? change.proposal.graph : undefined;
+  assert.strictEqual(graph?.nodes[1]?.name, "Implement");
+  assert.strictEqual(graph?.agents[0]?.instructions, "Write tests first.");
+  assert.deepEqual(graph?.edges, proposal.edges);
+  assert.strictEqual(proposal.nodes[1]?.name, "Build");
+  const echo = edit([{ op: "replace", path: "/nodes/1/name", value: "Build" }]);
+  assert.isTrue(echo.ok && echo.proposal.unchanged && !echo.proposal.graph);
+  for (const op of [
+    { op: "remove", path: "/nodes/99" },
+    { op: "remove", path: "/nodes/0" },
+    { op: "replace", path: "/agents/0/modelSelection", value: false },
+    { op: "copy", from: "/agents/0", path: "/agents/-" },
+  ])
+    assert.strictEqual(checkError(edit([op])).reason, "invalid-reply");
+  assert.strictEqual(
+    checkError(edit([{ op: "remove", path: "/agents/0/runtimeMode" }])).reason,
+    "unsafe",
+  );
 });
 
 it("rejects malformed, invalid and empty replies as recoverable", () => {
@@ -303,6 +343,23 @@ const scripted = decodeFlow({
 const hidden = (graph: TeamFlow): TeamFlow => ({
   ...graph,
   nodes: graph.nodes.map(({ script: _script, ...node }) => node),
+});
+
+it("checks compact edits against the private script without exposing the file to the model", () => {
+  const request = input({ graph: scripted, formatVersion: 2 });
+  const index = scripted.nodes.findIndex((node) => node.kind === "script");
+  const edit = (op: string, key: string, value: unknown) =>
+    TeamFlowProposal.checkTeamFlowProposalReply(
+      request,
+      reply(JSON.stringify([{ op, path: `/nodes/${index}/${key}`, value }])),
+    );
+  const renamed = edit("replace", "name", "Run checks");
+  assert.isTrue(renamed.ok);
+  assert.deepEqual(
+    renamed.ok && renamed.proposal.graph?.nodes[index]?.script,
+    scripted.nodes[index]?.script,
+  );
+  assert.strictEqual(checkError(edit("add", "script", { path: "different.sh" })).reason, "unsafe");
 });
 
 it("never shows the model a script's file or arguments and keeps them on a kept step", () => {
@@ -473,6 +530,66 @@ it("lets one step detach a copy with an offered model while the others keep the 
   const nodes = check.ok ? check.proposal.graph?.nodes : undefined;
   assert.strictEqual(nodes?.find((node) => node.id === "review")?.agentId, "reviewer");
   assert.strictEqual(nodes?.find((node) => node.id === "check")?.agentId, "checker");
+});
+
+it("keeps a selected step in the open subflow when refining a new preview", () => {
+  const subflow = {
+    id: "quality",
+    name: "Quality",
+    entry: "begin",
+    nodes: [
+      { id: "begin", name: "Begin", kind: "start" },
+      { id: "report", name: "Report", kind: "output" },
+    ],
+    edges: [{ from: "begin", to: "report", kind: "next" }],
+  } as const;
+  const request = input({
+    proposal: { ...draft, subflows: [subflow] },
+    compareSide: "after",
+    selectedNodeId: "report",
+    subflowId: "quality",
+    history: [{ role: "user", text: "Which version?", compareSide: "before" }],
+  });
+  assert.isUndefined(TeamFlowProposal.checkTeamFlowProposalInput(request));
+  assert.include(
+    TeamFlowProposal.buildTeamFlowProposalPrompt(request),
+    'The open subflow is "quality"',
+  );
+  assert.include(TeamFlowProposal.buildTeamFlowProposalPrompt(request), "currently shows After");
+  assert.include(
+    TeamFlowProposal.buildTeamFlowProposalPrompt(request),
+    "Person (viewing Before): Which version?",
+  );
+  assert.strictEqual(
+    TeamFlowProposal.checkTeamFlowProposalInput({ ...request, compareSide: "before" })?.reason,
+    "invalid-input",
+  );
+  const edge = input({
+    proposal: request.proposal!,
+    compareSide: "after",
+    subflowId: "quality",
+    selectedEdgeIndex: 0,
+  });
+  assert.isUndefined(TeamFlowProposal.checkTeamFlowProposalInput(edge));
+  assert.include(TeamFlowProposal.buildTeamFlowProposalPrompt(edge), "edges[0]");
+  assert.strictEqual(
+    TeamFlowProposal.checkTeamFlowProposalInput({ ...edge, selectedEdgeIndex: 1 })?.reason,
+    "invalid-input",
+  );
+  const agent = input({ selectedAgentId: draft.agents[0]!.id });
+  assert.isUndefined(TeamFlowProposal.checkTeamFlowProposalInput(agent));
+  assert.include(
+    TeamFlowProposal.buildTeamFlowProposalPrompt(agent),
+    `selected agent has id "${agent.selectedAgentId}"`,
+  );
+  assert.strictEqual(
+    TeamFlowProposal.checkTeamFlowProposalInput({ ...agent, selectedAgentId: "missing" })?.reason,
+    "invalid-input",
+  );
+  assert.strictEqual(
+    TeamFlowProposal.checkTeamFlowProposalInput({ ...request, selectedNodeId: "build" })?.reason,
+    "invalid-input",
+  );
 });
 
 it("bounds requests and hands the model run metadata and usage, never what the run said", () => {

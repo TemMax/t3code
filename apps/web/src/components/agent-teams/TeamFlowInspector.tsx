@@ -259,7 +259,7 @@ function CommitTextarea({
   );
 }
 
-function useKindLabels() {
+export function useKindLabels() {
   const gt = useGT();
   return {
     node: (kind: TeamFlowNode["kind"]) => {

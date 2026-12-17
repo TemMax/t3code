@@ -3,15 +3,15 @@ import {
   type ModelSelection,
   type ProjectId,
   type TeamFlow,
-  type TeamFlowNode,
+  type TeamFlowProposalInput,
   type TeamFlowProposalTurn,
   type TeamFlowRunEvidence,
   type UploadChatImageAttachment,
-  isTextOnlyTeamFlowAgent,
   teamFlowExecutionEscalations,
   validateTeamFlow,
 } from "@t3tools/contracts";
-import { part, plural, T, useGT } from "gt-react";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
   CircleAlertIcon,
@@ -24,13 +24,15 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useNowSecond } from "../../hooks/useNowSecond";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
+import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { useDescribeChange } from "./TeamFlowComparison";
 import { teamFlowNodeIcon } from "./TeamFlowCanvas";
-import { issueStepName } from "./TeamFlowInspector";
+import { issueStepName, type TeamFlowSelection } from "./TeamFlowInspector";
 import {
   addTeamFlowChat,
   editTeamFlowDraft,
@@ -38,6 +40,7 @@ import {
   nextTeamFlowRequestId,
   setTeamFlowEditorModel,
   setTeamFlowProposal,
+  teamFlowChatHistory,
   type TeamFlowChatEntry,
   type TeamFlowDraftSession,
 } from "./teamFlowDrafts";
@@ -46,7 +49,7 @@ import {
   teamFlowChangeKey,
   isTeamFlowGraph,
   sameTeamFlow,
-  sameTeamFlowContent,
+  scopeOf,
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
 import { useIssueExplanation } from "./useIssueExplanation";
@@ -54,7 +57,10 @@ import { TeamFlowComposer, type EditorImage } from "./TeamFlowComposer";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 
 /** What the editor assistant gets: the draft as it stands and a proposal being refined. */
-export interface TeamFlowProposeRequest {
+export interface TeamFlowProposeRequest extends Pick<
+  TeamFlowProposalInput,
+  "selectedAgentId" | "selectedNodeId" | "selectedEdgeIndex" | "compareSide" | "subflowId"
+> {
   readonly request: string;
   readonly images?: ReadonlyArray<UploadChatImageAttachment>;
   /** The draft, with every change the person applied. */
@@ -66,9 +72,6 @@ export interface TeamFlowProposeRequest {
   /** The finished run the draft was opened to review. */
   readonly evidence?: TeamFlowRunEvidence;
   readonly projectId?: ProjectId;
-  readonly selectedNodeId?: string;
-  /** The subflow open on the canvas, when the request is about one. */
-  readonly subflowId?: string;
   /** The model the person chose for the assistant. */
   readonly modelSelection: ModelSelection;
   readonly signal: AbortSignal;
@@ -76,6 +79,7 @@ export interface TeamFlowProposeRequest {
 
 export interface TeamFlowProposeReply {
   readonly explanation: string;
+  readonly unchanged?: true;
   /** Absent when the assistant only answers. Nothing changes until the person applies it. */
   readonly graph?: TeamFlow;
 }
@@ -88,171 +92,74 @@ export interface TeamFlowChatProps {
   readonly environmentId: EnvironmentId;
   readonly session: TeamFlowDraftSession;
   readonly subflowId: string | null;
-  readonly selectedNode: TeamFlowNode | null;
+  readonly selection: TeamFlowSelection;
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onPropose?: TeamFlowProposeHandler;
   /** Why the draft can't change here; the chat then only reads. */
   readonly readOnlyReason?: string;
   readonly compareSide: "before" | "after";
-  readonly onCompareSideChange: (side: "before" | "after") => void;
+  readonly changes: readonly TeamFlowChange[];
+  readonly currentChange: TeamFlowChange | undefined;
+  readonly onProposal: (graph: TeamFlow | undefined) => void;
   readonly onLocateChange: (change: TeamFlowChange) => void;
   /** A request to start the composer with, as from a run's review. */
   readonly seedRequest?: string;
 }
 
-function useDescribeChange(environmentId: EnvironmentId) {
-  const gt = useGT();
-  const models = useTeamFlowModels(environmentId);
-  const nodeField = (field: string) => {
-    switch (field) {
-      case "name":
-        return gt({ context: "changed field of a team step" })`name`;
-      case "task":
-        return gt({ context: "changed field of a team step" })`task`;
-      case "agent":
-        return gt({ context: "changed field of a team step" })`agent`;
-      case "context":
-        return gt({ context: "changed field of a team step" })`context`;
-      case "inputs":
-        return gt({ context: "changed field of a team step" })`inputs`;
-      case "kind":
-        return gt({ context: "changed field of a team step" })`kind`;
-      case "subflow":
-        return gt({ context: "changed field of a team step" })`subflow`;
-      case "source":
-        return gt({ context: "changed field of a team step" })`source step`;
-      case "script":
-        return gt({ context: "changed field of a team step" })`script`;
-      case "execution":
-        return gt({ context: "changed field of a team agent" })`how it works`;
-      case "model":
-        return gt({ context: "changed field of a team agent" })`model`;
-      case "instructions":
-        return gt({ context: "changed field of a team agent" })`instructions`;
-      case "runtimeMode":
-        return gt({ context: "changed field of a team agent" })`permissions`;
-      case "skills":
-        return gt({ context: "changed field of a team agent" })`skills`;
-      case "workspace":
-        return gt({ context: "changed field of a team agent" })`workspace`;
-      case "origin":
-        return gt({ context: "changed field of a team agent" })`source`;
-      case "when":
-        return gt({ context: "changed field of a team connection" })`label`;
-      default:
-        return gt({ context: "changed field of a team connection" })`limit`;
+function chatFocus(graph: TeamFlow, subflowId: string | null, selection: TeamFlowSelection) {
+  const scope = scopeOf(graph, subflowId);
+  if (!selection || !scope) return;
+  switch (selection.type) {
+    case "agent": {
+      const agent = graph.agents.find((a) => a.id === selection.id);
+      return (
+        agent && { type: selection.type, label: agent.name, input: { selectedAgentId: agent.id } }
+      );
     }
-  };
-  return (change: TeamFlowChange, before: TeamFlow, after: TeamFlow) => {
-    const stepName = (subflowId: string | null, id: string, graph: TeamFlow) =>
-      (subflowId === null
-        ? graph.nodes
-        : (graph.subflows?.find((s) => s.id === subflowId)?.nodes ?? [])
-      ).find((node) => node.id === id)?.name ?? id;
-    switch (change.type) {
-      case "team":
-        return {
-          title:
-            change.field === "name"
-              ? gt`Team name`
-              : change.field === "description"
-                ? gt`Description`
-                : gt`Start step`,
-          detail:
-            change.field === "name"
-              ? `${before.name} → ${after.name}`
-              : gt({ context: "a value was edited" })`Changed`,
-          tone: "changed" as const,
-          sensitive: false,
-        };
-      case "node":
-        return {
-          title: change.name,
-          detail:
-            change.change === "added"
-              ? change.after?.kind === "script"
-                ? gt`New script step`
-                : gt`New step`
-              : change.change === "removed"
-                ? gt`Removed from the graph`
-                : gt`Changes its ${{ fields: change.fields.map(nodeField).join(", ") }}`,
-          tone: change.change,
-          // What runs on the machine, and which session a step goes on in, deserve a second look.
-          sensitive:
-            change.fields.includes("script") ||
-            change.fields.includes("kind") ||
-            change.fields.includes("source") ||
-            (change.change === "added" && change.after?.kind === "script"),
-        };
-      case "agent": {
-        const model =
-          change.before !== undefined &&
-          change.after !== undefined &&
-          change.fields.includes("model")
-            ? `${models.describe(change.before.modelSelection).name} → ${models.describe(change.after.modelSelection).name}`
-            : null;
-        const reach = gt`${plural(
-          { count: change.uses.length },
-          {
-            one: part`${{ count: change.uses.length }} step`,
-            other: part`${{ count: change.uses.length }} steps`,
-          },
-        )}`;
-        const mode = (agent: TeamFlow["agents"][number]) =>
-          isTextOnlyTeamFlowAgent(agent)
-            ? gt({ context: "how a team agent works" })`Text only`
-            : gt({ context: "how a team agent works" })`Full agent`;
-        return {
-          title: change.name,
-          detail:
-            change.change === "added"
-              ? gt`New agent on ${{ model: models.describe(change.after!.modelSelection).name }}`
-              : change.change === "removed"
-                ? gt`Agent removed`
-                : model !== null && change.fields.length === 1
-                  ? gt`${{ model }} · ${{ reach }}`
-                  : change.fields.length === 1 && change.fields[0] === "execution"
-                    ? gt`${{ before: mode(change.before!) }} → ${{ after: mode(change.after!) }} · ${{ reach }}`
-                    : gt`Changes its ${{ fields: change.fields.map(nodeField).join(", ") }} · ${{ reach }}`,
-          tone: change.change,
-          // Permissions, workspace and mode widen what an agent may do, so the person looks twice.
-          sensitive:
-            change.fields.includes("runtimeMode") ||
-            change.fields.includes("workspace") ||
-            change.fields.includes("execution"),
-        };
-      }
-      case "edge": {
-        const graph = change.change === "removed" ? before : after;
-        const route = `${stepName(change.subflowId, change.edge.from, graph)} → ${stepName(change.subflowId, change.edge.to, graph)}`;
-        return {
-          title: route,
-          detail:
-            change.change === "added"
-              ? gt`New connection`
-              : change.change === "removed"
-                ? gt`Connection removed`
-                : change.fields.includes("limit")
-                  ? gt`Limit ${{ before: change.before?.limit ?? 0 }} → ${{ after: change.edge.limit ?? 0 }}`
-                  : gt`Label ${{ before: change.before?.when ?? "" }} → ${{ after: change.edge.when ?? "" }}`,
-          tone: change.change,
-          sensitive: false,
-        };
-      }
-      case "subflow":
-        return {
-          title: change.name,
-          detail:
-            change.change === "added"
-              ? gt`New subflow`
-              : change.change === "removed"
-                ? gt`Subflow removed`
-                : gt`Subflow renamed`,
-          tone: change.change === "renamed" ? ("changed" as const) : change.change,
-          sensitive: false,
-        };
+    case "node": {
+      const node = scope.nodes.find((n) => n.id === selection.id);
+      return node && { type: selection.type, label: node.name, input: { selectedNodeId: node.id } };
     }
-  };
+    case "edge": {
+      const edge = scope.edges[selection.index];
+      if (!edge) return;
+      const name = (id: string) => scope.nodes.find((n) => n.id === id)?.name ?? id;
+      return {
+        type: selection.type,
+        label: `${name(edge.from)} → ${name(edge.to)}`,
+        input: { selectedEdgeIndex: selection.index },
+      };
+    }
+  }
+}
+
+function changedText(change: TeamFlowChange, before: TeamFlow, after: TeamFlow) {
+  if (change.type === "team" && change.field === "description")
+    return [before.description, after.description];
+  if (change.type === "node" && change.fields.includes("task"))
+    return [change.before?.task, change.after?.task];
+  if (change.type === "agent" && change.fields.includes("instructions"))
+    return [change.before?.instructions, change.after?.instructions];
+  return undefined;
+}
+
+function EditorWorking({ model, startedAt }: { model: string; startedAt: number }) {
+  const m = useMessages();
+  const elapsed = useNowSecond() - startedAt;
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+      <Spinner size="sm" tone="muted" />
+      <span className="min-w-0 truncate">
+        <T>The editor is working on it…</T>
+      </span>
+      <span className="shrink-0">{model}</span>
+      {elapsed >= 1000 && (
+        <span aria-hidden className="ms-auto shrink-0 tabular-nums">
+          {formatDuration(elapsed, m)}
+        </span>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -263,34 +170,40 @@ export function TeamFlowChat({
   environmentId,
   session,
   subflowId,
-  selectedNode,
+  selection,
   onSelectNode,
   onPropose,
   readOnlyReason,
   compareSide,
-  onCompareSideChange,
+  changes,
+  currentChange,
+  onProposal,
   onLocateChange,
   seedRequest,
 }: TeamFlowChatProps) {
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
   const describeChange = useDescribeChange(environmentId);
-  const [initialModel] = useState(() => models.editorModel());
-  const model = session.editorModel ?? initialModel;
+  const model = session.editorModel ?? models.editorModel();
   const [pending, setPending] = useState<{
     readonly id: number;
     readonly controller: AbortController;
+    readonly startedAt: number;
+    readonly model: string;
   } | null>(null);
   const latestRequest = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
   const explainIssue = useIssueExplanation();
   const proposal = session.proposal;
-  const changes = proposal === null ? [] : diffTeamFlows(session.draft, proposal.graph);
   const issues = proposal === null ? [] : validateTeamFlow(proposal.graph);
   // The server refuses these too; an older one may not, so Apply checks again.
   const widens =
     proposal !== null && teamFlowExecutionEscalations(session.draft, proposal.graph).length > 0;
   const stale = proposal !== null && !sameTeamFlow(session.draft, proposal.against);
+  const preview = stale ? null : proposal;
+  const visible = preview && compareSide === "after" ? preview.graph : session.draft;
+  const scope = scopeOf(visible, subflowId);
+  const focus = chatFocus(visible, subflowId, selection);
   const available = onPropose !== undefined && readOnlyReason === undefined;
 
   // The studio keeps the chat mounted while its panel shows another tab or is hidden, so this
@@ -304,15 +217,10 @@ export function TeamFlowChat({
     latestRequest.current = id;
     const controller = new AbortController();
     const against = session.draft;
-    const history = session.chat.flatMap((entry): TeamFlowProposalTurn[] =>
-      entry.role === "person"
-        ? [{ role: "user", text: entry.text }]
-        : entry.role === "assistant"
-          ? [{ role: "assistant", text: entry.text }]
-          : [],
-    );
+    const history = teamFlowChatHistory(session.chat);
+    const modelName = models.describe(model).name;
     inFlight.current = controller;
-    setPending({ id, controller });
+    setPending({ id, controller, startedAt: Date.now(), model: modelName });
     addTeamFlowChat(session.key, {
       role: "person",
       text: request,
@@ -323,7 +231,8 @@ export function TeamFlowChat({
           src: thumbnail,
         })),
       }),
-      ...(selectedNode === null ? {} : { stepName: selectedNode.name }),
+      ...(focus && { focusLabel: focus.label }),
+      ...(preview && { compareSide }),
     });
     const finish = () => {
       if (inFlight.current === controller) inFlight.current = null;
@@ -334,7 +243,7 @@ export function TeamFlowChat({
         request,
         ...(images.length && { images: images.map(({ attachment }) => attachment) }),
         graph: against,
-        ...(proposal === null ? {} : { proposal: proposal.graph }),
+        ...(preview === null ? {} : { proposal: preview.graph, compareSide }),
         history,
         ...(session.review === undefined
           ? {}
@@ -344,28 +253,44 @@ export function TeamFlowChat({
                 ? {}
                 : { projectId: session.review.projectId }),
             }),
-        ...(selectedNode === null ? {} : { selectedNodeId: selectedNode.id }),
-        ...(subflowId === null ? {} : { subflowId }),
+        ...focus?.input,
+        ...(subflowId === null || !scope ? {} : { subflowId }),
         modelSelection: model,
         signal: controller.signal,
       });
       finish();
       if (latestRequest.current !== id || controller.signal.aborted) return false;
       const explanation = typeof reply.explanation === "string" ? reply.explanation.trim() : "";
-      if (explanation !== "")
-        addTeamFlowChat(session.key, { role: "assistant", text: explanation.slice(0, 4000) });
       const current = getTeamFlowDraft(session.key);
       if (current === undefined) return true;
-      if (!sameTeamFlow(current.draft, against)) {
+      if (!sameTeamFlow(current.draft, against) || current.proposal !== proposal) {
         addTeamFlowChat(session.key, { role: "note", note: "stale" });
-      } else if (reply.graph !== undefined) {
-        if (!isTeamFlowGraph(reply.graph)) {
-          addTeamFlowChat(session.key, { role: "note", note: "invalid" });
-        } else if (sameTeamFlowContent(reply.graph, current.draft)) {
-          setTeamFlowProposal(session.key, null);
-        } else {
-          setTeamFlowProposal(session.key, { id, explanation, graph: reply.graph, against });
-          onCompareSideChange("after");
+      } else if (
+        explanation === "" ||
+        (reply.graph !== undefined && !isTeamFlowGraph(reply.graph))
+      ) {
+        addTeamFlowChat(session.key, { role: "note", note: "invalid" });
+      } else if (
+        reply.unchanged ||
+        (reply.graph !== undefined &&
+          (diffTeamFlows(against, reply.graph).length === 0 ||
+            (preview && diffTeamFlows(preview.graph, reply.graph).length === 0)))
+      ) {
+        addTeamFlowChat(session.key, { role: "note", note: "unchanged" });
+      } else {
+        const answerId = addTeamFlowChat(session.key, {
+          role: "assistant",
+          model: modelName,
+          text: explanation.slice(0, 4000),
+        });
+        if (reply.graph !== undefined) {
+          setTeamFlowProposal(session.key, {
+            id: answerId,
+            explanation,
+            graph: reply.graph,
+            against,
+          });
+          onProposal(reply.graph);
         }
       }
       return true;
@@ -402,11 +327,14 @@ export function TeamFlowChat({
     if (count === 0) return;
     editTeamFlowDraft(session.key, () => shown.graph);
     setTeamFlowProposal(session.key, null);
-    addTeamFlowChat(session.key, { role: "note", note: "applied", detail: String(count) });
+    onProposal(shown.graph);
+    addTeamFlowChat(session.key, { role: "note", note: "applied", proposalId: shown.id });
   };
   const reject = () => {
     setTeamFlowProposal(session.key, null);
-    addTeamFlowChat(session.key, { role: "note", note: "rejected" });
+    onProposal(undefined);
+    if (proposal)
+      addTeamFlowChat(session.key, { role: "note", note: "rejected", proposalId: proposal.id });
   };
 
   const noteText = (entry: Extract<TeamFlowChatEntry, { role: "note" }>) => {
@@ -419,6 +347,8 @@ export function TeamFlowChat({
         return gt`The draft changed while the editor worked, so its proposal was dropped. Ask again.`;
       case "invalid":
         return gt`The editor sent a graph T3 Code can't read, so nothing was proposed.`;
+      case "unchanged":
+        return gt`The assistant returned the same graph. There are no new changes to apply.`;
       case "cancelled":
         return gt`Stopped. Nothing changed.`;
       case "failed":
@@ -428,13 +358,70 @@ export function TeamFlowChat({
     }
   };
 
-  const chips = (
-    subflowId === null
-      ? session.draft.nodes
-      : (session.draft.subflows?.find((s) => s.id === subflowId)?.nodes ?? [])
-  )
-    .filter((node) => node.kind !== "start")
-    .slice(0, 8);
+  const chips = (scope?.nodes ?? []).filter((node) => node.kind !== "start").slice(0, 8);
+
+  const renderEntry = (entry: TeamFlowChatEntry) =>
+    entry.role === "person" ? (
+      <div
+        key={entry.id}
+        className="ms-auto grid max-w-[92%] gap-1 rounded-2xl rounded-br-sm bg-muted px-3 py-2 text-sm wrap-anywhere"
+      >
+        {entry.focusLabel === undefined && entry.compareSide === undefined ? null : (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <ScanIcon aria-hidden className="size-3" />
+            {entry.compareSide === "before" && <T context="the graph before a proposal">Before</T>}
+            {entry.compareSide === "after" && <T context="the graph after a proposal">After</T>}
+            {entry.compareSide && entry.focusLabel && " · "}
+            {entry.focusLabel}
+          </span>
+        )}
+        {entry.thumbnails && (
+          <div className="flex flex-wrap gap-1">
+            {entry.thumbnails.map(({ id, name, src }) =>
+              src ? (
+                <img key={id} alt={name} src={src} className="size-14 rounded-lg object-cover" />
+              ) : (
+                <span key={id} className="truncate text-xs text-muted-foreground">
+                  {name}
+                </span>
+              ),
+            )}
+          </div>
+        )}
+        <span className="whitespace-pre-wrap">{entry.text}</span>
+      </div>
+    ) : entry.role === "assistant" ? (
+      <div key={entry.id} className="grid min-w-0 gap-1 text-sm">
+        <span className="text-xs font-medium text-muted-foreground">{entry.model}</span>
+        <ChatMarkdown
+          text={entry.text}
+          cwd={undefined}
+          parseRawHtml={false}
+          renderInsights={false}
+          previewMarkdownFences={false}
+        />
+      </div>
+    ) : (
+      <p
+        key={entry.id}
+        className={cn(
+          "flex items-start gap-1.5 text-xs",
+          entry.note === "applied" ? "text-success-foreground" : "text-muted-foreground",
+        )}
+      >
+        {entry.note === "applied" ? (
+          <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        ) : (
+          <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        )}
+        {noteText(entry)}
+      </p>
+    );
+  // A later answer or failure must not look like the source of a still-pending preview.
+  const proposalIndex =
+    proposal === null
+      ? session.chat.length
+      : session.chat.findIndex((entry) => entry.id === proposal.id) + 1;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={gt`Editor chat`}>
@@ -467,7 +454,7 @@ export function TeamFlowChat({
                 </T>
               )}
             </p>
-            {available && selectedNode === null && chips.length > 0 ? (
+            {available && !focus && chips.length > 0 ? (
               <div className="grid gap-1.5">
                 <span className="text-xs">
                   <T>Pick a step to ask about it:</T>
@@ -493,68 +480,7 @@ export function TeamFlowChat({
             ) : null}
           </div>
         ) : null}
-        {session.chat.map((entry) =>
-          entry.role === "person" ? (
-            <div
-              key={entry.id}
-              className="ms-auto grid max-w-[92%] gap-1 rounded-2xl rounded-br-sm bg-muted px-3 py-2 text-sm wrap-anywhere"
-            >
-              {entry.stepName === undefined ? null : (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <ScanIcon aria-hidden className="size-3" />
-                  {entry.stepName}
-                </span>
-              )}
-              {entry.thumbnails && (
-                <div className="flex flex-wrap gap-1">
-                  {entry.thumbnails.map(({ id, name, src }) =>
-                    src ? (
-                      <img
-                        key={id}
-                        alt={name}
-                        src={src}
-                        className="size-14 rounded-lg object-cover"
-                      />
-                    ) : (
-                      <span key={id} className="truncate text-xs text-muted-foreground">
-                        {name}
-                      </span>
-                    ),
-                  )}
-                </div>
-              )}
-              <span className="whitespace-pre-wrap">{entry.text}</span>
-            </div>
-          ) : entry.role === "assistant" ? (
-            <div key={entry.id} className="grid gap-1 text-sm">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>Editor</T>
-              </span>
-              <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
-            </div>
-          ) : (
-            <p
-              key={entry.id}
-              className={cn(
-                "flex items-start gap-1.5 text-xs",
-                entry.note === "applied" ? "text-success-foreground" : "text-muted-foreground",
-              )}
-            >
-              {entry.note === "applied" ? (
-                <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              ) : (
-                <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              )}
-              {noteText(entry)}
-            </p>
-          ),
-        )}
-        {pending === null ? null : (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-            <Spinner size="sm" tone="muted" />
-            <T>The editor is working on it…</T>
-          </p>
-        )}
+        {session.chat.slice(0, proposalIndex).map(renderEntry)}
         {proposal === null ? null : (
           <section
             className="grid gap-2 rounded-xl border border-success/40 bg-success/5 p-2.5"
@@ -575,29 +501,21 @@ export function TeamFlowChat({
                 )}`}
               </span>
             </div>
-            <ToggleGroup
-              aria-label={gt`Compare`}
-              value={[compareSide]}
-              onValueChange={(values) => {
-                const side = values[0];
-                if (side === "before" || side === "after") onCompareSideChange(side);
-              }}
-            >
-              <ToggleGroupItem value="before" size="xs">
-                <T context="the graph before a proposal">Before</T>
-              </ToggleGroupItem>
-              <ToggleGroupItem value="after" size="xs">
-                <T context="the graph after a proposal">After</T>
-              </ToggleGroupItem>
-            </ToggleGroup>
             <ul className="grid gap-1">
               {changes.map((change) => {
                 const description = describeChange(change, session.draft, proposal.graph);
+                const text = changedText(change, session.draft, proposal.graph);
+                const oldName =
+                  (change.type === "node" || change.type === "agent") &&
+                  change.fields.includes("name")
+                    ? change.before?.name
+                    : undefined;
                 return (
                   <li key={teamFlowChangeKey(change)}>
                     <button
                       type="button"
-                      className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-start hover:bg-accent"
+                      aria-current={currentChange === change ? "true" : undefined}
+                      className="flex w-full cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 text-start hover:bg-accent aria-current:bg-accent/70"
                       onClick={() => onLocateChange(change)}
                     >
                       {description.tone === "removed" ? (
@@ -611,7 +529,9 @@ export function TeamFlowChat({
                         <PencilIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-info" />
                       )}
                       <span className="grid min-w-0 flex-1">
-                        <span className="truncate text-sm">{description.title}</span>
+                        <span className="text-sm wrap-anywhere">
+                          {oldName ? `${oldName} → ${description.title}` : description.title}
+                        </span>
                         <span
                           className={cn(
                             "text-xs wrap-anywhere",
@@ -622,6 +542,18 @@ export function TeamFlowChat({
                         </span>
                       </span>
                     </button>
+                    {text && (
+                      <div className="ms-7 grid max-h-40 gap-1 overflow-y-auto text-xs whitespace-pre-wrap wrap-anywhere">
+                        {text[0] && (
+                          <del className="rounded bg-destructive/10 p-1.5 text-muted-foreground">
+                            {text[0]}
+                          </del>
+                        )}
+                        {text[1] && (
+                          <ins className="rounded bg-success/10 p-1.5 no-underline">{text[1]}</ins>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -663,10 +595,6 @@ export function TeamFlowChat({
               <p className="text-xs text-warning-foreground" role="alert">
                 <T>The draft changed since this proposal. Reject it and ask again.</T>
               </p>
-            ) : changes.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                <T>Nothing here changes what the team does, so there is nothing to apply.</T>
-              </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
@@ -674,6 +602,7 @@ export function TeamFlowChat({
                 size="sm"
                 className="flex-1"
                 disabled={
+                  pending !== null ||
                   issues.length > 0 ||
                   widens ||
                   stale ||
@@ -685,7 +614,13 @@ export function TeamFlowChat({
                 <CheckIcon aria-hidden />
                 <T>Apply to draft</T>
               </Button>
-              <Button type="button" size="sm" variant="outline" onClick={reject}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={pending !== null}
+                onClick={reject}
+              >
                 <T context="verb, declines a proposal">Reject</T>
               </Button>
             </div>
@@ -694,6 +629,8 @@ export function TeamFlowChat({
             </p>
           </section>
         )}
+        {session.chat.slice(proposalIndex).map(renderEntry)}
+        {pending && <EditorWorking model={pending.model} startedAt={pending.startedAt} />}
       </div>
 
       <TeamFlowComposer
@@ -702,9 +639,9 @@ export function TeamFlowChat({
         seedRequest={seedRequest}
         model={model}
         onModelChange={(selection) => setTeamFlowEditorModel(session.key, selection)}
-        selectedStep={selectedNode?.name}
-        onClearStep={() => onSelectNode(null)}
-        refining={proposal !== null}
+        focus={focus}
+        onClearFocus={() => onSelectNode(null)}
+        refining={proposal !== null && !stale}
         pendingId={pending?.id}
         onStop={() => pending?.controller.abort()}
         onSend={send}

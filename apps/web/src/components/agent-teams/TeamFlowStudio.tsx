@@ -70,6 +70,7 @@ import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { TeamFlowCanvas } from "./TeamFlowCanvas";
 import { TeamFlowChat, type TeamFlowProposeHandler } from "./TeamFlowChat";
+import { TeamFlowComparison } from "./TeamFlowComparison";
 import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
@@ -88,18 +89,21 @@ import {
   addStep,
   addSubflow,
   arrangeScope,
+  changeEdge,
   changeTarget,
   connect,
   diffTeamFlows,
-  layoutScope,
+  edgeKey,
   edgeMarks,
   issueTarget,
+  layoutScope,
   moveNode,
   nodeMarks,
   placementProblem,
   removalProblem,
   removeStep,
   scopeOf,
+  teamFlowChangeKey,
   type StepPlacement,
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
@@ -199,6 +203,7 @@ export function TeamFlowStudio({
   const [paneOpen, setPaneOpen] = useState(true);
   const [paneWidth, setPaneWidth] = useState(rememberedPaneWidth);
   const [compareSide, setCompareSide] = useState<"before" | "after">("after");
+  const [changeKey, setChangeKey] = useState<string | null>(null);
   const [spot, setSpot] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [conflict, setConflict] = useState<number | null>(null);
@@ -254,6 +259,11 @@ export function TeamFlowStudio({
   const proposal = session.proposal;
   const seed = seedRequest ?? session.review?.request;
   const comparing = proposal !== null;
+  const changes = comparing ? diffFor(session.draft, proposal.graph) : [];
+  const changeIndex = Math.max(
+    0,
+    changes.findIndex((change) => teamFlowChangeKey(change) === changeKey),
+  );
   const simulating = simulated !== null;
   const previewing = preview !== null && previewVersion !== null && previewVersion !== undefined;
   const shownGraph = previewing
@@ -281,18 +291,13 @@ export function TeamFlowStudio({
   const newer =
     summary !== undefined && session.base !== null && summary.version > session.base.version;
   const marks = (() => {
-    if (!comparing) return null;
-    const diffNodes = nodeMarks(
-      diffFor(session.draft, proposal.graph),
-      subflowId,
-      compareSide === "after" ? proposal.graph : session.draft,
-    );
-    const diffEdges = edgeMarks(diffFor(session.draft, proposal.graph), subflowId);
+    if (!comparing || simulating || previewing) return null;
+    const diffNodes = nodeMarks(changes, subflowId, shownGraph);
     const keep = (mark: string) =>
       compareSide === "after" ? mark !== "removed" : mark === "removed" || mark === "changed";
     return {
       nodes: new Map([...diffNodes].filter(([, mark]) => keep(mark))),
-      edges: new Map([...diffEdges].filter(([, mark]) => keep(mark))),
+      edges: edgeMarks(changes, subflowId, compareSide),
       side: compareSide,
     };
   })();
@@ -306,6 +311,34 @@ export function TeamFlowStudio({
   const selectNode = (nodeId: string | null) =>
     setSelection(nodeId === null ? null : { type: "node", id: nodeId });
 
+  const showSide = (side: "before" | "after", after?: TeamFlow) => {
+    const graph = side === "after" ? (after ?? proposal?.graph ?? session.draft) : session.draft;
+    setCompareSide(side);
+    const next = scopeOf(graph, subflowId);
+    if (!next) setSubflowId(null);
+    if (selection?.type === "edge") {
+      const current = scope.edges[selection.index];
+      const change = changes.find(
+        (entry) =>
+          entry.type === "edge" &&
+          entry.subflowId === subflowId &&
+          changeEdge(entry, compareSide) === current,
+      );
+      const target = change?.type === "edge" ? changeEdge(change, side) : current;
+      const index = target
+        ? next?.edges.findIndex((edge) => edgeKey(edge) === edgeKey(target))
+        : undefined;
+      setSelection(index === undefined || index < 0 ? null : { type: "edge", index });
+      return;
+    }
+    if (
+      !next ||
+      (selection?.type === "node" && !next.nodes.some((node) => node.id === selection.id)) ||
+      (selection?.type === "agent" && !graph.agents.some((agent) => agent.id === selection.id))
+    )
+      setSelection(null);
+  };
+
   const locate = (
     target: { readonly subflowId: string | null; readonly nodeId: string } | undefined,
   ) => {
@@ -317,6 +350,32 @@ export function TeamFlowStudio({
       () => setSpot((current) => (current === target.nodeId ? null : current)),
       1400,
     );
+  };
+
+  const locateChange = (change: TeamFlowChange) => {
+    if (!proposal) return;
+    setChangeKey(teamFlowChangeKey(change));
+    const side =
+      change.type !== "team" && change.change === "removed"
+        ? "before"
+        : change.type !== "team" && change.change === "added"
+          ? "after"
+          : compareSide;
+    if (side !== compareSide) showSide(side);
+    const graph = side === "before" ? session.draft : proposal.graph;
+    if (change.type === "subflow") {
+      setSelection(null);
+      setSubflowId(change.subflowId);
+    } else {
+      locate(changeTarget(change, graph));
+      if (change.type === "edge") {
+        const index = scopeOf(graph, change.subflowId)?.edges.findIndex(
+          (edge) => edge === changeEdge(change, side),
+        );
+        if (index !== undefined && index >= 0) setSelection({ type: "edge", index });
+      } else if (change.type === "agent") setSelection({ type: "agent", id: change.agentId });
+      else if (change.type === "team" && change.field !== "entry") setSelection(null);
+    }
   };
 
   type AddKind = TeamFlowNodeKind | "side" | "parallel";
@@ -634,6 +693,11 @@ export function TeamFlowStudio({
       value={[pane === "simulation" ? "chat" : pane]}
       onValueChange={(values) => {
         const next = values[0];
+        if (next === "chat" && preview !== null) {
+          setPreview(null);
+          setSelection(null);
+          setSubflowId(null);
+        }
         if (next === "chat" || next === "settings" || next === "history") setPane(next);
       }}
     >
@@ -685,7 +749,7 @@ export function TeamFlowStudio({
             openSettingsFor(null);
           }}
         >
-          {session.draft.name}
+          {shownGraph.name}
         </button>
         {session.migration ? null : <Badge variant="outline">{versionLabel}</Badge>}
         {dirty && (session.base !== null || session.migration) ? (
@@ -947,7 +1011,7 @@ export function TeamFlowStudio({
             </Button>
           ) : null}
         </p>
-      ) : session.migration ? (
+      ) : session.migration && !comparing ? (
         <p
           className="shrink-0 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
           role="note"
@@ -973,6 +1037,19 @@ export function TeamFlowStudio({
         </p>
       )}
 
+      {comparing && !simulating && !previewing && (
+        <TeamFlowComparison
+          key={proposal.id}
+          environmentId={environmentId}
+          before={session.draft}
+          after={proposal.graph}
+          changes={changes}
+          index={changeIndex}
+          side={compareSide}
+          onSide={showSide}
+          onLocate={locateChange}
+        />
+      )}
       <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
         <TeamFlowCanvas
           className={cn(
@@ -984,7 +1061,9 @@ export function TeamFlowStudio({
           )}
           graph={shownGraph}
           subflowId={subflowId}
-          viewKey={previewing ? `v${preview}` : comparing ? `proposal-${proposal.id}` : ""}
+          viewKey={
+            previewing ? `v${preview}` : comparing ? `proposal-${proposal.id}-${compareSide}` : ""
+          }
           label={gt`Team graph`}
           selectedNodeId={selectedNode?.id ?? null}
           selectedEdgeIndex={selection?.type === "edge" ? selection.index : null}
@@ -1041,7 +1120,7 @@ export function TeamFlowStudio({
               ) : null}
             </>
           }
-          {...(comparing
+          {...(marks
             ? {
                 topEnd: (
                   <Badge variant={compareSide === "after" ? "success" : "warning"}>
@@ -1119,17 +1198,19 @@ export function TeamFlowStudio({
               environmentId={environmentId}
               session={session}
               subflowId={subflowId}
-              selectedNode={selectedNode}
+              selection={selection}
               onSelectNode={selectNode}
               {...(onPropose === undefined ? {} : { onPropose })}
               {...(readOnlyReason === undefined ? {} : { readOnlyReason })}
               compareSide={compareSide}
-              onCompareSideChange={setCompareSide}
-              onLocateChange={(change: TeamFlowChange) =>
-                locate(
-                  changeTarget(change, compareSide === "after" ? proposal!.graph : session.draft),
-                )
-              }
+              changes={changes}
+              currentChange={changes[changeIndex]}
+              onProposal={(graph) => {
+                setChangeKey(null);
+                setPreview(null);
+                showSide(graph ? "after" : "before", graph);
+              }}
+              onLocateChange={locateChange}
               {...(seed === undefined ? {} : { seedRequest: seed })}
             />
           </div>

@@ -188,11 +188,15 @@ An agent can run several steps. Editing it changes every step it runs. To change
 
 ### Ask the editor to change the graph
 
-In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step first to ask about that step only.
+In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step, agent or connection to ask about it.
 
 To show the editor an example, attach a screenshot with the paperclip, paste it or drop it in the message box. Describe what you want to change. You can include up to four images. Only that request sends the images to the model.
 
-When the editor proposes changes, compare the two versions on the canvas or read the list of changes. Nothing changes until you choose **Apply to draft**, and **Undo** brings the previous draft back. Send another message to refine the proposal, or choose **Reject**. If you edit the draft while the editor works, the proposal is marked out of date. Ask again using the new draft.
+When the editor proposes changes, choose **Before** for the current draft or **After** for the proposal. The comparison above the canvas highlights the words that changed, even when every step stays in place. Select a change in the chat to see it on the canvas. Questions about what's on screen use the version you're viewing. Requests for further edits build on the proposal.
+
+Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the editor works, ask again using the new draft.
+
+The chat stays with the draft in this window. Reloading or closing the window clears the conversation. If a request stops or times out, you can edit it and send it again. The assistant gets the current draft, any pending proposal and recent answered messages.
 
 - The editor runs on the model you choose under **Editor model**. Each draft remembers your choice while this window stays open. It doesn't change the models assigned to the team's steps. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
 - A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.

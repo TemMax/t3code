@@ -12,6 +12,8 @@ import {
   type TeamFlowSubflow,
   teamFlowReliableInputs,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 
 /** The graph the canvas shows: the team's own steps, or one subflow's. */
@@ -757,15 +759,6 @@ export function makeAgentTextOnly(graph: TeamFlow, agentId: string): TeamFlow {
 export const makeAgentFull = (graph: TeamFlow, agentId: string): TeamFlow =>
   updateAgent(graph, agentId, { execution: undefined });
 
-const stripPositions = (graph: TeamFlow): unknown =>
-  JSON.parse(
-    JSON.stringify(graph, (key, value: unknown) => (key === "position" ? undefined : value)),
-  );
-
-/** Whether two graphs differ in anything but where their steps sit. */
-export const sameTeamFlowContent = (a: TeamFlow, b: TeamFlow) =>
-  JSON.stringify(stripPositions(a)) === JSON.stringify(stripPositions(b));
-
 export const sameTeamFlow = (a: TeamFlow, b: TeamFlow) => JSON.stringify(a) === JSON.stringify(b);
 
 export type TeamFlowChangeKind = "added" | "removed" | "changed";
@@ -789,7 +782,7 @@ export type AgentField =
   | "workspace"
   | "origin"
   | "execution";
-export type EdgeField = "when" | "limit";
+export type EdgeField = "kind" | "when" | "limit";
 
 export type TeamFlowChange =
   | { readonly type: "team"; readonly field: "name" | "description" | "entry" }
@@ -829,7 +822,7 @@ export type TeamFlowChange =
       readonly name: string;
     };
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const same = (a: unknown, b: unknown) => Equal.equals(a ?? null, b ?? null);
 
 function nodeFields(before: TeamFlowNode, after: TeamFlowNode): NodeField[] {
   const fields: NodeField[] = [];
@@ -838,7 +831,7 @@ function nodeFields(before: TeamFlowNode, after: TeamFlowNode): NodeField[] {
   if (!same(before.task, after.task)) fields.push("task");
   if (before.agentId !== after.agentId) fields.push("agent");
   if (!same(before.context, after.context)) fields.push("context");
-  if (!same(before.inputs, after.inputs)) fields.push("inputs");
+  if (!same(before.inputs ?? [], after.inputs ?? [])) fields.push("inputs");
   if (before.subflowId !== after.subflowId) fields.push("subflow");
   if (before.sourceStepId !== after.sourceStepId) fields.push("source");
   if (!same(before.script, after.script)) fields.push("script");
@@ -848,11 +841,11 @@ function nodeFields(before: TeamFlowNode, after: TeamFlowNode): NodeField[] {
 function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] {
   const fields: AgentField[] = [];
   if (before.name !== after.name) fields.push("name");
-  if (!same(before.modelSelection, after.modelSelection)) fields.push("model");
+  if (!modelSelectionsEqual(before.modelSelection, after.modelSelection)) fields.push("model");
   if (!same(before.instructions, after.instructions)) fields.push("instructions");
   if (!same(before.runtimeMode, after.runtimeMode)) fields.push("runtimeMode");
-  if (!same(before.skills, after.skills)) fields.push("skills");
-  if (!same(before.workspace, after.workspace)) fields.push("workspace");
+  if (!same(before.skills ?? [], after.skills ?? [])) fields.push("skills");
+  if ((before.workspace ?? "thread") !== (after.workspace ?? "thread")) fields.push("workspace");
   if (!same(before.origin, after.origin)) fields.push("origin");
   // Absent and "full" both run a full agent, so only a real change of mode is one.
   if (isTextOnlyTeamFlowAgent(before) !== isTextOnlyTeamFlowAgent(after)) fields.push("execution");
@@ -860,6 +853,26 @@ function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] 
 }
 
 const edgeKey = (edge: TeamFlowEdge) => `${edge.kind}:${edge.from}>${edge.to}`;
+const endpoints = (edge: TeamFlowEdge) => `${edge.from}>${edge.to}`;
+
+// Different connection types can share endpoints. Pair a type change only when unambiguous.
+function unmatchedEdges(edges: Map<string, TeamFlowEdge>, other: Map<string, TeamFlowEdge>) {
+  const unique = new Map<string, TeamFlowEdge | null>();
+  for (const [key, edge] of edges) {
+    if (other.has(key)) continue;
+    const pair = endpoints(edge);
+    unique.set(pair, unique.has(pair) ? null : edge);
+  }
+  return unique;
+}
+
+export function changeEdge(
+  change: Extract<TeamFlowChange, { type: "edge" }>,
+  side: "before" | "after",
+) {
+  if (side === "before") return change.change === "removed" ? change.edge : change.before;
+  return change.change === "removed" ? undefined : change.edge;
+}
 
 function scopeChanges(
   subflowId: string | null,
@@ -909,12 +922,18 @@ function scopeChanges(
       });
   const beforeEdges = new Map((before?.edges ?? []).map((edge) => [edgeKey(edge), edge]));
   const afterEdges = new Map((after?.edges ?? []).map((edge) => [edgeKey(edge), edge]));
+  const removed = unmatchedEdges(beforeEdges, afterEdges);
+  const added = unmatchedEdges(afterEdges, beforeEdges);
   for (const [key, edge] of afterEdges) {
-    const old = beforeEdges.get(key);
-    if (old === undefined)
-      changes.push({ type: "edge", change: "added", subflowId, edge, fields: [] });
+    const pair = endpoints(edge);
+    const old = beforeEdges.get(key) ?? (added.get(pair) && removed.get(pair));
+    if (!old) changes.push({ type: "edge", change: "added", subflowId, edge, fields: [] });
     else {
       const fields: EdgeField[] = [];
+      if (old.kind !== edge.kind) {
+        fields.push("kind");
+        beforeEdges.delete(edgeKey(old));
+      }
       if (!same(old.when, edge.when)) fields.push("when");
       if (!same(old.limit, edge.limit)) fields.push("limit");
       if (fields.length > 0)
@@ -1030,11 +1049,14 @@ export function nodeMarks(
 export function edgeMarks(
   changes: ReadonlyArray<TeamFlowChange>,
   subflowId: string | null,
+  side: "before" | "after",
 ): ReadonlyMap<string, NodeMark> {
   const marks = new Map<string, NodeMark>();
-  for (const change of changes)
-    if (change.type === "edge" && change.subflowId === subflowId)
-      marks.set(edgeKey(change.edge), change.change);
+  for (const change of changes) {
+    if (change.type !== "edge" || change.subflowId !== subflowId) continue;
+    const edge = changeEdge(change, side);
+    if (edge) marks.set(edgeKey(edge), change.change);
+  }
   return marks;
 }
 
@@ -1062,7 +1084,7 @@ export function changeTarget(
     case "edge":
       return { subflowId: change.subflowId, nodeId: change.edge.from };
     case "agent": {
-      const use = change.uses[0] ?? agentUses(graph, change.agentId)[0];
+      const use = agentUses(graph, change.agentId)[0] ?? change.uses[0];
       return use === undefined ? undefined : { subflowId: use.subflowId, nodeId: use.nodeId };
     }
     case "subflow":

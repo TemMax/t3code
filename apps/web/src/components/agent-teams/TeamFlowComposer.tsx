@@ -69,8 +69,8 @@ export function TeamFlowComposer({
   seedRequest,
   model,
   onModelChange,
-  selectedStep,
-  onClearStep,
+  focus,
+  onClearFocus,
   refining,
   pendingId,
   onStop,
@@ -81,8 +81,8 @@ export function TeamFlowComposer({
   readonly seedRequest: string | undefined;
   readonly model: ModelSelection | null;
   readonly onModelChange: (selection: ModelSelection) => void;
-  readonly selectedStep: string | undefined;
-  readonly onClearStep: () => void;
+  readonly focus: { readonly label: string; readonly type: "node" | "agent" | "edge" } | undefined;
+  readonly onClearFocus: () => void;
   readonly refining: boolean;
   readonly pendingId: number | undefined;
   readonly onStop: () => void;
@@ -184,16 +184,16 @@ export function TeamFlowComposer({
               void attach(Array.from(event.dataTransfer.files));
             }}
           >
-            {selectedStep !== undefined && (
+            {focus !== undefined && (
               <div className="mx-2.5 mt-2.5 flex w-fit max-w-[90%] items-center gap-1 rounded-md bg-muted ps-2 text-xs">
                 <ScanIcon aria-hidden className="size-3 shrink-0" />
-                <span className="truncate">{selectedStep}</span>
+                <span className="truncate">{focus.label}</span>
                 <Button
                   type="button"
                   size="icon-xs"
                   variant="ghost"
                   aria-label={gt`Ask about the whole team`}
-                  onClick={onClearStep}
+                  onClick={onClearFocus}
                 >
                   <XIcon aria-hidden />
                 </Button>
@@ -232,9 +232,13 @@ export function TeamFlowComposer({
                   ? gt`What should change based on the image?`
                   : refining
                     ? gt`Refine the proposal…`
-                    : selectedStep !== undefined
-                      ? gt`What should change in this step?`
-                      : gt`What should change in the team?`
+                    : focus?.type === "agent"
+                      ? gt`What should change for this agent?`
+                      : focus?.type === "edge"
+                        ? gt`What should change in this connection?`
+                        : focus?.type === "node"
+                          ? gt`What should change in this step?`
+                          : gt`What should change in the team?`
               }
               className="mt-1.5 mx-0.5 [&_textarea]:max-h-36 [&_textarea]:resize-none"
               onChange={(event) => {

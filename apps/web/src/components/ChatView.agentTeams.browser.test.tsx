@@ -6,6 +6,7 @@ import {
   exportTeamFlowFile,
   type TeamFlow,
   type TeamFlowProposal,
+  TeamFlowProposalError,
   type TeamFlowProposalInput,
   type TeamFlowProgress,
   type TeamFlowStepProgress,
@@ -1179,6 +1180,13 @@ describe("Team studio", () => {
     using _assistant = answerRpc(WS_METHODS.teamFlowsPropose, ((input: TeamFlowProposalInput) => {
       inputs.push(input);
       const base = input.proposal ?? input.graph!;
+      if (input.request === "Explain that step")
+        return Effect.succeed({ explanation: "It checks **permissions**." });
+      if (input.request === "Repeat that")
+        return Effect.succeed({
+          explanation: "Added it again.",
+          graph: { ...base, nodes: [...base.nodes].reverse() },
+        });
       const reply: TeamFlowProposal = input.request.startsWith("Call it")
         ? {
             explanation: "Renamed it.",
@@ -1292,6 +1300,25 @@ describe("Team studio", () => {
     ]);
     expect(inputs.map((input) => input.modelSelection.instanceId)).toEqual([codex, codex]);
 
+    await ask("Explain that step");
+    const explanation = studio().getByText("permissions", { exact: true });
+    await expect.element(explanation).toBeVisible();
+    expect(inputs.at(-1)?.compareSide).toBe("after");
+    expect(explanation.element().tagName).toBe("STRONG");
+    const original = studio().getByRole("region", { name: "Proposal" });
+    expect(
+      original.element().compareDocumentPosition(explanation.element()) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await studio().getByRole("button", { name: "Before", exact: true }).click();
+    await ask("Repeat that");
+    await expect
+      .element(studio().getByText("The assistant returned the same graph.", { exact: false }))
+      .toBeVisible();
+    await expect.element(studio().getByText("Added it again.")).not.toBeInTheDocument();
+    expect(inputs.at(-1)?.compareSide).toBe("before");
+    await expect.element(original).toBeVisible();
+
     await studio().getByRole("button", { name: "Reject", exact: true }).click();
     await expect
       .element(studio().getByText("Proposal rejected. The draft is unchanged."))
@@ -1301,6 +1328,12 @@ describe("Team studio", () => {
 
     await ask("Add a security review");
     await expect.element(step("Security")).toBeVisible();
+    expect(inputs.at(-1)?.history).toContainEqual({
+      role: "assistant",
+      text: "Renamed it.",
+      decision: "rejected",
+    });
+    expect(inputs.at(-1)?.proposal).toBeUndefined();
     await studio().getByRole("button", { name: "Apply to draft" }).click();
     await expect.element(studio().getByRole("button", { name: "Publish v2" })).toBeEnabled();
     await expect.element(step("Security")).toBeVisible();
@@ -1337,6 +1370,10 @@ describe("Team studio", () => {
         .element(studio().getByRole("button", { name: "Remove design.png" }))
         .toBeVisible();
       await ask("Stop this request");
+      expect(inputs.at(-1)?.history?.at(-1)).toMatchObject({
+        role: "assistant",
+        decision: "applied",
+      });
       await studio().getByRole("button", { name: "Stop generation" }).click();
       await expect.element(studio().getByText("Stopped. Nothing changed.")).toBeVisible();
       await expect.element(editor).toHaveValue("Stop this request");
@@ -1348,6 +1385,105 @@ describe("Team studio", () => {
     } finally {
       release();
     }
+    hold = null;
+    await ask("Add the review after all");
+    await expect.element(step("Security")).toBeVisible();
+    expect(inputs.at(-1)?.history?.some((turn) => turn.text === "Stop this request")).toBe(false);
+  });
+
+  it("tracks the selected agent and the same connection across a change of kind and order", async () => {
+    const inputs: TeamFlowProposalInput[] = [];
+    using _assistant = answerRpc(WS_METHODS.teamFlowsPropose, ((input: TeamFlowProposalInput) => {
+      inputs.push(input);
+      if (input.proposal) return Effect.succeed({ explanation: `Read ${inputs.length}.` });
+      const graph: TeamFlow = {
+        ...studioTeam,
+        agents: studioTeam.agents.map((agent) =>
+          agent.id === "reviewer" ? { ...agent, instructions: "Review only on request." } : agent,
+        ),
+        edges: [
+          { from: "start", to: "build", kind: "next" },
+          { from: "build", to: "fix", kind: "next" },
+          { from: "fix", to: "output", kind: "next" },
+          { from: "build", to: "review", kind: "delegate", limit: 2 },
+        ],
+      };
+      return Effect.succeed({ explanation: "Made the review optional.", graph });
+    }) as never);
+    await using _app = await installStudio({ versions: [published] });
+    await openCrew();
+    const ask = async (text: string) => {
+      await studio().getByLabelText("Request for the team editor").fill(text);
+      await userEvent.keyboard("{Enter}");
+    };
+    await ask("Make the review optional");
+    const card = studio().getByRole("region", { name: "Proposal" });
+    const compare = studio().getByRole("region", { name: "Compare" });
+    await card.getByText("Reviewer", { exact: true }).click();
+    await ask("Who is selected?");
+    await expect.element(studio().getByText("Read 2.")).toBeVisible();
+    expect(inputs.at(-1)).toMatchObject({ selectedAgentId: "reviewer", compareSide: "after" });
+    await card.getByText("Next → Delegate ×2").click();
+    expect(compare.element().textContent).toContain("Delegate · Build → Review · ×2");
+    await ask("Which connection?");
+    await expect.element(studio().getByText("Read 3.")).toBeVisible();
+    expect(inputs.at(-1)).toMatchObject({ selectedEdgeIndex: 3, compareSide: "after" });
+    await compare.getByRole("button", { name: "Before" }).click();
+    expect(compare.element().textContent).toContain("Next · Build → Review");
+    await ask("Which connection?");
+    await expect.element(studio().getByText("Read 4.")).toBeVisible();
+    expect(inputs.at(-1)).toMatchObject({ selectedEdgeIndex: 1, compareSide: "before" });
+    expect(inputs.at(-1)?.history?.at(-2)).toMatchObject({ role: "user", compareSide: "after" });
+    await card.getByRole("button", { name: "Reject" }).click();
+    await expect
+      .element(studio().getByLabelText("Request for the team editor"))
+      .toHaveAttribute("placeholder", "What should change in this connection?");
+  });
+
+  it("retries a timeout without replaying it and shows the actual edit on an unchanged layout", async () => {
+    const inputs: TeamFlowProposalInput[] = [];
+    using _assistant = answerRpc(WS_METHODS.teamFlowsPropose, ((input: TeamFlowProposalInput) => {
+      inputs.push(input);
+      if (inputs.length === 1)
+        return Effect.fail(new TeamFlowProposalError({ reason: "failed", detail: "Timed out." }));
+      const graph = input.graph!;
+      return Effect.succeed({
+        explanation: "Changed the review.",
+        graph: {
+          ...graph,
+          nodes: graph.nodes.map((node) =>
+            node.id === "review"
+              ? { ...node, name: "Test review", task: "Check test coverage." }
+              : node,
+          ),
+        },
+      });
+    }) as never);
+    await using _app = await installStudio({ versions: [published] });
+    await openCrew();
+    const editor = studio().getByLabelText("Request for the team editor");
+    const request = "Rename Review and have it check test coverage";
+    await editor.fill(request);
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(studio().getByText("The editor couldn't answer: Timed out."))
+      .toBeVisible();
+    await expect.element(editor).toHaveValue(request);
+    await editor.click();
+    await userEvent.keyboard("{Enter}");
+    const card = studio().getByRole("region", { name: "Proposal" });
+    await expect.element(card.getByText("Review → Test review")).toBeVisible();
+    await expect.element(card.getByText("Check test coverage.")).toBeVisible();
+    const compare = studio().getByRole("region", { name: "Compare" });
+    await expect.element(compare).toBeVisible();
+    expect(compare.element().textContent).toContain("Test review · Check test coverage.");
+    await compare.getByRole("button", { name: "Before" }).click();
+    expect(compare.element().textContent).toContain("Review · Not set");
+    expect(compare.element().textContent).not.toMatch(/Test review|Check test coverage/);
+    await compare.getByRole("button", { name: "After" }).click();
+    expect(compare.element().textContent).toContain("Test review · Check test coverage.");
+    expect(inputs.map((input) => input.request)).toEqual([request, request]);
+    expect(inputs[1]?.history).toBeUndefined();
   });
 
   it("keeps the assistant's request and typed text across tabs and a hidden panel, and aborts it on close", async () => {
@@ -1396,12 +1532,16 @@ describe("Team studio", () => {
         ),
       },
     });
-    await expect.element(studio().getByText("Made the review purple.")).toBeVisible();
-    await expect.element(studio().getByRole("button", { name: "Apply to draft" })).toBeDisabled();
     await expect
-      .element(studio().getByText("Nothing here changes what the team does", { exact: false }))
+      .element(studio().getByText("The assistant returned the same graph.", { exact: false }))
       .toBeVisible();
-    await studio().getByRole("button", { name: "Reject", exact: true }).click();
+    await expect.element(studio().getByText("Made the review purple.")).not.toBeInTheDocument();
+    await expect
+      .element(studio().getByRole("region", { name: "Proposal" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(studio().getByRole("button", { name: "Apply to draft" }))
+      .not.toBeInTheDocument();
 
     await composer.fill("Half a thought");
     await studio().getByRole("button", { name: "Versions", exact: true }).click();

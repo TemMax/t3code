@@ -51,6 +51,8 @@ const RequestText = TrimmedString.check(
 export const TeamFlowProposalTurn = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: TrimmedString.check(Schema.isMaxLength(REQUEST_MAX_CHARS)),
+  compareSide: Schema.optionalKey(Schema.Literals(["before", "after"])),
+  decision: Schema.optionalKey(Schema.Literals(["applied", "rejected"])),
 });
 export type TeamFlowProposalTurn = typeof TeamFlowProposalTurn.Type;
 
@@ -99,8 +101,12 @@ export const TeamFlowProposalInput = Schema.Struct({
   graph: Schema.optionalKey(TeamFlow),
   /** An earlier proposal the person has not accepted and asks to refine. */
   proposal: Schema.optionalKey(TeamFlow),
-  /** A step id of `graph` (or one of its subflows) the request is about. */
+  /** Which graph the person sees while comparing a draft with a pending proposal. */
+  compareSide: Schema.optionalKey(Schema.Literals(["before", "after"])),
   selectedNodeId: Schema.optionalKey(TeamFlowKey),
+  selectedAgentId: Schema.optionalKey(TeamFlowKey),
+  selectedEdgeIndex: Schema.optionalKey(NonNegativeInt),
+  subflowId: Schema.optionalKey(TeamFlowKey),
   history: Schema.optionalKey(
     Schema.Array(TeamFlowProposalTurn).check(Schema.isMaxLength(HISTORY_MAX_TURNS)),
   ),
@@ -126,6 +132,8 @@ export type TeamFlowProposalInput = typeof TeamFlowProposalInput.Type;
 export const TeamFlowProposal = Schema.Struct({
   explanation: TrimmedString.check(Schema.isMinLength(1)),
   graph: Schema.optionalKey(TeamFlow),
+  /** The model returned a graph equal to the draft or the pending preview. */
+  unchanged: Schema.optionalKey(Schema.Literal(true)),
 });
 export type TeamFlowProposal = typeof TeamFlowProposal.Type;
 
