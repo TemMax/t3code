@@ -56,7 +56,15 @@ export function useTeamFlowProposer(environmentId: EnvironmentId): TeamFlowPropo
       graph: request.graph,
       ...(request.images?.length ? { images: request.images } : {}),
       ...(request.proposal === undefined ? {} : { proposal: request.proposal }),
+      ...(request.compareSide === undefined ? {} : { compareSide: request.compareSide }),
+      ...(request.selectedAgentId === undefined
+        ? {}
+        : { selectedAgentId: request.selectedAgentId }),
+      ...(request.selectedEdgeIndex === undefined
+        ? {}
+        : { selectedEdgeIndex: request.selectedEdgeIndex }),
       ...(request.selectedNodeId === undefined ? {} : { selectedNodeId: request.selectedNodeId }),
+      ...(request.subflowId === undefined ? {} : { subflowId: request.subflowId }),
       ...(history.length === 0 ? {} : { history }),
       ...(choices.length === 0 ? {} : { models: choices }),
       ...(request.evidence === undefined ? {} : { evidence: request.evidence }),

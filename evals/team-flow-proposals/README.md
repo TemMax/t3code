@@ -7,14 +7,18 @@ Checks the Agent Teams editor assistant: whether a model, given T3's real propos
 ```sh
 cd evals
 pnpm team-flow-proposals --model claude-haiku-5-5 --out runs/flows-haiku --samples 3
+pnpm team-flow-proposals --model claude-opus-5-5 --effort medium --out runs/flows-opus --case visible-before --case visible-after
 pnpm team-flow-proposals --model gpt-6-luna --out runs/flows-luna --case detach-one-step-model
 ```
 
 - `claude-*` models run through the Claude CLI, `gpt-*` models through Codex. Both use your local login.
-- Flags: `--model <id>`, `--out <dir>`, `--samples <n>` (default 3), `--case <id>` (repeatable).
+- Flags: `--model <id>`, `--effort <level>` (optional), `--out <dir>`, `--samples <n>` (default 3), `--case <id>` (repeatable).
 - A sample fails when T3 would refuse the reply (invalid graph, a looser mode, another worktree, an unoffered model), when it proposes a graph where the case wants none or the reverse, or when the graph misses what the case checks. A case fails when half or more of its samples fail.
 - Writes `results.json` and `summary.txt`.
-- Cost: 9 cases times the sample count of calls with a prompt of a few thousand tokens, on the cheapest model.
+- The full set makes 13 calls per sample on the selected model, with a prompt of a few thousand tokens each.
+- `visible-before` and `visible-after` ask the same question about two versions with the same layout. Only the visible step's task contains the right answer.
+- `already-applied` asks for the same change again after Apply. There should be no second proposal.
+- `refine-one-name` checks that the assistant can rename a selected step in a pending proposal without regenerating the board or losing earlier changes. The runner uses the editor's time limit.
 
 ## Add a case
 

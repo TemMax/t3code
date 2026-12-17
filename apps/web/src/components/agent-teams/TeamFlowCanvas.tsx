@@ -229,7 +229,7 @@ const EDGE_TONE: Readonly<Record<TeamFlowEdge["kind"], string>> = {
 
 const MARK_EDGE_TONE: Readonly<Record<NodeMark, string>> = {
   added: "stroke-success",
-  changed: "stroke-info",
+  changed: "stroke-success",
   removed: "stroke-destructive",
 };
 
@@ -626,25 +626,29 @@ export function TeamFlowCanvas({
               (steps.get(edge.to)?.status ?? "pending") !== "pending" &&
               steps.get(edge.to)?.status !== "skipped";
             const tone =
-              mark !== undefined
-                ? MARK_EDGE_TONE[mark]
-                : ran
-                  ? "stroke-info"
-                  : progress != null && edge.kind !== "next" && used === 0
-                    ? "stroke-muted-foreground/35"
-                    : EDGE_TONE[edge.kind];
+              mark === "changed" && marks?.side === "before"
+                ? "stroke-warning"
+                : mark !== undefined
+                  ? MARK_EDGE_TONE[mark]
+                  : ran
+                    ? "stroke-info"
+                    : progress != null && edge.kind !== "next" && used === 0
+                      ? "stroke-muted-foreground/35"
+                      : EDGE_TONE[edge.kind];
             const marker =
               mark === "removed"
                 ? "destructive"
-                : mark !== undefined
-                  ? "success"
-                  : ran
-                    ? "info"
-                    : edge.kind === "return"
-                      ? "warning"
-                      : edge.kind === "next"
-                        ? "muted"
-                        : "side";
+                : mark === "changed" && marks?.side === "before"
+                  ? "warning"
+                  : mark !== undefined
+                    ? "success"
+                    : ran
+                      ? "info"
+                      : edge.kind === "return"
+                        ? "warning"
+                        : edge.kind === "next"
+                          ? "muted"
+                          : "side";
             return (
               <path
                 key={edgeIds[index]}
@@ -777,7 +781,9 @@ export function TeamFlowCanvas({
                   mark === "removed" &&
                     "opacity-70 outline-2 -outline-offset-2 outline-destructive outline-dashed",
                   mark === "added" && "outline-2 -outline-offset-2 outline-success outline-dashed",
-                  mark === "changed" && "outline-2 -outline-offset-2 outline-info outline-dashed",
+                  mark === "changed" && "outline-2 -outline-offset-2 outline-dashed",
+                  mark === "changed" &&
+                    (marks?.side === "before" ? "outline-warning" : "outline-success"),
                   spotNodeId === node.id && "ring-4 ring-info/40",
                 )}
                 onPointerDown={(event) => {
@@ -884,9 +890,9 @@ export function TeamFlowCanvas({
                     "pointer-events-none absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full border bg-background shadow-xs",
                     mark === "removed"
                       ? "text-destructive"
-                      : mark === "added"
-                        ? "text-success"
-                        : "text-info",
+                      : marks?.side === "before"
+                        ? "text-warning"
+                        : "text-success",
                   )}
                 >
                   {mark === "removed" ? (

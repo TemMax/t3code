@@ -13,7 +13,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { buildTeamFlowProposalPrompt } from "../../apps/server/src/agentTeams/TeamFlowProposal.ts";
+import {
+  buildTeamFlowProposalPrompt,
+  PROPOSAL_TIMEOUT_MS,
+} from "../../apps/server/src/agentTeams/TeamFlowProposal.ts";
 import * as ClaudeTextGeneration from "../../apps/server/src/textGeneration/ClaudeTextGeneration.ts";
 import * as CodexTextGeneration from "../../apps/server/src/textGeneration/CodexTextGeneration.ts";
 import * as ProcessRunner from "../../apps/server/src/processRunner.ts";
@@ -24,6 +27,7 @@ import { gradeCase, gradeSample, type Reply } from "./grade.ts";
 const { values } = NodeUtil.parseArgs({
   options: {
     model: { type: "string" },
+    effort: { type: "string" },
     out: { type: "string" },
     samples: { type: "string", default: "3" },
     case: { type: "string", multiple: true },
@@ -68,14 +72,23 @@ await Effect.runPromise(
       return yield* Effect.die(new Error(`${model} cannot run tool-free.`));
     const rows = [];
     for (const entry of selected) {
-      const input = yield* decodeInput(entry.input({ instanceId, model }));
+      const input = yield* decodeInput(
+        entry.input({
+          instanceId,
+          model,
+          ...(values.effort && { options: [{ id: "effort", value: values.effort }] }),
+        }),
+      );
       const prompt = buildTeamFlowProposalPrompt(input);
       const replies: Array<Reply> = [];
       const graded = [];
       for (let sample = 0; sample < samples; sample++) {
-        const result = yield* generate({ cwd, prompt, modelSelection: input.modelSelection }).pipe(
-          Effect.result,
-        );
+        const result = yield* generate({
+          cwd,
+          prompt,
+          modelSelection: input.modelSelection,
+          timeoutMs: PROPOSAL_TIMEOUT_MS,
+        }).pipe(Effect.result);
         if (result._tag === "Success") {
           replies.push(result.success);
           graded.push(gradeSample(entry, input, result.success));

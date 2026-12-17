@@ -5,6 +5,7 @@ import type {
   ProjectId,
   RunId,
   TeamFlow,
+  TeamFlowProposalTurn,
   TeamFlowRunEvidence,
   TeamFlowVersion,
 } from "@t3tools/contracts";
@@ -18,20 +19,64 @@ export type TeamFlowChatEntry =
       readonly id: number;
       readonly role: "person";
       readonly text: string;
-      readonly stepName?: string;
+      readonly focusLabel?: string;
+      readonly compareSide?: "before" | "after";
       readonly thumbnails?: ReadonlyArray<{
         readonly id: string;
         readonly name: string;
         readonly src: string | null;
       }>;
     }
-  | { readonly id: number; readonly role: "assistant"; readonly text: string }
+  | {
+      readonly id: number;
+      readonly role: "assistant";
+      readonly text: string;
+      readonly model: string;
+    }
   | {
       readonly id: number;
       readonly role: "note";
-      readonly note: "applied" | "rejected" | "stale" | "invalid" | "failed" | "cancelled";
+      readonly note:
+        | "applied"
+        | "rejected"
+        | "stale"
+        | "invalid"
+        | "failed"
+        | "cancelled"
+        | "unchanged";
+      readonly proposalId?: number;
       readonly detail?: string;
     };
+
+/** Only answered turns belong in a refinement. Retrying a failed send must not repeat its prompt. */
+export function teamFlowChatHistory(
+  chat: ReadonlyArray<TeamFlowChatEntry>,
+): TeamFlowProposalTurn[] {
+  const decisions = new Map<number, "applied" | "rejected">();
+  for (const entry of chat) {
+    if (
+      entry.role === "note" &&
+      entry.proposalId !== undefined &&
+      (entry.note === "applied" || entry.note === "rejected")
+    )
+      decisions.set(entry.proposalId, entry.note);
+  }
+  const history: TeamFlowProposalTurn[] = [];
+  for (const [index, entry] of chat.entries()) {
+    const answer = chat[index + 1];
+    if (entry.role !== "person" || answer?.role !== "assistant") continue;
+    const decision = decisions.get(answer.id);
+    history.push(
+      {
+        role: "user",
+        text: entry.text,
+        ...(entry.compareSide && { compareSide: entry.compareSide }),
+      },
+      { role: "assistant", text: answer.text, ...(decision && { decision }) },
+    );
+  }
+  return history;
+}
 
 export interface TeamFlowProposal {
   readonly id: number;
@@ -310,11 +355,13 @@ type NewChatEntry = TeamFlowChatEntry extends infer Entry
     : never
   : never;
 
-export function addTeamFlowChat(key: string, entry: NewChatEntry): void {
+export function addTeamFlowChat(key: string, entry: NewChatEntry): number {
+  const id = ++counter;
   update(key, (session) => ({
     ...session,
-    chat: [...session.chat, { ...entry, id: ++counter } as TeamFlowChatEntry].slice(-80),
+    chat: [...session.chat, { ...entry, id } as TeamFlowChatEntry].slice(-80),
   }));
+  return id;
 }
 
 export function setTeamFlowEditorModel(key: string, editorModel: ModelSelection): void {

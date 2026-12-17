@@ -17,6 +17,7 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
+  readTeamFlowProposalOutput,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
 import {
@@ -329,7 +330,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
     );
-    const teamText = operation === "generateTeamFlowText";
+    const teamText =
+      operation === "generateTeamFlowText" || operation === "generateTeamFlowProposal";
     const isolateSettings = investigate !== undefined || teamText;
     const userSettings = isolateSettings
       ? yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
@@ -430,6 +432,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           ...(streamJson || streamOutput
             ? ["--output-format", "stream-json", "--verbose"]
             : ["--output-format", "json"]),
+          ...(operation === "generateTeamFlowProposal" ? ["--include-partial-messages"] : []),
           ...(jsonSchemaStr === undefined ? [] : ["--json-schema", jsonSchemaStr]),
           "--model",
           apiModelId,
@@ -476,7 +479,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          readStreamAsString(operation, child.stdout),
+          operation === "generateTeamFlowProposal"
+            ? readTeamFlowProposalOutput("claude", child.stdout)
+            : readStreamAsString(operation, child.stdout),
           readStreamAsString(operation, child.stderr),
           child.exitCode.pipe(
             Effect.mapError((cause) =>
@@ -564,7 +569,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       toJsonSchemaObject(outputSchemaJson),
       "Failed to encode structured output schema.",
     );
-    const { result: rawStdout } = yield* runClaudeProcess({ ...request, jsonSchema });
+    const { result: rawStdout } = yield* runClaudeProcess({
+      ...request,
+      jsonSchema,
+      streamOutput: operation === "generateTeamFlowProposal",
+    });
 
     const output = yield* decodeClaudeOutput(rawStdout).pipe(
       Effect.catchTags({

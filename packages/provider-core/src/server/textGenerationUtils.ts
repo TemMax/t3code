@@ -1,6 +1,36 @@
 import { TextGenerationError } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+/** Claude's result is the last event. Codex writes the answer to a file. Neither needs the partial messages kept in memory. */
+export function readTeamFlowProposalOutput<E>(
+  cli: "claude" | "codex",
+  stdout: Stream.Stream<Uint8Array, E>,
+) {
+  const operation = "generateTeamFlowProposal";
+  return stdout.pipe(
+    Stream.timeoutOrElse({
+      duration: "150 seconds",
+      orElse: () =>
+        Stream.fail(
+          new TextGenerationError({
+            operation,
+            detail: `${cliLabel(cli)} sent no progress for 150 seconds. Try again or choose a different model.`,
+          }),
+        ),
+    }),
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.filter((line) => line.trim().length > 0),
+    Stream.runLast,
+    Effect.map((last) => Option.getOrElse(last, () => "")),
+    Effect.mapError((cause) =>
+      normalizeCliError(cli, operation, cause, "Failed to collect process output"),
+    ),
+  );
+}
 
 const isTextGenerationError = Schema.is(TextGenerationError);
 const decodeJsonThreadTitle = Schema.decodeOption(

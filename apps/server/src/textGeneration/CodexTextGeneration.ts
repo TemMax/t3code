@@ -31,6 +31,7 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
+  readTeamFlowProposalOutput,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
 import {
@@ -559,11 +560,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
                 'web_search="disabled"',
                 "--config",
                 'approval_policy="never"',
-              ]
-            : []),
-          // Codex still loads global AGENTS.md from the same home that holds its sign-in.
-          ...(operation === "generateTeamFlowText"
-            ? [
+                // Codex still loads global AGENTS.md from the same home that holds its sign-in.
                 "--config",
                 "project_doc_max_bytes=0",
                 "--config",
@@ -574,8 +571,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           ...(schemaPath === undefined ? [] : ["--output-schema", schemaPath]),
-          // Events carry the turn's usage; only team flow replies read them.
-          ...(operation === "generateTeamFlowText" ? ["--json"] : []),
+          // Events carry the turn's usage and let the editor distinguish progress from a stall.
+          ...(operation === "generateTeamFlowText" || operation === "generateTeamFlowProposal"
+            ? ["--json"]
+            : []),
           // `--image` takes several values; a flag after it keeps the prompt's "-" out of them.
           ...[...imagePaths, ...imageFilePaths].flatMap((imagePath) => ["--image", imagePath]),
           "--output-last-message",
@@ -604,7 +603,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          readStreamAsString(operation, child.stdout),
+          operation === "generateTeamFlowProposal"
+            ? readTeamFlowProposalOutput("codex", child.stdout)
+            : readStreamAsString(operation, child.stdout),
           readStreamAsString(operation, child.stderr),
           child.exitCode.pipe(
             Effect.mapError((cause) =>
@@ -619,7 +620,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         const stderrDetail = stderr.trim();
         // JSON events carry the model's words; only their errors may reach the detail.
         const stdoutDetail =
-          operation === "generateTeamFlowText"
+          operation === "generateTeamFlowText" || operation === "generateTeamFlowProposal"
             ? codexExecReport(stdout).errors.join("\n").trim()
             : stdout.trim();
         const detail = stderrDetail.length > 0 ? stderrDetail : stdoutDetail;

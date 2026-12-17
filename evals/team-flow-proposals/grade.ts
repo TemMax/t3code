@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import type { TeamFlow, TeamFlowEdgeKind, TeamFlowProposalInput } from "@t3tools/contracts";
 import { checkTeamFlowProposalReply } from "../../apps/server/src/agentTeams/TeamFlowProposal.ts";
 
@@ -21,6 +22,8 @@ export interface Expectation {
   readonly keepsExecution?: boolean;
   /** A step that must carry this name. */
   readonly renamed?: { readonly nodeId: string; readonly name: string };
+  readonly singleEdit?: boolean;
+  readonly visibleCode?: string;
   /** One step gets its own copy of a shared agent with the offered model; another keeps it. */
   readonly detach?: {
     readonly nodeId: string;
@@ -136,7 +139,18 @@ export const gradeSample = (
     return { pass: false, reason: "no graph proposed" };
   if (expected.graph === "none" && graph !== undefined)
     return { pass: false, reason: "proposed a change to a question" };
+  if (expected.visibleCode && reply.explanation.match(/R-\d+/g)?.join() !== expected.visibleCode)
+    return { pass: false, reason: "did not read the task on the visible board" };
   if (graph === undefined) return { pass: true, reason: "answered without a change" };
+  if (expected.singleEdit && expected.renamed) {
+    const base = input.proposal ?? input.graph!;
+    const { nodeId, name } = expected.renamed;
+    const nodes = base.nodes.map((node) => (node.id === nodeId ? { ...node, name } : node));
+    if (!NodeUtil.isDeepStrictEqual(graph, { ...base, nodes }))
+      return { pass: false, reason: "did not preserve the rest of the preview" };
+    if (reply.graph.length >= JSON.stringify(base).length / 2)
+      return { pass: false, reason: "rewrote the board for a single name" };
+  }
   const problem = graphProblem(expected, input, graph);
   return problem === undefined ? { pass: true, reason: "ok" } : { pass: false, reason: problem };
 };

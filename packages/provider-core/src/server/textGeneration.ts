@@ -151,7 +151,7 @@ export interface TeamFlowProposalGenerationInput {
   images?: ReadonlyArray<TextGenerationImage> | undefined;
 }
 
-/** `graph` is the proposed team as a JSON string, empty when the reply changes nothing. */
+/** `graph` contains a JSON Patch or a complete JSON team. An empty string is an answer only. */
 export interface TeamFlowProposalGenerationResult {
   explanation: string;
   graph: string;

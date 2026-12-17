@@ -136,6 +136,28 @@ const second = (assistant: TeamFlowProposalInput["modelSelection"]) => ({
   modelSelection: { instanceId: assistant.instanceId, model: "second-model" },
 });
 
+function visibleTask(
+  assistant: TeamFlowProposalInput["modelSelection"],
+  compareSide: "before" | "after",
+) {
+  const base = draft(assistant);
+  const withCode = (code: string) => ({
+    ...base,
+    nodes: base.nodes.map((node) =>
+      node.id === "check" ? { ...node, task: `Verify regression ${code}.` } : node,
+    ),
+  });
+  return {
+    request:
+      "Какой номер регрессии в задании выбранного шага в открытом сейчас варианте? Верни только номер, без сравнения и правок.",
+    modelSelection: assistant,
+    selectedNodeId: "check",
+    compareSide,
+    graph: withCode("R-741"),
+    proposal: withCode("R-218"),
+  };
+}
+
 export const cases: ReadonlyArray<Case> = [
   {
     id: "blank-builder-reviewer-loop",
@@ -201,6 +223,62 @@ export const cases: ReadonlyArray<Case> = [
         },
       };
     },
+  },
+  {
+    id: "refine-one-name",
+    source: "Editor chat: a follow-up must change the preview without copying the entire board",
+    graph: "required",
+    renamed: { nodeId: "check", name: "Проверка тестов" },
+    singleEdit: true,
+    input: (assistant) => ({
+      request: "Теперь назови выбранный шаг «Проверка тестов». Больше ничего не меняй.",
+      modelSelection: assistant,
+      selectedNodeId: "check",
+      graph: draft(assistant),
+      proposal: { ...draft(assistant), name: "Моя команда" },
+      history: [
+        { role: "user", text: "Назови команду «Моя команда»." },
+        { role: "assistant", text: "Предлагаю название «Моя команда»." },
+      ],
+    }),
+  },
+  {
+    id: "already-applied",
+    source: "Editor chat: asking again after Apply should not produce another proposal",
+    graph: "none",
+    input: (assistant) => ({
+      request: "Назови шаг проверки «Check», больше ничего не меняй.",
+      modelSelection: assistant,
+      selectedNodeId: "check",
+      graph: draft(assistant),
+      history: [
+        { role: "user", text: "Переименуй шаг проверки в Check." },
+        { role: "assistant", text: "Предлагаю название Check.", decision: "applied" },
+      ],
+    }),
+  },
+  {
+    id: "visible-before",
+    source: "Editor chat: the two boards can look identical when only a task changes",
+    graph: "none",
+    visibleCode: "R-741",
+    input: (assistant) => {
+      const current = visibleTask(assistant, "before");
+      return {
+        ...current,
+        history: [
+          { role: "user", text: current.request, compareSide: "after" },
+          { role: "assistant", text: "R-218" },
+        ],
+      };
+    },
+  },
+  {
+    id: "visible-after",
+    source: "Editor chat: switching the visible board must also switch the answer",
+    graph: "none",
+    visibleCode: "R-218",
+    input: (assistant) => visibleTask(assistant, "after"),
   },
   {
     id: "question-control",
