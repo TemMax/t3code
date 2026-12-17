@@ -1,7 +1,7 @@
 name: Fork release
 
 # TemMax/t3code only: manual desktop release on free GitHub runners.
-# macOS arm64 is Developer ID signed and notarized; Windows x64 is unsigned.
+# macOS arm64 is Developer ID signed and notarized. Windows and Linux are unsigned.
 # The GitHub release it publishes is the desktop auto-update feed.
 
 on:
@@ -11,6 +11,10 @@ on:
         description: Upstream version (0.1.7), or fork build ahead of the next upstream release (0.1.7-fork.1)
         required: true
         type: string
+      linux_only:
+        description: Build Linux artifacts from the existing version tag without publishing or announcing
+        type: boolean
+        default: false
       mobile:
         description: Mobile releases to wait for before posting to Telegram (start these separately)
         type: choice
@@ -37,7 +41,7 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.label }}
-    if: github.repository == 'TemMax/t3code'
+    if: github.repository == 'TemMax/t3code' && !inputs.linux_only
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -57,7 +61,8 @@ jobs:
             arch: x64
             rust_target: x86_64-pc-windows-msvc
     steps:
-      - name: Validate version
+      - &validate-version
+        name: Validate version
         shell: bash
         run: |
           # X.Y.Z-fork.N sorts after X.Y.(Z-1) and before upstream X.Y.Z, so updates flow both ways.
@@ -66,29 +71,39 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.linux_only && format('refs/tags/v{0}', inputs.version) || github.sha }}
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Rust
+      - &setup-rust
+        name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
 
-      - name: Setup dependencies
+      - &setup-dependencies
+        name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
 
-      - name: Align package versions and app id
+      - &align-version
+        name: Align package versions and app id
         shell: bash
         run: |
           node scripts/update-release-package-versions.ts "$VERSION"
           sed -i.bak "s/^const DESKTOP_APP_ID = \"com\.t3tools\.t3code\";/const DESKTOP_APP_ID = \"$FORK_APP_ID\";/" scripts/build-desktop-artifact.ts
           rm scripts/build-desktop-artifact.ts.bak
           grep -q "^const DESKTOP_APP_ID = \"$FORK_APP_ID\";" scripts/build-desktop-artifact.ts
+
+      - name: Allow the Windows compile cache
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
           # Upstream cross-builds Windows on Linux, which skips the 13-file server compile cache.
           # Native Windows runners generate it, so the fork needs room above upstream's limit.
           sed -i.bak "s/^export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;/export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 200;/" scripts/build-desktop-artifact.ts
@@ -178,7 +193,8 @@ jobs:
           done
           ls -la release-publish
 
-      - name: Upload build artifacts
+      - &upload
+        name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
@@ -186,9 +202,71 @@ jobs:
           if-no-files-found: error
           compression-level: 1
 
+  # node-pty builds from source on Linux. Package and launch each app on its own architecture.
+  linux:
+    name: Build Linux ${{ matrix.arch }}
+    if: github.repository == 'TemMax/t3code'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+            arch: x64
+            rust_target: x86_64-unknown-linux-gnu
+            appimage: T3-Code-x86_64.AppImage
+            manifest: latest-linux.yml
+          - platform: linux
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-linux-gnu
+            appimage: T3-Code-arm64.AppImage
+            manifest: latest-linux-arm64.yml
+    steps:
+      - *validate-version
+      - *checkout
+      - *setup-rust
+      - *setup-dependencies
+      - *align-version
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsecret-1-dev imagemagick \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xvfb xauth
+
+      - name: Build AppImage and Debian package
+        run: |
+          vp run dist:desktop:artifact --platform linux --target AppImage \
+            --arch "${{ matrix.arch }}" --build-version "$VERSION" --verbose
+
+      - name: Verify Linux packages and launch the app
+        shell: bash
+        run: |
+          arch="$(dpkg --print-architecture)"
+          deb="T3-Code-$VERSION-$arch.deb"
+          image="${{ matrix.appimage }}"
+          manifest="release/${{ matrix.manifest }}"
+          test "$(dpkg-deb --field "release/$deb" Architecture)" = "$arch"
+          grep -Fq "url: $image" "$manifest"
+          grep -Fq "url: $deb" "$manifest"
+          chmod +x "release/$image"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/release/$image" --appimage-extract >/dev/null)
+          xvfb-run -a node scripts/smoke-desktop-app.ts \
+            --executable "$RUNNER_TEMP/squashfs-root/t3code" --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
+
+          mkdir release-publish
+          shopt -s nullglob
+          cp "release/$image" "release/$deb" "$manifest" release/*.blockmap release-publish/
+
+      - *upload
+
   release:
     name: Publish GitHub release
-    needs: build
+    needs: [build, linux]
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

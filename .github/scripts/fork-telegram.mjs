@@ -54,6 +54,19 @@ export function prepare(tag, latest, releases, readNotes, testFlightUrl) {
     download(latest, "macOS · Apple silicon", "T3-Code-" + version + "-arm64.dmg"),
     download(latest, "Windows x64", "T3-Code-" + version + "-x64.exe"),
   ];
+  // Releases from before the Linux builds can still be previewed.
+  const linux = latest.assets.some((asset) => asset.name === "latest-linux.yml")
+    ? [
+        [
+          download(latest, "AppImage x64", "T3-Code-x86_64.AppImage"),
+          download(latest, "AppImage ARM64", "T3-Code-arm64.AppImage"),
+        ],
+        [
+          download(latest, "Linux x64 · .deb", "T3-Code-" + version + "-amd64.deb"),
+          download(latest, "Linux ARM64 · .deb", "T3-Code-" + version + "-arm64.deb"),
+        ],
+      ]
+    : [];
   const android = androidFor(latest, releases);
   const mobile = [{ text: "iOS (TestFlight)", url: testFlightUrl }];
   if (android) {
@@ -66,7 +79,7 @@ export function prepare(tag, latest, releases, readNotes, testFlightUrl) {
       url: "https://github.com/pingdotgg/t3code/releases/tag/" + tag,
     });
   }
-  const rows = [desktop, mobile, links];
+  const rows = [desktop, ...linux, mobile, links];
   const heading = "# " + title + "\n\n" + body;
   const preview = [
     heading,

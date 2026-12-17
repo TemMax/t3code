@@ -12,8 +12,9 @@ identify the commits. A local tag with the same name can point to upstream.
   Add `## 🛠️ In this fork` only if this build also has new fork changes.
 
 Use paragraphs, bullets and **bold**. Leave out the title, HTML and download links. The job
-adds links for macOS, Windows, iOS (TestFlight), GitHub and, on merges, the full upstream
-notes. It adds an APK only when a published Android build matches the desktop commit.
+adds links for macOS, Windows, Linux (AppImage and `.deb` for x64 and ARM64), iOS
+(TestFlight), GitHub and, on merges, the full upstream notes. It adds an APK only when
+a published Android build matches the desktop commit.
 
 Every announcement uses the Friends group's public TestFlight invitation, even when the
 iOS build ships separately. If the link changes, update the repository's Actions variable
@@ -22,8 +23,8 @@ again. The link appears in the public run summary.
 
 ## Automatic posting
 
-Start **Fork release** on `main`. By default the post waits for macOS, Windows, Android
-and iOS. Choose `android`, `ios` or `none` under **mobile** if only one mobile build or
+Start **Fork release** on `main`. By default the post waits for macOS, Windows, Linux,
+Android and iOS. Choose `android`, `ios` or `none` under **mobile** if only one mobile build or
 neither is planned. The selection controls what Telegram waits for. Start each planned
 mobile release separately, using the same commit as the desktop release.
 
@@ -39,6 +40,11 @@ a post. The job considers only the latest release. Replacing assets or publishin
 mobile build on its own does not create another announcement.
 
 ## Preview and recovery
+
+To build Linux packages for an existing release, select **linux_only** in **Fork release**
+and enter the version without the `v`. This builds the tagged source on both architectures
+and leaves the packages and update manifests in the run's artifacts. It skips publishing
+and queues no announcement. Upload only missing files to the matching release.
 
 Run **Fork Telegram** manually on `main` with the latest stable desktop tag including its
 `v`. Optionally enter an iOS build number to check Friends access. The public run summary
