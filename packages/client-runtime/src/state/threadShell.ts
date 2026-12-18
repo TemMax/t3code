@@ -12,6 +12,7 @@ import type {
 import {
   isListedThreadLineage,
   isProviderNativeSubagentThread,
+  teamFlowStepParentThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -209,14 +210,23 @@ const rolledUpRequest = (
     ? "user_only_input"
     : request;
 
-/** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
-function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  if (thread.lineage.sideChat !== true) return null;
+/** The thread that shows what a side chat or a team flow step asks its user. */
+const directParentId = (thread: OrchestrationV2ThreadShell) =>
+  thread.lineage.sideChat === true
+    ? thread.lineage.parentThreadId
+    : teamFlowStepParentThreadId(thread);
+
+/**
+ * A side chat and a team flow step ask their user directly: no agent above them answers, so
+ * questions roll up to the parent as well as approvals.
+ */
+function directRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+  if (thread.lineage.sideChat !== true && teamFlowStepParentThreadId(thread) === null) return null;
   return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
-  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
+  subagentRequest(thread) !== null || directRequest(thread) !== null;
 
 /**
  * The threads to flag for a subagent's live approval, up its
@@ -246,18 +256,21 @@ export function pendingSubagentRequestsByThread(
       parentId =
         parent?.lineage.relationshipToParent === "subagent" || parent?.lineage.sideChat === true
           ? parent.lineage.parentThreadId
-          : null;
+          : parent === undefined
+            ? null
+            : teamFlowStepParentThreadId(parent);
     }
   };
   for (const child of threads) {
-    const parentId = child.lineage.parentThreadId;
-    if (child.lineage.sideChat === true) {
-      const request = sideChatRequest(child);
-      if (parentId !== null && request !== null) {
-        requests.set(parentId, stronger(requests.get(parentId), request));
+    const askedOn = directParentId(child);
+    if (child.lineage.sideChat === true || askedOn !== null) {
+      const direct = directRequest(child);
+      if (askedOn !== null && direct !== null) {
+        requests.set(askedOn, stronger(requests.get(askedOn), direct));
       }
       continue;
     }
+    const parentId = child.lineage.parentThreadId;
     if (child.lineage.relationshipToParent !== "subagent") continue;
     const request = rolledUpRequest(child, subagentRequest(child));
     if (request === null) continue;
@@ -749,6 +762,11 @@ export function createEnvironmentThreadShellAtoms(input: {
             addChild({ environmentId, threadId: parent }, environmentId, thread);
           } else if (thread.delegatedFrom !== undefined) {
             addChild(thread.delegatedFrom, environmentId, thread);
+          } else {
+            const flowParent = teamFlowStepParentThreadId(thread);
+            if (flowParent !== null) {
+              addChild({ environmentId, threadId: flowParent }, environmentId, thread);
+            }
           }
         }
       }

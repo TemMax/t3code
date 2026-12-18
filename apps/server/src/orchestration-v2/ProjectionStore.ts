@@ -1551,6 +1551,7 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "activeRunId"
     | "latestRunId"
     | "hasActionableProposedPlan"
+    | "workflowRun"
   >;
 
 type ShellThreadRow = {

@@ -96,6 +96,7 @@ import { shellEnvironment } from "../../state/shell.ts";
 import { resumeThreadRun, stopThread, useThreadRunControls } from "../../state/threadRun.ts";
 import { type PendingThreadMessage, threadPendingMessageAtom } from "../../state/threadOutbox.ts";
 import {
+  childThreadQuestionsAtom,
   composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
@@ -134,6 +135,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
+import { ChildThreadCards } from "./ChildThreadCards.tsx";
 import { Composer, insertComposerCitation } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
@@ -162,6 +164,7 @@ import {
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { TeamFlowRunPanel } from "./TeamFlowRunPanel.tsx";
 import { useTeamFlowStatusContext } from "../../state/teamFlows.ts";
+import { teamFlowStepThreadName } from "@t3tools/client-runtime/team-flows";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -422,7 +425,12 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const approval = requests?.approvals[0] ?? null;
-  const userInput = requests?.userInputs[0] ?? null;
+  // A team flow step asks through this thread while it has no request of its own.
+  const childQuestions = useAtomValue(childThreadQuestionsAtom(threadRef));
+  const ownUserInput = requests?.userInputs[0] ?? null;
+  const childUserInput =
+    approval === null && ownUserInput === null ? (childQuestions?.userInputs[0] ?? null) : null;
+  const userInput = ownUserInput ?? childUserInput;
   const runControls = useThreadRunControls(threadRef);
   const [feedCache] = useState(createThreadFeedCache);
   const [foldExpansionState, setFoldExpansionState] = useState(INITIAL_RUN_FOLD_EXPANSION_STATE);
@@ -1678,6 +1686,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                     />
                   ) : null}
                   <ChildThreadApprovals threadRef={threadRef} />
+                  <ChildThreadCards
+                    threadRef={threadRef}
+                    runs={projection?.runs}
+                    graph={teamFlowStatus?.graph}
+                  />
                   <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
                   <ThreadSideChatsRow environmentId={environmentId} threadId={threadId} />
                   <TeamFlowRunPanel
@@ -1712,7 +1725,20 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   ) : userInput ? (
                     <PendingUserInputCard
                       key={userInput.requestId}
-                      threadRef={threadRef}
+                      threadRef={
+                        childUserInput !== null && childQuestions !== null
+                          ? childQuestions.thread
+                          : threadRef
+                      }
+                      from={
+                        childUserInput !== null && childQuestions !== null
+                          ? (teamFlowStepThreadName(
+                              projection?.runs ?? [],
+                              childQuestions.thread.threadId,
+                              teamFlowStatus?.graph,
+                            ) ?? childQuestions.title)
+                          : undefined
+                      }
                       request={userInput}
                       canOperate={canOperate}
                       onStop={runControls.interruptibleRunId === null ? null : stop}

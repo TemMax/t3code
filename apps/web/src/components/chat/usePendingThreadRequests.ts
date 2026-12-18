@@ -15,6 +15,7 @@ import {
   derivePendingThreadRequests,
   seedUserInputDraftAnswers,
   userInputDraftKey,
+  type ChildThreadQuestions,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
@@ -281,6 +282,8 @@ export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
   readonly serverProjection: ThreadStructure | null;
+  /** What a team flow step asks, answered here while the thread has no request of its own. */
+  readonly childQuestions: ChildThreadQuestions | null;
   readonly supportsQuestionAttachments: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly setComposerDraftPrompt: (target: ScopedThreadRef | DraftId, prompt: string) => void;
@@ -292,6 +295,7 @@ export function usePendingThreadRequests(input: {
     environmentId,
     activeThreadId,
     serverProjection,
+    childQuestions,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -329,10 +333,21 @@ export function usePendingThreadRequests(input: {
   >([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
-  const pendingRequests =
+  const ownRequests =
     serverProjection !== null && serverProjection.thread.id === activeThreadId
       ? derivePendingThreadRequests(serverProjection)
       : NO_PENDING_REQUESTS;
+  const asksFromChild =
+    childQuestions !== null &&
+    activeThreadId !== null &&
+    childQuestions.thread.environmentId === environmentId &&
+    ownRequests.approvals.length === 0 &&
+    ownRequests.userInputs.length === 0;
+  const pendingRequests = asksFromChild
+    ? { approvals: ownRequests.approvals, userInputs: childQuestions.userInputs }
+    : ownRequests;
+  // Answers and their drafts belong to the thread that asked; errors and the composer stay here.
+  const questionThreadId = asksFromChild ? childQuestions.thread.threadId : activeThreadId;
   // The projection changes on every streamed event, so shared empties keep the
   // composer and approval panel from re-rendering while nothing is pending.
   const pendingApprovals =
@@ -346,12 +361,12 @@ export function usePendingThreadRequests(input: {
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const activePendingRequestKey = userInputDraftKey(
     environmentId,
-    activeThreadId,
+    questionThreadId,
     activePendingUserInput?.requestId,
   );
   const draftScope = {
     environmentId,
-    activeThreadId,
+    activeThreadId: questionThreadId,
     activePendingUserInput,
     supportsQuestionAttachments,
   };
@@ -402,14 +417,18 @@ export function usePendingThreadRequests(input: {
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    if (
+      !activeThreadId ||
+      !questionThreadId ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
       return;
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
-    const responseKey = JSON.stringify([environmentId, activeThreadId, requestId]);
+    const responseKey = JSON.stringify([environmentId, questionThreadId, requestId]);
     if (userInputResponsesInFlight.current.has(responseKey)) return;
     userInputResponsesInFlight.current.add(responseKey);
-    const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
+    const answerDraftKey = userInputDraftKey(environmentId, questionThreadId, requestId);
     const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
     setRespondingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
@@ -421,7 +440,7 @@ export function usePendingThreadRequests(input: {
       const questionDrafts = pendingInput.questions.map((question) => {
         const target = questionAttachmentDraftId(
           environmentId,
-          activeThreadId,
+          questionThreadId,
           requestId,
           question.id,
         );
@@ -486,7 +505,7 @@ export function usePendingThreadRequests(input: {
       const result = await respondToThreadUserInput({
         environmentId,
         input: {
-          threadId: activeThreadId,
+          threadId: questionThreadId,
           requestId,
           answers: providerAnswers,
           ...(attachmentsByQuestionId.size > 0
@@ -510,14 +529,14 @@ export function usePendingThreadRequests(input: {
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
-    if (!activeThreadId) return;
+    if (!activeThreadId || !questionThreadId) return;
 
     setRespondingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
     const result = await dismissThreadUserInput({
       environmentId,
-      input: { threadId: activeThreadId, requestId },
+      input: { threadId: questionThreadId, requestId },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -552,10 +571,10 @@ export function usePendingThreadRequests(input: {
     const currentPrompt =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
     const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(currentPrompt, displacedAnswer);
-    const questionTarget = activeThreadId
+    const questionTarget = questionThreadId
       ? questionAttachmentDraftId(
           environmentId,
-          activeThreadId,
+          questionThreadId,
           activePendingUserInput.requestId,
           questionId,
         )
@@ -657,10 +676,15 @@ export function usePendingThreadRequests(input: {
       later,
     );
     if (nextPrompt !== currentPrompt) setComposerDraftPrompt(composerDraftTarget, nextPrompt);
-    if (activeThreadId && activePendingUserInput && displaced.attachmentIds.length > 0) {
+    if (
+      activeThreadId &&
+      questionThreadId &&
+      activePendingUserInput &&
+      displaced.attachmentIds.length > 0
+    ) {
       const questionTarget = questionAttachmentDraftId(
         environmentId,
-        activeThreadId,
+        questionThreadId,
         activePendingUserInput.requestId,
         questionId,
       );
@@ -693,10 +717,10 @@ export function usePendingThreadRequests(input: {
     if (!activePendingProgress) return;
     if (activePendingProgress.isLastQuestion) {
       if (
-        activeThreadId &&
+        questionThreadId &&
         hasActiveVoiceInputForQuestionRequest(
           environmentId,
-          activeThreadId,
+          questionThreadId,
           activePendingUserInput.requestId,
           activePendingUserInput.questions,
         )
@@ -727,6 +751,8 @@ export function usePendingThreadRequests(input: {
   return {
     pendingApprovals,
     pendingUserInputs,
+    questionThreadId,
+    questionFrom: asksFromChild ? childQuestions : null,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,

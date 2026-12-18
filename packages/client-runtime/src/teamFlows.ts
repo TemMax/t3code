@@ -456,6 +456,33 @@ export function teamFlowStatusSource(runs: ReadonlyArray<RunFields>): {
       };
 }
 
+// The agent and its step, by the names the pinned graph gives them.
+function stepName(step: TeamFlowStepProgress, graph: TeamFlow | null): string {
+  const node =
+    graph === null
+      ? undefined
+      : teamFlowStepNode(graph, { nodeId: step.nodeId, subflowPath: step.subflowPath ?? [] });
+  const name = node?.name ?? step.nodeId;
+  const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId)?.name;
+  return agent === undefined || agent === name ? name : `${agent} · ${name}`;
+}
+
+/** Who asks from a step's thread, named as the status row names it; undefined for another thread. */
+export function teamFlowStepThreadName(
+  runs: ReadonlyArray<RunFields>,
+  threadId: ThreadId,
+  graph: TeamFlow | null | undefined,
+): string | undefined {
+  let latest: { readonly ordinal: number; readonly step: TeamFlowStepProgress } | undefined;
+  for (const run of runs) {
+    const step = run.teamFlow?.steps.findLast((candidate) => candidate.threadId === threadId);
+    if (step !== undefined && (latest === undefined || run.ordinal > latest.ordinal)) {
+      latest = { ordinal: run.ordinal, step };
+    }
+  }
+  return latest === undefined ? undefined : stepName(latest.step, graph ?? null);
+}
+
 /**
  * What a team flow run is doing, for the chat's status row: who works on which step, with that
  * agent's own report when one step works alone. Null once the run ended.
@@ -466,15 +493,7 @@ export function teamFlowStatusLabel(
 ): string | Msg | null {
   if (ENDED_FLOWS.has(progress.status)) return null;
   const graph = context.graph ?? null;
-  const name = (step: TeamFlowStepProgress) => {
-    const node =
-      graph === null
-        ? undefined
-        : teamFlowStepNode(graph, { nodeId: step.nodeId, subflowPath: step.subflowPath ?? [] });
-    const stepName = node?.name ?? step.nodeId;
-    const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId)?.name;
-    return agent === undefined || agent === stepName ? stepName : `${agent} · ${stepName}`;
-  };
+  const name = (step: TeamFlowStepProgress) => stepName(step, graph);
   if (progress.status === "waiting-approval") {
     const step = progress.steps.findLast((candidate) => candidate.status === "waiting-approval");
     return step === undefined

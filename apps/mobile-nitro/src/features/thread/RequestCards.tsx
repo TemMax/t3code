@@ -363,6 +363,8 @@ function ApprovalTextScroll(props: { readonly text: string }) {
 export function PendingUserInputCard(props: {
   readonly threadRef: ScopedThreadRef;
   readonly request: ThreadPendingUserInput;
+  /** Who asks, when it is not this thread's own agent. */
+  readonly from?: string | undefined;
   readonly canOperate: boolean;
   /** Present while a run can be stopped; the card's Stop stands in for the composer's. */
   readonly onStop: (() => void) | null;
@@ -425,6 +427,11 @@ export function PendingUserInputCard(props: {
 
   return (
     <ScreenBoundCard>
+      {props.from === undefined ? null : (
+        <Text fontSize={13} fontWeight="bold" color={theme.foreground}>
+          {props.from}
+        </Text>
+      )}
       {canRespond ? null : (
         <Text fontSize={14} lineHeight={20} color={theme.muted}>
           {m(NO_LONGER_AVAILABLE)}

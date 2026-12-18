@@ -9,7 +9,11 @@ import {
   convertPastedImagesToAttachments,
   type ComposerMediaSource,
 } from "../../lib/composerImages";
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type UserInputQuestion } from "@t3tools/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  type ThreadId,
+  type UserInputQuestion,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -35,6 +39,8 @@ import {
 } from "../../state/question-attachment-preparation";
 
 export function QuestionAttachments(props: {
+  /** The thread that asked: the selected one, or a team flow step asking through it. */
+  threadId: ThreadId;
   requestId: string;
   question: UserInputQuestion;
   questions: ReadonlyArray<UserInputQuestion>;
@@ -90,7 +96,7 @@ export function QuestionAttachments(props: {
     const otherCount = props.questions.reduce((count, question) => {
       const target = questionAttachmentDraftKey(
         selectedThread.environmentId,
-        selectedThread.id,
+        props.threadId,
         props.requestId,
         question.id,
       );
@@ -105,7 +111,7 @@ export function QuestionAttachments(props: {
     if (!selectedThread || props.disabled || !configs.get(selectedThread.environmentId)) return;
     const key = questionAttachmentDraftKey(
       selectedThread.environmentId,
-      selectedThread.id,
+      props.threadId,
       props.requestId,
       props.question.id,
     );
@@ -130,7 +136,8 @@ export function QuestionAttachments(props: {
       .finally(preparation.finish);
   });
   if (!selectedThread || props.question.allowCustomAnswer === false) return null;
-  const { environmentId, id: threadId } = selectedThread;
+  const { environmentId } = selectedThread;
+  const { threadId } = props;
   const capabilities = configs.get(environmentId)?.environment.capabilities;
   const canAttach = capabilities !== undefined;
   const key = questionAttachmentDraftKey(

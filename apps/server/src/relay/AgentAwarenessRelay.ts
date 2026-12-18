@@ -1,6 +1,7 @@
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
   isListedThreadLineage,
+  teamFlowStepParentThreadId,
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
@@ -848,11 +849,16 @@ export const make = Effect.gen(function* () {
   const findTopLevelThreadId = Effect.fnUntraced(function* (child: AgentAwarenessThread) {
     const seen = new Set<ThreadId>([child.id]);
     let current: AgentAwarenessThread | null = child;
-    while (
-      current?.lineage.relationshipToParent === "subagent" ||
-      current?.lineage.sideChat === true
-    ) {
-      const parentId: ThreadId | null = current.lineage.parentThreadId;
+    while (current !== null) {
+      const flowParentId = teamFlowStepParentThreadId(current);
+      if (
+        flowParentId === null &&
+        current.lineage.relationshipToParent !== "subagent" &&
+        current.lineage.sideChat !== true
+      ) {
+        break;
+      }
+      const parentId: ThreadId | null = flowParentId ?? current.lineage.parentThreadId;
       if (parentId === null || seen.has(parentId)) return null;
       seen.add(parentId);
       current = yield* readAwarenessThread(parentId);

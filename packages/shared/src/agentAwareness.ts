@@ -4,6 +4,7 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
   type Project,
+  teamFlowStepParentThreadId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -41,9 +42,10 @@ export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
   item.type === "secret_request" || item.type === "link_request" || item.type === "user_message";
 
 /**
- * What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. The
- * coordinator answers child questions, but not user-only cards. A wait only the user can end
- * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
+ * What a T3 subagent, side chat or team flow step waits on the user for, keyed so each wait
+ * alerts once. The coordinator answers a subagent's questions, but not user-only cards; a team
+ * flow step has no coordinator, so its questions wait on the user too. A wait only the user can
+ * end has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
  */
 export function subagentUserWait(
   thread: Pick<
@@ -53,17 +55,19 @@ export function subagentUserWait(
     | "lineage"
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
+    | "workflowRun"
   >,
 ): { readonly id: string; readonly waitsForInput: boolean } | null {
   const subagent =
     thread.lineage.relationshipToParent === "subagent" && !isProviderNativeSubagentThread(thread);
-  if (!subagent && thread.lineage.sideChat !== true) return null;
+  const flowStep = teamFlowStepParentThreadId(thread) !== null;
+  if (!subagent && !flowStep && thread.lineage.sideChat !== true) return null;
   const request = thread.pendingRuntimeRequest;
   if (
-    subagent &&
+    (subagent || flowStep) &&
     request !== null &&
     request.kind !== "auth_refresh" &&
-    (request.kind !== "user_input" || request.userOnly === true) &&
+    (flowStep || request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
     thread.activityRunStatus != null
   ) {

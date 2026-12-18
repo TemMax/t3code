@@ -46,20 +46,11 @@ export function acceptedTeamFlow(input: {
   return { pick, ...parsed };
 }
 
-/** The workflow name a team flow step's thread carries in its `workflowRun`. */
-export const TEAM_FLOW_WORKFLOW = "team-flow";
-
-/** `workflowRun.step` of a step's thread: the parent thread and the agent the thread runs. */
-export const teamFlowStepOrigin = (parentThreadId: string, agentId: string) =>
-  `${parentThreadId}|${agentId}`;
-
-export function parseTeamFlowStepOrigin(
-  step: string,
-): { readonly parentThreadId: string; readonly agentId: string } | undefined {
-  const at = step.lastIndexOf("|");
-  if (at <= 0 || at === step.length - 1) return undefined;
-  return { parentThreadId: step.slice(0, at), agentId: step.slice(at + 1) };
-}
+export {
+  parseTeamFlowStepOrigin,
+  TEAM_FLOW_WORKFLOW,
+  teamFlowStepOrigin,
+} from "@t3tools/contracts";
 
 /** What a step's agent is told privately: its instructions from the pinned graph. */
 export function teamFlowMemberContext(

@@ -42,6 +42,8 @@ vi.mock("@t3tools/client-runtime/state/shell", () => ({
 }));
 vi.mock("@t3tools/client-runtime/state/thread-requests", () => ({
   createChildThreadApprovalsAtom: () => () => null,
+  createChildThreadCardsAtom: () => () => null,
+  createChildThreadQuestionsAtom: () => () => null,
 }));
 vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),

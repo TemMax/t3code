@@ -2,6 +2,7 @@ import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { ChildThreadCards } from "./chat/ChildThreadCards";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -317,10 +318,13 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import {
+  childThreadCardsAtom,
+  childThreadQuestionsAtom,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
 } from "../state/threads";
+import { teamFlowStepThreadName } from "@t3tools/client-runtime/team-flows";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -1721,9 +1725,12 @@ export default function ChatView(props: ChatViewProps) {
     setLocalServerErrorsByThreadKey,
     setLocalDraftErrorsByDraftId,
   });
+  const childQuestions = useAtomValue(childThreadQuestionsAtom(activeThreadRef));
+  const hasChildThreadCards = useAtomValue(childThreadCardsAtom(activeThreadRef)).length > 0;
   const {
     pendingApprovals,
     pendingUserInputs,
+    questionFrom,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,
@@ -1739,6 +1746,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     activeThreadId,
     serverProjection,
+    childQuestions,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -1746,6 +1754,18 @@ export default function ChatView(props: ChatViewProps) {
     composerRef,
     setThreadError,
   });
+  const composerQuestionFrom =
+    questionFrom === null
+      ? null
+      : {
+          threadId: questionFrom.thread.threadId,
+          name:
+            teamFlowStepThreadName(
+              serverProjection?.runs ?? [],
+              questionFrom.thread.threadId,
+              teamFlowStatus?.graph,
+            ) ?? questionFrom.title,
+        };
   const [heldApprovalRequestIds, setHeldApprovalRequestIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -4225,7 +4245,8 @@ export default function ChatView(props: ChatViewProps) {
                       ? "approval"
                       : activePendingUserInput !== null ||
                           // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
+                          activeThreadShell?.hasPendingUserInput === true ||
+                          hasChildThreadCards
                         ? "input"
                         : null
                   }
@@ -4373,6 +4394,11 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    <ChildThreadCards
+                      threadRef={activeThreadRef}
+                      runs={serverProjection?.runs}
+                      graph={teamFlowStatus?.graph}
+                    />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4498,6 +4524,7 @@ export default function ChatView(props: ChatViewProps) {
                                 pendingApprovals={pendingApprovals}
                                 onHeldRequestIdsChange={onHeldRequestIdsChange}
                                 pendingUserInputs={pendingUserInputs}
+                                questionFrom={composerQuestionFrom}
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
