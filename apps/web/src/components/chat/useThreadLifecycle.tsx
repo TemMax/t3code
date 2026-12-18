@@ -88,7 +88,7 @@ import { useForceStopThread } from "./useForceStopThread";
 import { useAtomValue } from "@effect/atom-react";
 import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
 import { Atom } from "effect/reactivity";
-import { environmentThreadDetails } from "../../state/threads";
+import { childThreadCardsAtom, environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
@@ -549,9 +549,22 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
   const childThreadInputs = useChildThreadInputs(activeThreadRef);
+  // A child whose card is answered above the composer needs no link to its thread.
+  const childThreadCards = useAtomValue(childThreadCardsAtom(activeThreadRef));
   const childInputNow = childInputNowItem(
     {
-      childThreadInputs,
+      childThreadInputs:
+        childThreadCards.length === 0
+          ? childThreadInputs
+          : childThreadInputs.filter(
+              (child) =>
+                child.hasPendingApprovals ||
+                !childThreadCards.some(
+                  (card) =>
+                    card.thread.threadId === child.id &&
+                    card.thread.environmentId === child.environmentId,
+                ),
+            ),
       parentAwaitingUser: Boolean(
         activePendingApproval || activePendingUserInput || activeThreadShell?.hasPendingUserInput,
       ),

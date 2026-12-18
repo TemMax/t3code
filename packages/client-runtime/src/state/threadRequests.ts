@@ -4,6 +4,7 @@ import type {
   ThreadId,
   OrchestrationV2ThreadProjection,
   OrchestrationV2RuntimeRequest,
+  OrchestrationV2TurnItem,
   OrchestrationV2UserInputQuestion,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
@@ -12,7 +13,7 @@ import type {
   ProviderRequestKind,
   RuntimeRequestId,
 } from "@t3tools/contracts";
-import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
+import { isTeamFlowApprovalRequestId, teamFlowStepParentThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -672,5 +673,125 @@ export function createChildThreadApprovalsAtom(input: {
     });
   });
   const empty = Atom.make<ReadonlyArray<ChildThreadApproval>>([]);
+  return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
+}
+
+/** A question a team flow step asks. No agent stands above the step, so its parent thread shows it. */
+export interface ChildThreadQuestions {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+  readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
+}
+
+export function createChildThreadQuestionsAtom(input: {
+  readonly childThreadInputsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
+}) {
+  const family = Atom.family((key: string) => {
+    let previous: ChildThreadQuestions | null = null;
+    return Atom.make((get) => {
+      let next: ChildThreadQuestions | null = null;
+      for (const child of get(input.childThreadInputsAtom(parseThreadKey(key)))) {
+        if (!child.hasPendingUserInput || teamFlowStepParentThreadId(child) === null) continue;
+        const thread = { environmentId: child.environmentId, threadId: child.id };
+        const userInputs = get(input.pendingRequestsAtom(thread))?.userInputs ?? [];
+        if (userInputs.length === 0) continue;
+        next = { thread, title: child.title, userInputs };
+        break;
+      }
+      if (
+        next === null ||
+        previous === null ||
+        previous.userInputs !== next.userInputs ||
+        previous.title !== next.title ||
+        threadKey(previous.thread) !== threadKey(next.thread)
+      ) {
+        previous = next;
+      }
+      return previous;
+    });
+  });
+  const empty = Atom.make<ChildThreadQuestions | null>(null);
+  return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
+}
+
+/** A secret or a link an agent waits for: a card only the user can answer. */
+export type PendingUserCard = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "secret_request" | "link_request" }
+>;
+
+const isPendingUserCard = (item: OrchestrationV2TurnItem): item is PendingUserCard =>
+  (item.type === "secret_request" && item.secretStatus === "pending") ||
+  (item.type === "link_request" && item.linkStatus === "pending");
+
+/**
+ * The cards a thread still waits on. A link card stays pending in the transcript after a later
+ * run completed past it; the server stops counting it then, and so does this.
+ */
+export function pendingUserCardsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+): ReadonlyArray<PendingUserCard> {
+  const cards = projection.turnItems.filter(isPendingUserCard);
+  if (!cards.some((item) => item.type === "link_request")) return cards;
+  let movedOnAt = Number.NEGATIVE_INFINITY;
+  for (const run of projection.runs) {
+    if (run.status === "completed") {
+      movedOnAt = Math.max(movedOnAt, DateTime.toEpochMillis(run.requestedAt));
+    }
+  }
+  return cards.filter(
+    (item) =>
+      item.type !== "link_request" ||
+      movedOnAt <= DateTime.toEpochMillis(item.startedAt ?? item.updatedAt),
+  );
+}
+
+export interface ChildThreadCard {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+  readonly item: PendingUserCard;
+}
+
+/** The cards a thread's hidden children wait on. A side chat shows its own beside the thread. */
+export function createChildThreadCardsAtom(input: {
+  readonly childThreadInputsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly pendingUserCardsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<PendingUserCard>>;
+}) {
+  const family = Atom.family((key: string) => {
+    let previous: ReadonlyArray<ChildThreadCard> = [];
+    return Atom.make((get) => {
+      const next = get(input.childThreadInputsAtom(parseThreadKey(key))).flatMap((child) => {
+        if (!child.hasPendingUserInput || child.lineage.sideChat === true) return [];
+        const thread = { environmentId: child.environmentId, threadId: child.id };
+        return get(input.pendingUserCardsAtom(thread)).map((item) => ({
+          thread,
+          title: child.title,
+          item,
+        }));
+      });
+      if (
+        next.length !== previous.length ||
+        next.some((entry, index) => {
+          const old = previous[index]!;
+          return (
+            old.item !== entry.item ||
+            old.title !== entry.title ||
+            threadKey(old.thread) !== threadKey(entry.thread)
+          );
+        })
+      ) {
+        previous = next;
+      }
+      return previous;
+    });
+  });
+  const empty = Atom.make<ReadonlyArray<ChildThreadCard>>([]);
   return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
 }

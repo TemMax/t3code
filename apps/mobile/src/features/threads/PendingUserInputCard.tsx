@@ -45,6 +45,8 @@ export interface PendingUserInputCardProps {
   readonly workspaceRoot: string | null;
   readonly canOperateThread: boolean;
   readonly pendingUserInput: PendingUserInput;
+  /** Who asks, when it is not this thread's own agent. */
+  readonly from?: string | undefined;
   readonly maxHeight: DerivedValue<number>;
   readonly collapsed: boolean;
   readonly onToggleCollapsed: () => void;
@@ -251,6 +253,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
+        {props.from === undefined ? null : (
+          <Text className="font-t3-bold text-sm text-foreground">{props.from}</Text>
+        )}
         {!canRespond ? (
           <Text className="font-sans text-sm leading-5 text-foreground-muted">
             <T>
@@ -364,6 +369,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               {question.allowCustomAnswer !== false ? (
                 <QuestionAttachments
                   key={`${props.pendingUserInput.requestId}:${question.id}`}
+                  threadId={props.threadId}
                   requestId={props.pendingUserInput.requestId}
                   question={question}
                   questions={props.pendingUserInput.questions}

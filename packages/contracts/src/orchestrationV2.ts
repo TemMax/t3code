@@ -295,6 +295,37 @@ export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage):
   lineage.workflowStep !== true &&
   lineage.teamEditor !== true;
 
+/** The workflow name a team flow step's thread carries in its `workflowRun`. */
+export const TEAM_FLOW_WORKFLOW = "team-flow";
+
+/** `workflowRun.step` of a step's thread: the parent thread and the agent the thread runs. */
+export const teamFlowStepOrigin = (parentThreadId: string, agentId: string) =>
+  `${parentThreadId}|${agentId}`;
+
+export function parseTeamFlowStepOrigin(
+  step: string,
+): { readonly parentThreadId: string; readonly agentId: string } | undefined {
+  const at = step.lastIndexOf("|");
+  if (at <= 0 || at === step.length - 1) return undefined;
+  return { parentThreadId: step.slice(0, at), agentId: step.slice(at + 1) };
+}
+
+/**
+ * The thread whose team flow run this thread is a step of, or null. The step's thread is hidden
+ * and no agent stands between it and the user, so what it asks is shown on that thread.
+ */
+export function teamFlowStepParentThreadId(thread: {
+  readonly workflowRun?:
+    | Pick<OrchestrationV2WorkflowOrigin, "workflow" | "step">
+    | null
+    | undefined;
+}): ThreadId | null {
+  const origin = thread.workflowRun;
+  if (origin == null || origin.workflow !== TEAM_FLOW_WORKFLOW) return null;
+  const parent = parseTeamFlowStepOrigin(origin.step)?.parentThreadId;
+  return parent === undefined ? null : ThreadId.make(parent);
+}
+
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",
   "provider_handoff",

@@ -27,6 +27,8 @@ import ChatMarkdown from "../ChatMarkdown";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
+  /** Who asks, when it is not this thread's own agent. */
+  from?: string | undefined;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled?: boolean;
@@ -41,6 +43,7 @@ interface PendingUserInputPanelProps {
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
   pendingUserInputs,
+  from,
   cwd,
   threadRef,
   disabled = false,
@@ -59,6 +62,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
     <ComposerPendingUserInputCard
       key={activePrompt.requestId}
       prompt={activePrompt}
+      from={from}
       cwd={cwd}
       threadRef={threadRef}
       disabled={disabled}
@@ -74,6 +78,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
 
 const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
   prompt,
+  from,
   cwd,
   threadRef,
   disabled,
@@ -85,6 +90,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onDismiss,
 }: {
   prompt: PendingUserInput;
+  from: string | undefined;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled: boolean;
@@ -248,6 +254,18 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         className="px-4 py-1.5"
       >
         <ComposerBanner.Content>
+          {from === undefined ? null : (
+            <>
+              <span
+                className="max-w-1/2 min-w-0 truncate font-medium"
+                dir={textDirection(from)}
+                data-pending-user-input-from
+              >
+                {from}
+              </span>
+              <ComposerBanner.Separator />
+            </>
+          )}
           <span
             className={cn(
               "min-w-0 text-muted-foreground",

@@ -1628,6 +1628,14 @@ function ThreadRouteContent(
         activePendingApprovals={requests.activePendingApprovals}
         respondingApprovalId={requests.respondingApprovalId}
         activePendingUserInput={requests.activePendingUserInput}
+        questionFrom={
+          requests.questionFrom === null
+            ? null
+            : {
+                threadId: requests.questionFrom.thread.threadId,
+                name: requests.questionFrom.title,
+              }
+        }
         activePendingUserInputDrafts={requests.activePendingUserInputDrafts}
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}

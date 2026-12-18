@@ -3,7 +3,9 @@ import {
   ProjectId,
   RunId,
   RuntimeRequestId,
+  TEAM_FLOW_WORKFLOW,
   ThreadId,
+  teamFlowStepOrigin,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
@@ -410,6 +412,63 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+    registry.dispose();
+  });
+
+  it("rolls a team flow step's questions and approvals up to the thread that runs the flow", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    // The flow's run keeps its thread working while a step asks.
+    const root = { ...v2ThreadShell, status: "running" as const };
+    const step = {
+      ...v2ThreadShell,
+      id: ThreadId.make("team-flow:step"),
+      title: "Lead",
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      latestRunId: RunId.make("step-run"),
+      workflowRun: {
+        environmentId,
+        runId: "flow-run",
+        workflow: TEAM_FLOW_WORKFLOW,
+        step: teamFlowStepOrigin(root.id, "lead"),
+      },
+      lineage: {
+        ...v2ThreadShell.lineage,
+        rootThreadId: ThreadId.make("team-flow:step"),
+        workflowStep: true,
+      },
+    };
+    const parentRef = { environmentId, threadId: root.id };
+    const parent = threads.threadShellAtom(parentRef);
+    const inputs = threads.childThreadInputsAtom(parentRef);
+    const disposeParent = registry.mount(parent);
+    const disposeInputs = registry.mount(inputs);
+    const ask = (pendingRuntimeRequest: OrchestrationV2ThreadShell["pendingRuntimeRequest"]) =>
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, { ...step, pendingRuntimeRequest }],
+      });
+    const request = { id: RuntimeRequestId.make("ask"), createdAt: v2Now };
+
+    // A secret card reaches the shell as a question only the user can answer.
+    ask({ ...request, kind: "user_input", blocking: true, userOnly: true });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
+    expect(resolveThreadListStatus(registry.get(parent)!)).toBe("input");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([step.id]);
+    expect(childThreadInputsTitle(registry.get(inputs))).toBe("Subagent needs input");
+
+    ask({ ...request, kind: "user_input" });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
+
+    ask({ ...request, kind: "command" });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(inputs).map((thread) => thread.hasPendingApprovals)).toEqual([true]);
+
+    ask(null);
+    expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+    expect(registry.get(inputs)).toEqual([]);
+    disposeInputs();
+    disposeParent();
     registry.dispose();
   });
 

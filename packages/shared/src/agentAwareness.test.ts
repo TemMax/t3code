@@ -93,6 +93,36 @@ describe("projectThreadAwarenessV2", () => {
     ).toBeNull();
   });
 
+  it("lets a team flow step's questions and approvals reach the thread that runs the flow", () => {
+    const step = (kind: "user_input" | "command") =>
+      subagentUserWait({
+        creationSource: "server",
+        workflowRun: {
+          environmentId: "env-1" as EnvironmentId,
+          runId: "flow-run",
+          workflow: "team-flow",
+          step: "parent|lead",
+        },
+        ...v2Thread({
+          activityRunStatus: "running",
+          lineage: {
+            rootThreadId: "thread-2" as ThreadId,
+            parentThreadId: null,
+            relationshipToParent: null,
+            workflowStep: true,
+          },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("step-request"),
+            kind,
+            createdAt: updatedAt,
+            blocking: true,
+          },
+        }),
+      });
+    expect(step("user_input")).toEqual({ id: "step-request", waitsForInput: true });
+    expect(step("command")).toEqual({ id: "step-request", waitsForInput: false });
+  });
+
   it("lets a side chat's wait on the user reach its parent, but not its own cards", () => {
     const sideChat = (overrides: Parameters<typeof v2Thread>[0]) =>
       subagentUserWait({

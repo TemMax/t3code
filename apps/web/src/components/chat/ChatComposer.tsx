@@ -532,6 +532,8 @@ export interface ChatComposerProps {
   pendingApprovals: PendingApproval[];
   onHeldRequestIdsChange: (requestIds: ReadonlySet<string>) => void;
   pendingUserInputs: PendingUserInput[];
+  /** A team flow step asking through this thread: its thread, and the name to show for it. */
+  questionFrom: { readonly threadId: ThreadId; readonly name: string } | null;
   activePendingIsResponding: boolean;
   respondingRequestIds: RuntimeRequestId[];
 
@@ -746,6 +748,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pendingApprovals: incomingApprovals,
     onHeldRequestIdsChange,
     pendingUserInputs: incomingPendingUserInputs,
+    questionFrom,
     activePendingIsResponding: incomingPendingIsResponding,
     respondingRequestIds,
     runtimeMode,
@@ -804,6 +807,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     canMoveEditingQueuedMessageToStash,
     onMoveEditingQueuedMessageToStash,
   } = props;
+  // Drafts of an answer are kept under the thread that asked.
+  const questionThreadId = questionFrom?.threadId ?? activeThreadId;
   const {
     activePendingProgress: incomingPendingProgress,
     activePendingResolvedAnswers,
@@ -811,7 +816,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activePendingQuestionIndex,
   } = usePendingUserInputDraft({
     environmentId,
-    activeThreadId,
+    activeThreadId: questionThreadId,
     activePendingUserInput: incomingPendingUserInputs[0] ?? null,
     supportsQuestionAttachments,
   });
@@ -856,7 +861,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pendingUserInputs[0] && activePendingProgress?.activeQuestion
       ? questionAttachmentDraftId(
           environmentId,
-          activeThreadId!,
+          questionThreadId!,
           pendingUserInputs[0].requestId,
           activePendingProgress.activeQuestion.id,
         )
@@ -876,9 +881,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const questionRequest = pendingUserInputs[0];
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the open question request so off-screen voice commits ignore requests resolved afterward
   useLayoutEffect(() => {
-    if (!activeThreadId || !questionRequest) return;
-    trackPendingUserInputRequest(environmentId, activeThreadId, questionRequest.requestId);
-  }, [activeThreadId, environmentId, questionRequest]);
+    if (!questionThreadId || !questionRequest) return;
+    trackPendingUserInputRequest(environmentId, questionThreadId, questionRequest.requestId);
+  }, [questionThreadId, environmentId, questionRequest]);
   // Publish eligibility before async captures can observe a question the UI has already closed.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the open question's attachment draft in the module tracker before async captures read it
   useLayoutEffect(() => {
@@ -888,14 +893,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       requestKeys: questionRequest.questions.map((question) =>
         questionAttachmentDraftId(
           environmentId,
-          activeThreadId!,
+          questionThreadId!,
           questionRequest.requestId,
           question.id,
         ),
       ),
     });
   }, [
-    activeThreadId,
+    questionThreadId,
     environmentId,
     questionAttachmentTarget,
     questionRequest,
@@ -1765,6 +1770,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     linkedEnvironments,
     activeThread,
     activeThreadId,
+    questionThreadId,
     composerDraftTarget,
     attachmentDraftTarget,
     attachmentTargetKey,
@@ -2280,13 +2286,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const activeQuestionForSpeech = activePendingProgress?.activeQuestion ?? null;
   const questionVoicePersistentDraft =
     questionAttachmentTarget &&
-    activeThreadId &&
+    questionThreadId &&
     questionRequest &&
     activePendingProgress &&
     activeQuestionForSpeech
       ? createPendingUserInputVoicePersistentDraft({
           environmentId,
-          threadId: activeThreadId,
+          threadId: questionThreadId,
           requestId: questionRequest.requestId,
           question: activeQuestionForSpeech,
           questionIndex: activePendingProgress.questionIndex,
@@ -2348,11 +2354,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Another question in the same card may still be recording or transcribing while on the last question.
   const otherQuestionVoiceActive =
     speechInput.busyElsewhere &&
-    activeThreadId !== null &&
+    questionThreadId !== null &&
     activePendingUserInput !== null &&
     hasActiveVoiceInputForQuestionRequest(
       environmentId,
-      activeThreadId,
+      questionThreadId,
       activePendingUserInput.requestId,
       activePendingUserInput.questions,
     );
@@ -4661,6 +4667,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {pendingUserInputs.length > 0 ? (
                   <ComposerPendingUserInputPanel
                     pendingUserInputs={pendingUserInputs}
+                    from={questionFrom?.name}
                     cwd={gitCwd ?? undefined}
                     threadRef={routeThreadRef}
                     disabled={!canOperateThread}

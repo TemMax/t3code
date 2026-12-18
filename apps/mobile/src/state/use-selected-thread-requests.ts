@@ -44,7 +44,7 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { environmentThreadDetails, threadEnvironment } from "./threads";
+import { childThreadQuestionsAtom, environmentThreadDetails, threadEnvironment } from "./threads";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -211,8 +211,9 @@ export function useSelectedThreadRequests() {
     threadEnvironment.dismissUserInput,
     "thread user input dismissal",
   );
-  const { selectedThread: selectedThreadShell } = useThreadSelection();
+  const { selectedThread: selectedThreadShell, selectedThreadDetailRef } = useThreadSelection();
   const pendingRequests = useSelectedThreadPendingRequests();
+  const childQuestions = useAtomValue(childThreadQuestionsAtom(selectedThreadDetailRef));
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
   const userInputResponsesInFlight = useRef(new Set<string>());
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
@@ -220,15 +221,31 @@ export function useSelectedThreadRequests() {
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
   const activePendingApproval = activePendingApprovals[0] ?? null;
-  const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
+  const ownPendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
+  // A team flow step asks through this thread while it has no request of its own.
+  const questionFrom =
+    childQuestions !== null &&
+    selectedThreadShell !== null &&
+    childQuestions.thread.environmentId === selectedThreadShell.environmentId &&
+    activePendingApproval === null &&
+    ownPendingUserInputs.length === 0
+      ? childQuestions
+      : null;
+  const activePendingUserInputs = questionFrom?.userInputs ?? ownPendingUserInputs;
   const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  // Answers and their drafts belong to the thread that asked.
+  const questionThreadIdOf = (thread: { readonly id: ThreadId }) =>
+    questionFrom?.thread.threadId ?? thread.id;
   const questionServerConfig = useEnvironmentServerConfig(
     activePendingUserInput ? (selectedThreadShell?.environmentId ?? null) : null,
   );
   const attachmentDrafts = useAtomValue(
     questionAttachmentDraftsAtom(
       selectedThreadShell
-        ? questionAttachmentDraftPrefix(selectedThreadShell.environmentId, selectedThreadShell.id)
+        ? questionAttachmentDraftPrefix(
+            selectedThreadShell.environmentId,
+            questionThreadIdOf(selectedThreadShell),
+          )
         : "",
     ),
   );
@@ -242,7 +259,7 @@ export function useSelectedThreadRequests() {
           userInputDraftsByRequestKey[
             userInputDraftKey(
               selectedThreadShell.environmentId,
-              selectedThreadShell.id,
+              questionThreadIdOf(selectedThreadShell),
               activePendingUserInput.requestId,
             )
           ] ?? {},
@@ -254,7 +271,7 @@ export function useSelectedThreadRequests() {
           activePendingUserInput.questions.map((question) => {
             const key = questionAttachmentDraftKey(
               selectedThreadShell.environmentId,
-              selectedThreadShell.id,
+              questionThreadIdOf(selectedThreadShell),
               activePendingUserInput.requestId,
               question.id,
             );
@@ -298,7 +315,7 @@ export function useSelectedThreadRequests() {
 
     const requestKey = userInputDraftKey(
       selectedThreadShell.environmentId,
-      selectedThreadShell.id,
+      questionThreadIdOf(selectedThreadShell),
       requestId,
     );
     // The option replaces the custom answer, which can be attachments alone. Left on the
@@ -307,7 +324,7 @@ export function useSelectedThreadRequests() {
     if (question.allowCustomAnswer !== false) {
       const key = questionAttachmentDraftKey(
         selectedThreadShell.environmentId,
-        selectedThreadShell.id,
+        questionThreadIdOf(selectedThreadShell),
         requestId,
         question.id,
       );
@@ -342,7 +359,7 @@ export function useSelectedThreadRequests() {
 
     const requestKey = userInputDraftKey(
       selectedThreadShell.environmentId,
-      selectedThreadShell.id,
+      questionThreadIdOf(selectedThreadShell),
       requestId,
     );
     setUserInputDraftCustomAnswer(requestKey, question, customAnswer);
@@ -393,7 +410,7 @@ export function useSelectedThreadRequests() {
 
     const responseKey = questionAttachmentDraftKey(
       selectedThreadShell.environmentId,
-      selectedThreadShell.id,
+      questionThreadIdOf(selectedThreadShell),
       activePendingUserInput.requestId,
       "",
     );
@@ -405,7 +422,7 @@ export function useSelectedThreadRequests() {
     for (const question of activePendingUserInput.questions) {
       const key = questionAttachmentDraftKey(
         selectedThreadShell.environmentId,
-        selectedThreadShell.id,
+        questionThreadIdOf(selectedThreadShell),
         activePendingUserInput.requestId,
         question.id,
       );
@@ -441,7 +458,7 @@ export function useSelectedThreadRequests() {
     const result = await respondToUserInput({
       environmentId: selectedThreadShell.environmentId,
       input: {
-        threadId: selectedThreadShell.id,
+        threadId: questionThreadIdOf(selectedThreadShell),
         requestId: activePendingUserInput.requestId,
         answers: activePendingUserInputAnswers,
         ...(attachmentsByQuestionId.size > 0
@@ -456,7 +473,7 @@ export function useSelectedThreadRequests() {
     if (result._tag === "Success") {
       collectAnsweredRequestDrafts(
         selectedThreadShell.environmentId,
-        selectedThreadShell.id,
+        questionThreadIdOf(selectedThreadShell),
         activePendingUserInput.requestId,
       );
     }
@@ -476,7 +493,7 @@ export function useSelectedThreadRequests() {
     const result = await dismissUserInput({
       environmentId: selectedThreadShell.environmentId,
       input: {
-        threadId: selectedThreadShell.id,
+        threadId: questionThreadIdOf(selectedThreadShell),
         requestId: activePendingUserInput.requestId,
       },
     });
@@ -486,7 +503,7 @@ export function useSelectedThreadRequests() {
     if (result._tag === "Success") {
       collectAnsweredRequestDrafts(
         selectedThreadShell.environmentId,
-        selectedThreadShell.id,
+        questionThreadIdOf(selectedThreadShell),
         activePendingUserInput.requestId,
       );
     }
@@ -497,6 +514,7 @@ export function useSelectedThreadRequests() {
     activePendingApproval,
     activePendingApprovals,
     activePendingUserInput,
+    questionFrom,
     activePendingUserInputDrafts,
     activePendingUserInputAnswers,
     respondingApprovalId,

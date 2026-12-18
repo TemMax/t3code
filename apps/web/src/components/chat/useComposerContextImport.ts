@@ -105,6 +105,8 @@ export function useComposerContextImport(input: {
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly activeThread: ChatComposerProps["activeThread"];
   readonly activeThreadId: ChatComposerProps["activeThreadId"];
+  /** The thread whose question is open: this one, or a team flow step asking through it. */
+  readonly questionThreadId: ChatComposerProps["activeThreadId"];
   readonly composerDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly attachmentDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly attachmentTargetKey: string;
@@ -127,6 +129,7 @@ export function useComposerContextImport(input: {
     linkedEnvironments,
     activeThread,
     activeThreadId,
+    questionThreadId,
     composerDraftTarget,
     attachmentDraftTarget,
     attachmentTargetKey,
@@ -159,12 +162,12 @@ export function useComposerContextImport(input: {
   const countReservedAttachments = () => {
     const questionRequest = pendingUserInputs[0];
     const otherQuestionKeys =
-      questionAttachmentTarget && questionRequest && activeThreadId
+      questionAttachmentTarget && questionRequest && questionThreadId
         ? questionRequest.questions
             .map((question) =>
               questionAttachmentDraftId(
                 environmentId,
-                activeThreadId,
+                questionThreadId,
                 questionRequest.requestId,
                 question.id,
               ),
@@ -182,8 +185,8 @@ export function useComposerContextImport(input: {
   };
   const countReservedAttachmentsStable = useStableCallback(countReservedAttachments);
   const questionThread =
-    questionAttachmentTarget && activeThreadId
-      ? scopeThreadRef(environmentId, activeThreadId)
+    questionAttachmentTarget && questionThreadId
+      ? scopeThreadRef(environmentId, questionThreadId)
       : null;
   const questionRequests = questionThread
     ? environmentThreadDetails.pendingRequestsAtom(questionThread)

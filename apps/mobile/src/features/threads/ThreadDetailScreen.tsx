@@ -1,4 +1,5 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { ChildThreadCards } from "./ChildThreadCards";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -64,6 +65,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as T3ServerConfig,
+  ThreadId,
   UsageLimitsReport,
   RunId,
 } from "@t3tools/contracts";
@@ -180,6 +182,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import {
+  childThreadCardsAtom,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -303,6 +306,8 @@ export interface ThreadDetailScreenProps {
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
   readonly activePendingUserInput: PendingUserInput | null;
+  /** A team flow step asking through this thread: its thread, and the name to show for it. */
+  readonly questionFrom?: { readonly threadId: ThreadId; readonly name: string } | null;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
@@ -565,10 +570,24 @@ function ThreadDetailBody(
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
   const controlInsets = deriveBottomControlInsets(nativeMetrics);
   const selectedThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-  const childThreadInputs = useChildThreadInputs({
+  const allChildThreadInputs = useChildThreadInputs({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
   });
+  // A child whose card is answered above the composer needs no link to its thread.
+  const childThreadCards = useAtomValue(childThreadCardsAtom(props.selectedThreadDetailRef));
+  const childThreadInputs =
+    childThreadCards.length === 0
+      ? allChildThreadInputs
+      : allChildThreadInputs.filter(
+          (child) =>
+            child.hasPendingApprovals ||
+            !childThreadCards.some(
+              (card) =>
+                card.thread.threadId === child.id &&
+                card.thread.environmentId === child.environmentId,
+            ),
+        );
   const composerError = useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null;
   const preferences = useAtomValue(mobilePreferencesAtom);
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
@@ -1952,6 +1971,7 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    <ChildThreadCards threadRef={props.selectedThreadDetailRef} />
                     {pendingNoteCountOf(props.selectedThread) > 0 ? (
                       <ThreadAgentNotesBar
                         threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
@@ -2092,7 +2112,8 @@ function ThreadDetailBody(
                         {props.activePendingUserInput ? (
                           <PendingUserInputCard
                             environmentId={props.environmentId}
-                            threadId={props.selectedThread.id}
+                            threadId={props.questionFrom?.threadId ?? props.selectedThread.id}
+                            from={props.questionFrom?.name}
                             workspaceRoot={props.threadCwd}
                             canOperateThread={props.canOperateThread}
                             pendingUserInput={props.activePendingUserInput}
