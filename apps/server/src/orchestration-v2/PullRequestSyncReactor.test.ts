@@ -1,6 +1,7 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -259,6 +260,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
                 settledOverride: thread.settledOverride,
                 settledAt: thread.settledAt === null ? null : DateTime.makeUnsafe(thread.settledAt),
                 pullRequests: thread.pullRequests,
+                ...(thread.workflowRun === undefined ? {} : { workflowRun: thread.workflowRun }),
               })),
           ),
         ),
@@ -1169,6 +1171,74 @@ describe("PullRequestSyncReactor", () => {
           [124, 124],
         );
         assert.strictEqual(links[0]!.commandId, links[1]!.commandId);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("links a team flow step's pull request to the thread the user sees", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const step = ThreadId.make("team-flow:step");
+      const pusher = ThreadId.make("pusher");
+      const linked = makeLink(124, null, { source: "agent" });
+      const watch = {
+        startedAt: NOW,
+        headSha: "aaaaaaaaaa",
+        failedChecks: [],
+        passed: true,
+        passedChecks: ["test"],
+        remarksThrough: NOW,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: false,
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread(pusher, { pullRequests: [makeLink(7, { state: "open" }, { watch })] }),
+          makeThread(step, {
+            pullRequests: [makeLink(124, { state: "open" }, { source: "agent" })],
+            workflowRun: {
+              environmentId: EnvironmentId.make("environment"),
+              runId: "run",
+              workflow: "team-flow",
+              step: "parent|lead",
+            },
+          }),
+        ]),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        const updated = (
+          payload: ThreadPullRequestLink,
+          threadId: ThreadId,
+        ): OrchestrationV2DomainEvent => ({
+          type: "thread.pull-request-link-updated",
+          id: EventId.make(`event:${threadId}:${payload.source}`),
+          threadId,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload,
+        });
+
+        yield* Queue.offerAll(fixture.domainEvents, [
+          updated({ ...linked, source: "stack" }, step),
+          updated(linked, step),
+          // Only a team flow step's thread has a thread to link for it.
+          updated(linked, pusher),
+          commandRan(pusher, "git push"),
+        ]);
+        // Events are handled in order, so the push's answer follows every link above.
+        yield* Queue.take(fixture.reopenCommands);
+
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.linkCommands)).map(({ threadId, number, source }) => ({
+            threadId,
+            number,
+            source,
+          })),
+          [{ threadId: ThreadId.make("parent"), number: 124, source: "agent" }],
+        );
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

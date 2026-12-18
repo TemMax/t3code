@@ -360,9 +360,16 @@ describe("resolveAutoSettlementAt", () => {
         ...input,
         thread: shell(),
         pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
-        autoSettleOnMerge: false,
       }),
     ).toEqual(shell().createdAt);
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: shell(),
+        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
+        autoSettleOnMerge: false,
+      }),
+    ).toBeNull();
   });
 });
 
