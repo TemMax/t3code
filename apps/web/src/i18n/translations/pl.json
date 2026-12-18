@@ -3300,6 +3300,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "Czeka na Twoje zatwierdzenie",
+  "a12bd456d71afe93": ["Czeka na Twoje zatwierdzenie: ", ["step"]],
+  "c72f4ba037da30de": "Zespół wstrzymany",
+  "44a02251da201874": "Zespół pracuje",
   "5887433c45d03e78": "Skopiowano wątek",
   "f8dd92a3549f906f": "Nie udało się skopiować wątku",
   "86dc00963b0c0848": "Skopiowano link do pull requesta",
@@ -12803,7 +12807,6 @@
   "2f7bacdfbf531f17": "Fale, zależności i powody podaje agent prowadzący.",
   "8b64971279c06959": "Trwa",
   "7f0bced0a3a900f8": "Wstrzymane",
-  "1ccde615d197dc74": "Czeka na Twoje zatwierdzenie",
   "3c161ec1750fa327": "Zakończone",
   "7700b91c3fc02854": "Nieudane",
   "b15dee4b25aa3194": "Zatrzymane",

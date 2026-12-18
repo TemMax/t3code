@@ -2616,6 +2616,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "Waiting for your approval",
+  "a12bd456d71afe93": ["Waiting for your approval: ", ["step"]],
+  "c72f4ba037da30de": "Team paused",
+  "44a02251da201874": "Team is working",
   "5887433c45d03e78": "Thread copied",
   "f8dd92a3549f906f": "Failed to copy thread",
   "86dc00963b0c0848": "PR link copied",
@@ -11613,7 +11617,6 @@
   "2f7bacdfbf531f17": "The lead reports the waves, dependencies and reasons.",
   "8b64971279c06959": "Running",
   "7f0bced0a3a900f8": "Paused",
-  "1ccde615d197dc74": "Waiting for your approval",
   "3c161ec1750fa327": "Finished",
   "7700b91c3fc02854": "Failed",
   "b15dee4b25aa3194": "Stopped",

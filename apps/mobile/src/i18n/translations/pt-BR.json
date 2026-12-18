@@ -7485,6 +7485,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "Aguardando sua aprovação",
+  "a12bd456d71afe93": ["Aguardando sua aprovação: ", ["step"]],
+  "c72f4ba037da30de": "Equipe pausada",
+  "44a02251da201874": "A equipe está trabalhando",
   "5887433c45d03e78": "Thread copiada",
   "f8dd92a3549f906f": "Falha ao copiar a thread",
   "86dc00963b0c0848": "Link do PR copiado",

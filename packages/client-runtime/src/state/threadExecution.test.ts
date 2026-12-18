@@ -5,12 +5,16 @@ import {
   ProviderThreadId,
   ProviderSessionId,
   ProviderDriverKind,
+  ProviderInstanceId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
+  type TeamFlow,
+  type TeamFlowProgress,
+  type TeamFlowStepProgress,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -388,6 +392,75 @@ describe("thread execution presentation", () => {
       deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: undefined }])
         ?.providerStartingLabel,
     ).toBe("Starting ACP Registry");
+  });
+
+  it("says what a team flow run's steps are doing instead of a starting provider", () => {
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "claude-fable-5-2",
+    };
+    const graph: TeamFlow = {
+      name: "Team",
+      agents: [
+        { id: "lead", name: "Lead", modelSelection },
+        { id: "dev", name: "Implementer", modelSelection },
+      ],
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "work", name: "Work on it", kind: "agent", agentId: "lead", context: "fresh" },
+        { id: "build", name: "Build", kind: "agent", agentId: "dev", context: "fresh" },
+      ],
+      edges: [
+        { from: "start", to: "work", kind: "next" },
+        { from: "work", to: "build", kind: "consult", limit: 2 },
+      ],
+    };
+    const step = (
+      nodeId: string,
+      fields: Partial<TeamFlowStepProgress> = {},
+    ): TeamFlowStepProgress => ({
+      key: `${nodeId}#1`,
+      nodeId,
+      attempt: 1,
+      status: "running",
+      ...fields,
+    });
+    const label = (
+      steps: ReadonlyArray<TeamFlowStepProgress>,
+      context?: Parameters<typeof deriveThreadActivityRun>[2],
+      status: TeamFlowProgress["status"] = "running",
+    ) => {
+      const teamFlow: TeamFlowProgress = {
+        flowId: "flow",
+        version: 1,
+        status,
+        steps,
+        edges: [],
+        startedAt: "2026-12-18T10:00:00.000Z",
+        updatedAt: "2026-12-18T10:00:00.000Z",
+      };
+      return deriveThreadActivityRun(
+        { ...v2Projection, runs: [{ ...run("run-team", 1, "running"), teamFlow }] },
+        undefined,
+        context,
+      )?.providerStartingLabel;
+    };
+
+    expect(label([step("work")])).toBe("work");
+    expect(label([step("work")], { graph })).toBe("Lead · Work on it");
+    expect(label([step("work")], { graph, report: "Implementing · status row" })).toBe(
+      "Lead · Work on it: Implementing · status row",
+    );
+    // The lead only waits for the agent it asked, so the row names the one working.
+    expect(label([step("work", { waitingOn: "build#1" }), step("build")], { graph })).toBe(
+      "Implementer · Build",
+    );
+    expect(label([step("work"), step("build")], { graph })).toBe(
+      "Lead · Work on it, Implementer · Build",
+    );
+    expect(label([step("work", { status: "completed" })], { graph })).toBe("Team is working");
+    expect(label([step("work")], { graph }, "completed")).toBe("Starting");
   });
 });
 

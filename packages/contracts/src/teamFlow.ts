@@ -1132,6 +1132,8 @@ export const TeamFlowStepProgress = Schema.Struct({
   ),
   attempt: PositiveInt,
   status: TeamFlowStepStatus,
+  /** Set while the step waits for the agent it asked; that attempt's key. */
+  waitingOn: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   /** The branch a router chose. */
   branch: Schema.optionalKey(Label),
   threadId: Schema.optionalKey(ThreadId),

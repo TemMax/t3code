@@ -4,6 +4,7 @@ import {
   CommandId,
   type EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Run,
   type RunId,
   type ServerConfig,
   type TeamFlow,
@@ -13,9 +14,16 @@ import {
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { offersTeamFlows } from "../lib/agentTeams";
-import type { TeamFlowControlAction } from "@t3tools/client-runtime/team-flows";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { formatThreadActivity } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  teamFlowStatusSource,
+  type TeamFlowControlAction,
+  type TeamFlowStatusContext,
+} from "@t3tools/client-runtime/team-flows";
 import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
+import { useQuietThreadShell } from "./entities";
 import { useEnvironmentQuery } from "./query";
 import { serverEnvironment } from "./server";
 import { readEnvironmentScope } from "./session";
@@ -45,6 +53,35 @@ export function useTeamFlowGraph(
         }),
   );
   return version.data?.graph ?? null;
+}
+
+/**
+ * What the chat's status row says about the thread's live team flow run: the pinned graph for
+ * names, and the report of the one agent working, read from its thread's shell.
+ */
+export function useTeamFlowStatusContext(
+  environmentId: EnvironmentId | null,
+  runs: ReadonlyArray<OrchestrationV2Run> | null,
+): TeamFlowStatusContext | undefined {
+  const source = environmentId === null || runs === null ? null : teamFlowStatusSource(runs);
+  const version = useEnvironmentQuery(
+    environmentId === null || source === null
+      ? null
+      : serverEnvironment.teamFlowVersion({
+          environmentId,
+          input: { id: source.flowId, version: source.version },
+        }),
+  );
+  const shell = useQuietThreadShell(
+    environmentId === null || source === null || source.reportThreadId === null
+      ? null
+      : scopeThreadRef(environmentId, source.reportThreadId),
+  );
+  if (source === null) return undefined;
+  return {
+    graph: version.data?.graph ?? null,
+    report: shell?.activity ? formatThreadActivity(shell.activity) : null,
+  };
 }
 
 // The server takes these from a signed-in person only; `stop` is the run's ordinary Stop.

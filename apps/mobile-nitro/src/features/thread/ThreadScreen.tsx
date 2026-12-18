@@ -161,6 +161,7 @@ import {
 } from "./ThreadHostPressureIcon.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { TeamFlowRunPanel } from "./TeamFlowRunPanel.tsx";
+import { useTeamFlowStatusContext } from "../../state/teamFlows.ts";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -1108,6 +1109,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : []),
   ];
 
+  const teamFlowStatus = useTeamFlowStatusContext(environmentId, projection?.runs ?? null);
   const { latestRun, runlessWorkStartedAt, activeWorkStartedAt, providerSubagentStatus } =
     useMemo(() => {
       if (projection === null) {
@@ -1118,7 +1120,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           providerSubagentStatus: null,
         };
       }
-      const latestRun = deriveThreadActivityRun(projection, providers ?? undefined);
+      const latestRun = deriveThreadActivityRun(projection, providers ?? undefined, teamFlowStatus);
       const runtime = deriveThreadStructureRuntime(projection);
       const runlessWorkStartedAt = deriveRunlessWorkStartedAt(projection);
       return {
@@ -1128,7 +1130,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           resolveThreadWorkingStartedAt({ latestRun, runtime }) ?? runlessWorkStartedAt,
         providerSubagentStatus: deriveProviderSubagentStatus(projection),
       };
-    }, [projection, providers]);
+    }, [projection, providers, teamFlowStatus]);
 
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
   const outboxEntry = useMemo(

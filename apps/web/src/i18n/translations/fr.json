@@ -2661,6 +2661,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "En attente de votre approbation",
+  "a12bd456d71afe93": ["En attente de votre approbation : ", ["step"]],
+  "c72f4ba037da30de": "Équipe en pause",
+  "44a02251da201874": "L’équipe travaille",
   "5887433c45d03e78": "Fil copié",
   "f8dd92a3549f906f": "Échec de la copie du fil",
   "86dc00963b0c0848": "Lien de la PR copié",
@@ -11896,7 +11900,6 @@
   "2f7bacdfbf531f17": "L’agent principal indique les vagues, les dépendances et les motifs.",
   "8b64971279c06959": "En cours",
   "7f0bced0a3a900f8": "En pause",
-  "1ccde615d197dc74": "En attente de votre approbation",
   "3c161ec1750fa327": "Terminée",
   "7700b91c3fc02854": "Échouée",
   "b15dee4b25aa3194": "Arrêtée",

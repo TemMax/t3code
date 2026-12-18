@@ -155,6 +155,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
+import { useTeamFlowStatusContext } from "./agent-teams/teamFlowCatalog";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { applyThreadToolOverrides } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -1065,6 +1066,10 @@ export default function ChatView(props: ChatViewProps) {
       : localDraftThread;
   const serverLatestRun =
     serverProjection === null ? null : deriveLatestThreadRun(serverProjection);
+  const teamFlowStatus = useTeamFlowStatusContext(
+    serverThread?.environmentId ?? null,
+    serverProjection?.runs ?? null,
+  );
   const serverActivityRun =
     serverProjection === null
       ? null
@@ -1073,6 +1078,7 @@ export default function ChatView(props: ChatViewProps) {
           serverThread === null
             ? undefined
             : providersByEnvironment.get(serverThread.environmentId),
+          teamFlowStatus,
         );
   const serverRuntime =
     serverProjection === null ? null : deriveThreadStructureRuntime(serverProjection);

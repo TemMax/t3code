@@ -100,7 +100,7 @@ export interface ThreadRunSummary {
   /**
    * Set while the run is open but its provider has not started a turn, so the
    * provider is still launching and nothing is generating. Clients show it
-   * instead of "Thinking".
+   * instead of "Thinking". A team flow run says here what its steps are doing.
    */
   readonly providerStartingLabel?: string;
   /** `providerStartingLabel` as a `msg()` string; display sites resolve this one. */

@@ -2653,6 +2653,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "Väntar på ditt godkännande",
+  "a12bd456d71afe93": ["Väntar på ditt godkännande: ", ["step"]],
+  "c72f4ba037da30de": "Teamet är pausat",
+  "44a02251da201874": "Teamet arbetar",
   "5887433c45d03e78": "Tråden kopierades",
   "f8dd92a3549f906f": "Det gick inte att kopiera tråden",
   "86dc00963b0c0848": "PR-länken kopierades",
@@ -11740,7 +11744,6 @@
   "2f7bacdfbf531f17": "Den ledande agenten anger vågor, beroenden och skäl.",
   "8b64971279c06959": "Pågår",
   "7f0bced0a3a900f8": "Pausad",
-  "1ccde615d197dc74": "Väntar på ditt godkännande",
   "3c161ec1750fa327": "Klar",
   "7700b91c3fc02854": "Misslyckades",
   "b15dee4b25aa3194": "Stoppad",

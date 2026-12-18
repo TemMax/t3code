@@ -5,21 +5,33 @@ import {
   CommandId,
   type EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Run,
   type RunId,
   type ServerConfig,
   type TeamFlow,
   type TeamFlowSummary,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMemo } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { randomUUID } from "../platform/native.ts";
 import { offersTeamFlows } from "./agentTeams.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { readEnvironmentScope, serverEnvironment } from "./server.ts";
-import type { TeamFlowControlAction } from "@t3tools/client-runtime/team-flows";
+import { environmentThreadShells } from "./threads.ts";
+import { formatThreadActivity } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  teamFlowStatusSource,
+  type TeamFlowControlAction,
+  type TeamFlowStatusContext,
+} from "@t3tools/client-runtime/team-flows";
 
+const NO_SHELL = Atom.make<EnvironmentThreadShell | null>(null).pipe(
+  Atom.withLabel("team-flows:no-shell"),
+);
 const NO_RESULT = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("team-flows:none"),
 );
@@ -51,6 +63,30 @@ export function useTeamFlowGraph(
         }),
   );
   return AsyncResult.getOrElse(result, () => null)?.graph ?? null;
+}
+
+/**
+ * What the chat's status row says about the thread's live team flow run: the pinned graph for
+ * names, and the report of the one agent working, read from its thread's shell.
+ */
+export function useTeamFlowStatusContext(
+  environmentId: EnvironmentId,
+  runs: ReadonlyArray<OrchestrationV2Run> | null,
+): TeamFlowStatusContext | undefined {
+  const source = runs === null ? null : teamFlowStatusSource(runs);
+  // The pin is rebuilt every render; its atom family keys on the id and version inside.
+  const graph = useTeamFlowGraph(environmentId, source);
+  const report = useAtomValue(
+    source === null || source.reportThreadId === null
+      ? NO_SHELL
+      : environmentThreadShells.quietThreadShellAtom({
+          environmentId,
+          threadId: source.reportThreadId,
+        }),
+    (shell) => (shell?.activity ? formatThreadActivity(shell.activity) : null),
+  );
+  const live = source !== null;
+  return useMemo(() => (live ? { graph, report } : undefined), [live, graph, report]);
 }
 
 // The server takes these from a signed-in person only; `stop` is the run's ordinary Stop.
