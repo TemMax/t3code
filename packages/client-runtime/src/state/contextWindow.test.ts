@@ -22,6 +22,8 @@ const claude = ProviderInstanceId.make("claudeAgent");
 const claudeWork = ProviderInstanceId.make("claude_work");
 const claudeOtherHome = ProviderInstanceId.make("claude_other_home");
 const codex = ProviderInstanceId.make("codex");
+const kimi = ProviderInstanceId.make("kimi");
+const kimiCacheTtl = { fallback: 3_600_000, byModel: { "kimi-code/k3": 1_800_000 } };
 const lastTurnAt = "2026-10-30T14:23:02.000Z";
 const returnedAt = "2026-10-30T23:03:21.000Z";
 
@@ -56,10 +58,12 @@ function sendInput(
     { instanceId: claudeWork, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeOtherHome, driver: "claudeAgent", groupKey: "claude:~/.claude-other" },
     { instanceId: codex, driver: "codex", groupKey: "codex:~/.codex" },
-  ].map(({ instanceId, driver, groupKey }) => ({
+    { instanceId: kimi, driver: "acpRegistry", groupKey: "kimi", promptCacheTtlMs: kimiCacheTtl },
+  ].map(({ instanceId, driver, groupKey, promptCacheTtlMs }) => ({
     instanceId,
     driver: ProviderDriverKind.make(driver),
     continuation: { groupKey },
+    ...(promptCacheTtlMs === undefined ? {} : { promptCacheTtlMs }),
     slashCommands: (overrides.slashCommands ?? ["compact"]).map((name) => ({ name })),
   })) as unknown as ReadonlyArray<ServerProvider>;
   const providerThread = (id: string) => ({
@@ -174,7 +178,8 @@ function sendInput(
     visibleTurnItems: visibleTurnItems as never,
     selection: {
       instanceId: selected,
-      model: selected === codex ? "gpt-5.4" : "claude-opus-4-6",
+      model:
+        selected === codex ? "gpt-5.4" : selected === kimi ? "kimi-code/k3" : "claude-opus-4-6",
     },
     providers,
     settings: { ...DEFAULT_SERVER_SETTINGS, ...overrides.settings },
@@ -191,6 +196,20 @@ describe("compactBeforeSendTokens", () => {
     { name: "under 200K", usedTokens: 150_000, expected: false },
     { name: "with idle compaction off", settings: { idleCompaction: "off" }, expected: false },
     { name: "on a Codex thread", source: codex, selected: codex, expected: false },
+    {
+      name: "past the cache lifetime its provider declares for the model",
+      source: kimi,
+      selected: kimi,
+      now: "2026-10-30T15:13:02.000Z",
+      expected: true,
+    },
+    {
+      name: "within the cache lifetime its provider declares for the model",
+      source: kimi,
+      selected: kimi,
+      now: "2026-10-30T14:43:02.000Z",
+      expected: false,
+    },
     {
       name: "after Claude's resume dialog was answered Don't ask again",
       dismissed: true,

@@ -253,9 +253,21 @@ export const AcpSubagentPool = Schema.NullOr(
 );
 export type AcpSubagentPool = typeof AcpSubagentPool.Type;
 
+/** Share of the context window, in percent, at which the agent compacts on its own. */
+export const AcpAutoCompactPercent = Schema.Int.check(
+  Schema.isBetween({ minimum: 50, maximum: 99 }),
+);
+export type AcpAutoCompactPercent = typeof AcpAutoCompactPercent.Type;
+
 export const AcpSubagentModelsInput = Schema.Struct({
   instanceId: ProviderInstanceId,
-  change: Schema.optionalKey(Schema.Struct({ expected: AcpSubagentPool, pool: AcpSubagentPool })),
+  change: Schema.optionalKey(
+    Schema.Struct({
+      expected: AcpSubagentPool,
+      pool: AcpSubagentPool,
+      autoCompactPercent: Schema.optionalKey(AcpAutoCompactPercent),
+    }),
+  ),
 });
 export type AcpSubagentModelsInput = typeof AcpSubagentModelsInput.Type;
 
@@ -268,6 +280,8 @@ export const AcpSubagentModelsResult = Schema.Struct({
     }),
   ),
   pool: AcpSubagentPool,
+  // Absent from servers that cannot read or change it.
+  autoCompactPercent: Schema.optionalKey(AcpAutoCompactPercent),
 });
 export type AcpSubagentModelsResult = typeof AcpSubagentModelsResult.Type;
 

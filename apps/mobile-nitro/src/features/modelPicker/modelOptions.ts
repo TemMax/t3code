@@ -17,6 +17,8 @@ export type ModelOption = {
   readonly key: string;
   readonly label: string;
   readonly shortName: string;
+  /** The provider's own caution about the model, in its words. */
+  readonly note?: string;
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly driver: string;
@@ -165,6 +167,7 @@ function computeModelOptions(
             model,
             isProviderDriverKind(provider.driver) ? provider.driver : null,
           ) ?? model.name,
+        ...(model.note ? { note: model.note } : {}),
         providerKey: provider.instanceId,
         providerLabel,
         driver: provider.driver,

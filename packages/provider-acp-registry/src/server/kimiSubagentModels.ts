@@ -33,9 +33,21 @@ const Section = Schema.Struct({
   defaultEffort: Schema.optional(Schema.String),
 });
 type Section = typeof Section.Type;
+// Kimi reads the patch in snake case and answers in camel case.
 const Config = Schema.Struct({
-  data: Schema.Struct({ secondary_model: Schema.optional(Section) }),
+  data: Schema.Struct({
+    secondary_model: Schema.optional(Section),
+    loop_control: Schema.optional(
+      Schema.Struct({ compactionTriggerRatio: Schema.optional(Schema.Number) }),
+    ),
+  }),
 });
+// Kimi Code 2.10.1 compacts at 85% of the context window unless its config says otherwise.
+const DEFAULT_AUTO_COMPACT_PERCENT = 85;
+const autoCompactPercentOf = (config: typeof Config.Type) =>
+  Math.round(
+    (config.data.loop_control?.compactionTriggerRatio ?? DEFAULT_AUTO_COMPACT_PERCENT / 100) * 100,
+  );
 
 const failure = (message: string) =>
   new AcpRegistryOperationError({ reason: "provider_configuration_failed", message });
@@ -84,13 +96,17 @@ export const configureKimiSubagents = Effect.fn("KimiApi.subagentModels")(functi
     const path = yield* Path.Path;
     if (!path.isAbsolute(home)) return yield* failure("Set KIMI_CODE_HOME to an absolute path.");
     const request = yield* openKimiApi(settings, environment, catalog, home);
-    const config = (section?: Section | null) =>
-      request("config", section === undefined ? undefined : { secondary_model: section }).pipe(
+    const patch = (body?: unknown) =>
+      request("config", body).pipe(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(Config)),
-        Effect.map((response) => response.data.secondary_model),
         Effect.timeout("5 seconds"),
       );
-    const section = yield* config();
+    const config = (section?: Section | null) =>
+      patch(section === undefined ? undefined : { secondary_model: section }).pipe(
+        Effect.map((response) => response.data.secondary_model),
+      );
+    const loaded = yield* patch();
+    const section = loaded.data.secondary_model;
     const available = yield* request("models").pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(Catalog)),
     );
@@ -102,8 +118,12 @@ export const configureKimiSubagents = Effect.fn("KimiApi.subagentModels")(functi
     const pool = poolFromSection(section);
     if (section?.models && !pool)
       return yield* failure("The Kimi subagent model pool has no default. Check config.toml.");
-    const current = yield* decodeResult({ models, pool });
-    if (!change) return current;
+    // An out-of-range value in config.toml is Kimi's to report, so the setting stays hidden.
+    const percent = (config: typeof Config.Type) => {
+      const value = autoCompactPercentOf(config);
+      return value >= 50 && value <= 99 ? { autoCompactPercent: value } : {};
+    };
+    if (!change) return yield* decodeResult({ models, pool, ...percent(loaded) });
     if (!samePool(change.expected, pool))
       return yield* failure("Kimi settings changed. Reload the model list and try again.");
     const next = change.pool;
@@ -111,7 +131,19 @@ export const configureKimiSubagents = Effect.fn("KimiApi.subagentModels")(functi
       return yield* failure(
         "Choose configured Kimi models and a reasoning effort supported by all of them.",
       );
-    if (samePool(next, pool)) return current;
+    const compacted =
+      change.autoCompactPercent === undefined ||
+      change.autoCompactPercent === autoCompactPercentOf(loaded)
+        ? loaded
+        : yield* patch({
+            loop_control: { compaction_trigger_ratio: change.autoCompactPercent / 100 },
+          });
+    if (
+      change.autoCompactPercent !== undefined &&
+      autoCompactPercentOf(compacted) !== change.autoCompactPercent
+    )
+      return yield* failure("Kimi returned a different auto-compact setting. Reload to review it.");
+    if (samePool(next, pool)) return yield* decodeResult({ models, pool, ...percent(compacted) });
     const updated =
       next === null
         ? null
@@ -148,7 +180,7 @@ export const configureKimiSubagents = Effect.fn("KimiApi.subagentModels")(functi
     const applied = poolFromSection(saved);
     if (!samePool(applied, next))
       return yield* failure("Kimi returned different subagent settings. Reload to review them.");
-    return { models, pool: applied };
+    return yield* decodeResult({ models, pool: applied, ...percent(compacted) });
   }).pipe(
     Effect.timeout("15 seconds"),
     Effect.scoped,

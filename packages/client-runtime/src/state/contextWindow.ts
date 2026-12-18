@@ -274,6 +274,20 @@ export function hasDismissedResumeCompaction(
   });
 }
 
+/** The prompt cache lifetime a provider declares for a model, if it declares any. */
+export function providerPromptCacheTtlMs(
+  provider: Pick<ServerProvider, "promptCacheTtlMs"> | null | undefined,
+  model: string | null | undefined,
+): number | undefined {
+  const declared = provider?.promptCacheTtlMs;
+  return declared && (declared.byModel[model ?? ""] ?? declared.fallback);
+}
+
+/**
+ * Whether the idle conversation has outlived its prompt cache. `promptCacheTtlMs` is the
+ * lifetime its usage reported, or else the one its provider declares; only Claude has a
+ * fallback, so a provider that names no lifetime never gets the offer.
+ */
 export function shouldOfferResumeCompaction(input: {
   readonly provider: string | null | undefined;
   readonly usedTokens: number | null | undefined;
@@ -281,8 +295,11 @@ export function shouldOfferResumeCompaction(input: {
   readonly promptCacheTtlMs?: number | undefined;
   readonly now: string;
 }): boolean {
+  const promptCacheTtlMs =
+    input.promptCacheTtlMs ??
+    (input.provider === "claudeAgent" ? CLAUDE_RESUME_COMPACTION_FALLBACK_MS : undefined);
   if (
-    input.provider !== "claudeAgent" ||
+    promptCacheTtlMs === undefined ||
     (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
   ) {
     return false;
@@ -290,11 +307,7 @@ export function shouldOfferResumeCompaction(input: {
 
   const updatedAt = Date.parse(input.updatedAt ?? "");
   const now = Date.parse(input.now);
-  return (
-    Number.isFinite(updatedAt) &&
-    Number.isFinite(now) &&
-    now - updatedAt >= (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS)
-  );
+  return Number.isFinite(updatedAt) && Number.isFinite(now) && now - updatedAt >= promptCacheTtlMs;
 }
 
 /**
@@ -379,7 +392,8 @@ export function compactBeforeSendTokens(input: {
       provider: provider.driver,
       usedTokens: contextWindow.usedTokens,
       updatedAt: contextWindow.updatedAt,
-      promptCacheTtlMs: liveUsage?.promptCacheTtlMs,
+      promptCacheTtlMs:
+        liveUsage?.promptCacheTtlMs ?? providerPromptCacheTtlMs(provider, input.selection.model),
       now: input.now,
     })
     ? contextWindow.usedTokens

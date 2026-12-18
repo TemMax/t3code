@@ -39,6 +39,8 @@ export type ModelOption = {
   readonly label: string;
   readonly shortName?: string;
   readonly subtitle: string;
+  /** The provider's own caution about the model, in its words. */
+  readonly note?: string;
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly providerDriver: string;
@@ -508,6 +510,7 @@ function computeModelOptions(
         label: model.name,
         ...(shortName ? { shortName } : {}),
         subtitle: model.subProvider ?? "",
+        ...(model.note ? { note: model.note } : {}),
         providerKey: provider.instanceId,
         providerLabel,
         providerDriver: provider.driver,
@@ -577,6 +580,7 @@ function computeModelOptions(
         label: model?.name ?? fallbackModelSelection.model,
         ...(shortName ? { shortName } : {}),
         subtitle: model?.subProvider ?? "",
+        ...(model?.note ? { note: model.note } : {}),
         providerKey: fallbackModelSelection.instanceId,
         providerLabel,
         providerDriver,

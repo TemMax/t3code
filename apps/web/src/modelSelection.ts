@@ -68,6 +68,7 @@ export interface AppModelOption {
   subProvider?: string;
   aliases?: ReadonlyArray<string>;
   badge?: "new";
+  note?: string;
   isCustom: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
@@ -107,6 +108,7 @@ function toAppModelOption(
   if (model.subProvider) option.subProvider = model.subProvider;
   if (model.aliases) option.aliases = model.aliases;
   if (model.badge) option.badge = model.badge;
+  if (model.note) option.note = model.note;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;
   return option;

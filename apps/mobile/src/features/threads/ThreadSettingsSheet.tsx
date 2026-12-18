@@ -1331,6 +1331,7 @@ function ThreadSettingsChoiceContent(props: {
   const submenuContent =
     props.submenu.kind === "runtime"
       ? {
+          note: undefined,
           rows: session.runtimeModeChoices.map((choice) => ({
             id: choice.mode,
             label: m(choice.label),
@@ -1346,6 +1347,7 @@ function ThreadSettingsChoiceContent(props: {
         }
       : activeDescriptor?.type === "select"
         ? {
+            note: activeDescriptor.note,
             rows: selectableChoices(activeDescriptor).map((choice) => ({
               id: choice.id,
               label: choice.label,
@@ -1409,6 +1411,9 @@ function ThreadSettingsChoiceContent(props: {
           />
         ))}
       </View>
+      {submenuContent.note ? (
+        <Text className="px-4 pt-2 text-xs text-foreground-muted">{submenuContent.note}</Text>
+      ) : null}
     </ScrollView>
   );
 }

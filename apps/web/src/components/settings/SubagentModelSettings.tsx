@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  autoCompactPercentOptions,
   subagentModelEditor,
   subagentModelLabels,
 } from "@t3tools/client-runtime/state/subagent-models";
@@ -21,6 +22,7 @@ import { SettingsSection, SettingsRow } from "./settingsLayout";
 
 function ModelChoice(props: {
   title: string;
+  description?: string;
   options: readonly { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
@@ -29,6 +31,7 @@ function ModelChoice(props: {
   return (
     <SettingsRow
       title={props.title}
+      description={props.description}
       control={
         <Select
           items={props.options}
@@ -67,6 +70,7 @@ export function SubagentModelSettings({
   const command = useAtomCommand(serverEnvironment.acpSubagentModels, { reportFailure: false });
   const [data, setData] = useState<AcpSubagentModelsResult | null>(null);
   const [pool, setPool] = useState<AcpSubagentPool>(null);
+  const [autoCompactPercent, setAutoCompactPercent] = useState<number | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!allowed) return null;
@@ -76,12 +80,27 @@ export function SubagentModelSettings({
     setError(null);
     const result = await command({
       environmentId,
-      input: { instanceId, ...(data && save ? { change: { expected: data.pool, pool } } : {}) },
+      input: {
+        instanceId,
+        ...(data && save
+          ? {
+              change: {
+                expected: data.pool,
+                pool,
+                ...(autoCompactPercent === undefined ||
+                autoCompactPercent === data.autoCompactPercent
+                  ? {}
+                  : { autoCompactPercent }),
+              },
+            }
+          : {}),
+      },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setData(result.value);
       setPool(result.value.pool);
+      setAutoCompactPercent(result.value.autoCompactPercent);
     } else {
       const cause = squashAtomCommandFailure(result);
       setError(cause instanceof Error ? cause.message : labels.unavailable);
@@ -96,21 +115,42 @@ export function SubagentModelSettings({
         : model.name,
     })) ?? [];
   return (
-    <SettingsSection title={labels.title}>
+    <SettingsSection title={labels.settings}>
       {!data || !editor ? (
-        <SettingsRow
-          title={labels.defaultModel}
-          description={labels.warning}
-          control={
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void submit(false)}>
-              {busy ? labels.loading : error ? labels.reload : labels.configure}
-            </Button>
-          }
-        />
+        <>
+          <SettingsRow
+            title={labels.title}
+            description={labels.warning}
+            control={
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void submit(false)}
+              >
+                {busy ? labels.loading : error ? labels.reload : labels.configure}
+              </Button>
+            }
+          />
+          <SettingsRow title={labels.autoCompact} description={labels.autoCompactHint} />
+        </>
       ) : (
         <>
+          {autoCompactPercent === undefined ? null : (
+            <ModelChoice
+              title={labels.autoCompact}
+              description={labels.autoCompactHint}
+              value={String(autoCompactPercent)}
+              options={autoCompactPercentOptions(data.autoCompactPercent ?? autoCompactPercent).map(
+                (percent) => ({ value: String(percent), label: `${percent}%` }),
+              )}
+              onChange={(value) => setAutoCompactPercent(Number(value))}
+              disabled={busy}
+            />
+          )}
           <ModelChoice
-            title={labels.defaultModel}
+            title={labels.title}
+            description={labels.defaultModel}
             value={pool?.defaultModel ?? ""}
             options={[{ value: "", label: labels.inherit }, ...options]}
             onChange={(value) => setPool(editor.chooseDefault(value))}
@@ -174,7 +214,11 @@ export function SubagentModelSettings({
               ) : null}
               <Button
                 size="sm"
-                disabled={busy || !editor.valid || !editor.dirty}
+                disabled={
+                  busy ||
+                  !editor.valid ||
+                  !(editor.dirty || autoCompactPercent !== data.autoCompactPercent)
+                }
                 onClick={() => void submit(true)}
               >
                 {busy ? labels.loading : labels.save}

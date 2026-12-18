@@ -3,7 +3,14 @@ import { msg, type M } from "gt-i18n";
 
 export function subagentModelLabels(m: M) {
   return {
+    settings: m(msg("Kimi Code settings")),
     title: m(msg("Subagent models")),
+    autoCompact: m(msg("Auto-compact at")),
+    autoCompactHint: m(
+      msg(
+        "Kimi Code compacts the conversation on its own once the context window is this full. Its default is 85%.",
+      ),
+    ),
     configure: m(msg("Configure")),
     inherit: m(msg("Use the main model")),
     warning: m(
@@ -28,6 +35,14 @@ export function subagentModelLabels(m: M) {
       msg("Could not load or save subagent models. Reload and check your Kimi Code configuration."),
     ),
   };
+}
+
+/** The auto-compact thresholds on offer, plus the configured one when it is none of them. */
+export function autoCompactPercentOptions(configured: number): readonly number[] {
+  const offered = [50, 60, 70, 80, 85, 90];
+  return offered.includes(configured)
+    ? offered
+    : [...offered, configured].sort((left, right) => left - right);
 }
 
 export function subagentModelEditor(data: AcpSubagentModelsResult, pool: AcpSubagentPool) {

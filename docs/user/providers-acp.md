@@ -15,9 +15,16 @@ Add **Kimi Code** from the registry or use the local executable `kimi` with the 
 
 With the agent team set to **Auto**, ask Kimi to use its **Agent** tool, for example “Use a subagent to review the tests.” Open **Agents** in the thread to inspect the task and its result. T3 Code reads the child’s activity from Kimi's local session files. A wrapper that keeps them on another machine can limit what you see.
 
-By default, Kimi subagents inherit the main model and its reasoning effort. To give them a separate model, open **Settings → Providers → Kimi Code → Subagent models → Configure**. Choose a default and leave the other models unchecked to pin subagents to it. Check additional models to let Kimi choose among them. The reasoning effort applies to the whole pool.
+By default, Kimi subagents inherit the main model and its reasoning effort. To give them a separate model, open **Settings → Providers → Kimi Code → Kimi Code settings → Configure**. Choose a default and leave the other models unchecked to pin subagents to it. Check additional models to let Kimi choose among them. The reasoning effort applies to the whole pool.
 
 **Save** updates the Kimi Code CLI configuration shared by all clients using the same Kimi home. Start a new thread to use the settings. To undo the change, choose **Use the main model** and save. For separate configurations, give each provider its own `KIMI_CODE_HOME`.
+
+A long Kimi conversation costs more after a break: once Kimi's prompt cache is gone, the next message re-reads the whole context at the full rate. Two settings keep that in check:
+
+- **Auto-compact at** in **Kimi Code settings** sets how full the context window gets before Kimi compacts on its own: 50% to 90%, where Kimi's default is 85%. A lower value keeps the context, and each message, smaller.
+- **Compact idle threads** in **Settings → Providers → Advanced** applies to Kimi too. With **When you return**, a thread over 200,000 tokens that sat idle past Kimi's cache lifetime shows **Compact** next to Send; click it to switch to **Keep** and send with the full history. T3 Code uses the lifetimes Kimi Code itself goes by: 30 minutes for the K3 models on a subscription and an hour for the others. They are Kimi's estimates, so **Before the cache expires** works like **When you return** for Kimi.
+
+T3 Code repeats two of Kimi's own cautions where you choose: the model list marks **K3.1 Pro Highspeed** as using about twice the quota of K3.1 Pro, and the reasoning levels say that changing the level in a running thread can drop the prompt cache.
 
 When Kimi reports usage, the agent list shows each subagent's model and input and output tokens. Input includes cached tokens. These counts measure work and do not directly indicate the percentage of your plan used.
 

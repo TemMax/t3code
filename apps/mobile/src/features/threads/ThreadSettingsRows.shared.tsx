@@ -45,7 +45,9 @@ export function ModelRowContent(
   const gt = useGT();
   const badge = props.option.providerBadge;
   const providerNameLabel = props.showProvider && badge?.showBadge ? badge.displayName : null;
-  const subtitle = [providerNameLabel, props.option.subtitle].filter(Boolean).join(" · ");
+  const subtitle = [providerNameLabel, props.option.subtitle, props.option.note]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <View
       style={props.minimumHeight === undefined ? undefined : { minHeight: props.minimumHeight }}
@@ -60,6 +62,7 @@ export function ModelRowContent(
           props.option.label,
           props.showProvider ? props.option.providerLabel : null,
           props.option.subtitle,
+          props.option.note,
         ]
           .filter(Boolean)
           .join(", ")}
