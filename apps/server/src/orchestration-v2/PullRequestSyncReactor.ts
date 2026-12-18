@@ -3,7 +3,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
   type PullRequestSummary,
-  type ThreadId,
+  ThreadId,
   type ThreadPullRequestKey,
   type ThreadPullRequestLink,
   type ThreadPullRequestSnapshot,
@@ -42,6 +42,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { parseTeamFlowStepOrigin, TEAM_FLOW_WORKFLOW } from "./teamFlowRuns.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 
 const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
@@ -931,6 +932,38 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  // A team flow step works in a hidden thread of its own. A pull request it links there is linked
+  // to the thread the user sees too, which otherwise settles as if that work had already ended.
+  const linkTeamFlowParent = Effect.fn("PullRequestSyncReactor.linkTeamFlowParent")(
+    function* (threadId: ThreadId, link: ThreadPullRequestLink) {
+      if (link.snapshot !== null || (link.source !== "agent" && link.source !== "created")) return;
+      const [thread] = yield* projections.getThreadsWithPullRequests(threadId);
+      const origin = thread?.workflowRun;
+      if (origin?.workflow !== TEAM_FLOW_WORKFLOW) return;
+      const parentThreadId = parseTeamFlowStepOrigin(origin.step)?.parentThreadId;
+      if (parentThreadId === undefined) return;
+      const key = normalizeThreadPullRequestKey(link);
+      yield* engine.dispatch({
+        type: "thread.pull-request.link",
+        // Stable per pull request, so a later step cannot relink one the user unlinked.
+        commandId: CommandId.make(
+          `server:team-flow-pr-link:${parentThreadId}:${threadPullRequestKeyOf(key)}`,
+        ),
+        threadId: ThreadId.make(parentThreadId),
+        ...key,
+        url: link.url,
+        ...(link.repositoryWebUrl !== undefined && { repositoryWebUrl: link.repositoryWebUrl }),
+        source: link.source,
+      });
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause(
+          logSkipped("linking a team flow step's pull request to its thread failed", { threadId }),
+        ),
+      ),
+  );
+
   // A push can start new checks, so the thread's watches forget whether checks were running and
   // hold the thread until they read the pull request again. The run is still going, so the
   // thread never shows as done in between.
@@ -987,7 +1020,10 @@ export const make = Effect.gen(function* () {
       Stream.runForEach(events, (event) => {
         switch (event.type) {
           case "thread.pull-request-link-updated":
-            return requestUnsyncedLinks(event.threadId, [event.payload]);
+            return Effect.andThen(
+              requestUnsyncedLinks(event.threadId, [event.payload]),
+              linkTeamFlowParent(event.threadId, event.payload),
+            );
           case "thread.pull-request-synced":
             return requestUnsyncedLinks(
               event.threadId,

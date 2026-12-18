@@ -23,6 +23,7 @@ export interface PullRequestTestThread {
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
   readonly latestUserMessageAt: string | null;
   readonly lineage?: OrchestrationV2ThreadShell["lineage"];
+  readonly workflowRun?: OrchestrationV2ThreadShell["workflowRun"];
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly archivedAt: string | null;
