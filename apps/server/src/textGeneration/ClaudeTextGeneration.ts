@@ -17,7 +17,6 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
-  readTeamFlowProposalOutput,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
 import {
@@ -166,7 +165,6 @@ interface ClaudeProcessRequest {
   readonly jsonSchema: string | undefined;
   readonly modelSelection: ModelSelection;
   readonly attachments?: TextGenerationOperations.Request<Schema.Top>["attachments"];
-  readonly images?: TextGenerationOperations.Request<Schema.Top>["images"];
   readonly investigate?: TextGenerationOperations.Request<Schema.Top>["investigate"];
   readonly timeoutMs?: number | undefined;
   /** Print every message as stream-json, not only the result. */
@@ -263,7 +261,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     investigate,
     timeoutMs,
     attachments,
-    images = [],
     streamOutput = false,
   }: ClaudeProcessRequest) {
     // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
@@ -330,8 +327,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
     );
-    const teamText =
-      operation === "generateTeamFlowText" || operation === "generateTeamFlowProposal";
+    const teamText = operation === "generateTeamFlowText";
     const isolateSettings = investigate !== undefined || teamText;
     const userSettings = isolateSettings
       ? yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
@@ -376,23 +372,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     // `claude -p` accepts images only as content blocks of a stream-json user message.
     const apiModelId = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
-    if (images.length > 0 && textOnlyModels.has(apiModelId)) {
-      return yield* new TextGenerationError({
-        operation,
-        detail: "This Claude model cannot read images. Choose another model.",
-      });
-    }
-    const imageBlocks = [
-      ...(textOnlyModels.has(apiModelId) ? [] : yield* readImageBlocks(attachments)),
-      ...images.map((image) => ({
-        type: "image" as const,
-        source: {
-          type: "base64" as const,
-          media_type: image.mimeType,
-          data: Buffer.from(image.bytes).toString("base64"),
-        },
-      })),
-    ];
+    const imageBlocks = textOnlyModels.has(apiModelId) ? [] : yield* readImageBlocks(attachments);
     const imageStdin =
       imageBlocks.length > 0
         ? `${yield* encodeJsonForOperation(
@@ -414,14 +394,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig().pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       );
-      if (
-        (operation === "generateTeamFlowProposal" || operation === "generateTeamFlowText") &&
-        managedMcpConfig
-      ) {
+      if (operation === "generateTeamFlowText" && managedMcpConfig) {
         return yield* new TextGenerationError({
           operation,
           detail:
-            "The editor assistant cannot isolate Claude from managed MCP servers. Choose another model.",
+            "A text-only step cannot isolate Claude from managed MCP servers. Choose another model.",
         });
       }
       const spawnCommand = yield* resolveSpawnCommand(
@@ -432,7 +409,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           ...(streamJson || streamOutput
             ? ["--output-format", "stream-json", "--verbose"]
             : ["--output-format", "json"]),
-          ...(operation === "generateTeamFlowProposal" ? ["--include-partial-messages"] : []),
           ...(jsonSchemaStr === undefined ? [] : ["--json-schema", jsonSchemaStr]),
           "--model",
           apiModelId,
@@ -479,9 +455,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          operation === "generateTeamFlowProposal"
-            ? readTeamFlowProposalOutput("claude", child.stdout)
-            : readStreamAsString(operation, child.stdout),
+          readStreamAsString(operation, child.stdout),
           readStreamAsString(operation, child.stderr),
           child.exitCode.pipe(
             Effect.mapError((cause) =>
@@ -513,9 +487,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     return yield* runClaudeAttempt(true).pipe(
       // Text-only models (custom models behind Anthropic-compatible endpoints) reject image blocks.
-      // A request's own images are what it asks about, so it never answers without them.
       Effect.filterOrElse(
-        (result) => result.exitCode === 0 || imageStdin === undefined || images.length > 0,
+        (result) => result.exitCode === 0 || imageStdin === undefined,
         (imageResult) =>
           runClaudeAttempt(false).pipe(
             Effect.tap((result) =>
@@ -569,11 +542,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       toJsonSchemaObject(outputSchemaJson),
       "Failed to encode structured output schema.",
     );
-    const { result: rawStdout } = yield* runClaudeProcess({
-      ...request,
-      jsonSchema,
-      streamOutput: operation === "generateTeamFlowProposal",
-    });
+    const { result: rawStdout } = yield* runClaudeProcess({ ...request, jsonSchema });
 
     const output = yield* decodeClaudeOutput(rawStdout).pipe(
       Effect.catchTags({
@@ -661,7 +630,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       "ClaudeTextGeneration",
       <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
         Effect.scoped(runClaudeJson(request)),
-      { enforcesOutputSchema: true, toolFree: true },
+      { enforcesOutputSchema: true },
     ),
     generateTeamFlowText,
   } satisfies ProviderTextGeneration;

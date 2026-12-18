@@ -14,7 +14,7 @@ import {
   type ServerSelfUpdateOutcome,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type TeamFlowGetInput,
-  type TeamFlowProposalInput,
+  type TeamFlowEditorSyncInput,
   type TeamFlowPublishInput,
   UsageLimitSourceId,
   type UsageSummary,
@@ -1643,7 +1643,7 @@ describe("MCP gateway and icon query inputs", () => {
 });
 
 describe("team flow format", () => {
-  it.effect("names the execution format on every read, publication and proposal", () =>
+  it.effect("names the execution format on every read, publication and editor draft", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const sent: Array<[string, unknown]> = [];
@@ -1662,10 +1662,9 @@ describe("team flow format", () => {
               sent.push([WS_METHODS.teamFlowsPublish, input]);
               return { summary: {}, version };
             }),
-          [WS_METHODS.teamFlowsPropose]: (input: TeamFlowProposalInput) =>
+          [WS_METHODS.teamFlowsEditorSync]: (input: TeamFlowEditorSyncInput) =>
             Effect.sync(() => {
-              sent.push([WS_METHODS.teamFlowsPropose, input]);
-              return { explanation: "Nothing to change." };
+              sent.push([WS_METHODS.teamFlowsEditorSync, input]);
             }),
         } as unknown as WsRpcProtocolClient;
         const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
@@ -1695,7 +1694,7 @@ describe("team flow format", () => {
           _id,
           stream,
         ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
-        // Publishing and proposing need `settings:write`; the host's session grants it.
+        // Publishing and the editor chat need `settings:write`; the host's session grants it.
         const grant = {
           authenticated: true,
           auth: {
@@ -1749,16 +1748,13 @@ describe("team flow format", () => {
             input: { graph, id: "team", expectedVersion: 1 },
           }),
         );
-        const propose = yield* Effect.promise(() =>
-          runAtomCommand(registry, atoms.proposeTeamFlow, {
+        const sync = yield* Effect.promise(() =>
+          runAtomCommand(registry, atoms.syncTeamFlowEditorChat, {
             environmentId,
-            input: {
-              request: "Explain it.",
-              modelSelection: { instanceId: "codex", model: "gpt-5.5" },
-            } as unknown as TeamFlowProposalInput,
+            input: { threadId: "editor-chat", context: { graph } } as TeamFlowEditorSyncInput,
           }),
         );
-        expect(AsyncResult.isSuccess(publish) && AsyncResult.isSuccess(propose)).toBe(true);
+        expect(AsyncResult.isSuccess(publish) && AsyncResult.isSuccess(sync)).toBe(true);
         expect(sent).toEqual([
           [
             WS_METHODS.teamFlowsGet,
@@ -1774,11 +1770,10 @@ describe("team flow format", () => {
             },
           ],
           [
-            WS_METHODS.teamFlowsPropose,
+            WS_METHODS.teamFlowsEditorSync,
             {
-              request: "Explain it.",
-              modelSelection: { instanceId: "codex", model: "gpt-5.5" },
-              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+              threadId: "editor-chat",
+              context: { graph, formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION },
             },
           ],
         ]);

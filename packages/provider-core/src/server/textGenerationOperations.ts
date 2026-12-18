@@ -13,7 +13,6 @@ import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
 import type {
   ProviderTextGeneration,
-  TextGenerationImage,
   TeamFlowTextGenerationInput,
   TeamFlowTextUsage,
 } from "./textGeneration.ts";
@@ -33,15 +32,6 @@ import {
 } from "./textGenerationUtils.ts";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
-
-// The graph travels as a string: strict structured output rejects the graph schema's optional keys.
-export const TeamFlowProposalOutput = Schema.Struct({
-  explanation: Schema.String,
-  graph: Schema.String,
-});
-
-const TEAM_FLOW_PROPOSAL_JSON_REPLY_INSTRUCTION =
-  'Return only a JSON object with an "explanation" string and a "graph" string. Do not include Markdown fences or commentary.';
 
 // Only for runners that decode JSON from plain text: with an enforced schema, also asking for
 // a JSON object makes some models put a JSON string inside the "transcription" field.
@@ -122,8 +112,6 @@ export interface Request<S extends Schema.Top> {
   readonly outputSchema: S;
   readonly modelSelection: ModelSelection;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
-  /** Images held in memory; unlike stored attachments, a runner never answers without them. */
-  readonly images?: ReadonlyArray<TextGenerationImage> | undefined;
   /** Bounds the model's answer; a runner that times it itself excludes its provider's startup. */
   readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
   /** Investigate cwd with read-only tools across turns; fail if the runner cannot guarantee read-only access. */
@@ -215,8 +203,6 @@ export function fromRunner(
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
-    /** Outside investigations the model gets no tools at all, not even read-only ones. */
-    readonly toolFree?: boolean;
   },
 ): ProviderTextGeneration {
   const run: Runner = options?.timesResponse
@@ -356,24 +342,7 @@ export function fromRunner(
     return { phase: generated.phase, label };
   });
 
-  const generateTeamFlowProposal: ProviderTextGeneration["generateTeamFlowProposal"] = Effect.fn(
-    `${name}.generateTeamFlowProposal`,
-  )(function* (input) {
-    return yield* run({
-      operation: "generateTeamFlowProposal",
-      cwd: input.cwd,
-      prompt: options?.enforcesOutputSchema
-        ? input.prompt
-        : `${input.prompt}\n\n${TEAM_FLOW_PROPOSAL_JSON_REPLY_INSTRUCTION}`,
-      outputSchema: TeamFlowProposalOutput,
-      modelSelection: input.modelSelection,
-      timeoutMs: input.timeoutMs,
-      images: input.images,
-    });
-  });
-
   return {
-    ...(options?.toolFree ? { generateTeamFlowProposal } : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

@@ -105,6 +105,7 @@ export function withCreationProvenance(
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        teamEditor: _teamEditor,
         ...rest
       } = command;
       return { ...rest, ...provenance };

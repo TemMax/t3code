@@ -163,6 +163,7 @@ import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.t
 import * as ProjectService from "../src/project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunner.ts";
 import * as PromptStash from "../src/promptStash/PromptStash.ts";
+import * as TeamFlowEditor from "../src/agentTeams/TeamFlowEditor.ts";
 import * as TeamFlowStore from "../src/agentTeams/TeamFlowStore.ts";
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as ThreadWorkspaceService from "../src/project/ThreadWorkspaceService.ts";
@@ -1077,6 +1078,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         ClientProfile.layer,
         PromptStash.layer,
         TeamFlowStore.layer,
+        TeamFlowEditor.layerDrafts,
         AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
         WorkspacePreviewRevisions.layer,
         ServerLifecycleEvents.layer,

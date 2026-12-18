@@ -23,7 +23,9 @@ import { McpSignIn } from "../mcpApps/McpSignIn.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { layerDrafts } from "../agentTeams/TeamFlowEditor.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { editorChatsOnly } from "../mcp/toolkits/teamEditor/tools.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import {
   CLAUDE_PROVIDER,
@@ -90,6 +92,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PreviewBrowser)({}),
   Layer.mock(PreviewManager)({}),
   Layer.mock(Workflows)({}),
+  layerDrafts,
   Layer.mock(ProjectCloneTracker)({}),
   Layer.mock(ProjectService)({}),
   Layer.mock(ProjectSetupScriptRunner)({}),
@@ -183,7 +186,9 @@ it.effect("agent context matches the committed budget", () =>
               const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
               return (
                 enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                enabledWhen !== McpInvocationContext.linkedCallersOnly
+                enabledWhen !== McpInvocationContext.linkedCallersOnly &&
+                // Only the team editor's own chat lists it, so it costs no other thread anything.
+                enabledWhen !== editorChatsOnly
               );
             })
             .map(({ tool }) => ({

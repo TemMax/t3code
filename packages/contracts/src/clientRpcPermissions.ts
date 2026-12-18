@@ -43,7 +43,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.teamFlowsArchive]: AuthSettingsWriteScope,
   [WS_METHODS.teamFlowsRestore]: AuthSettingsWriteScope,
   // Drafting spends the chosen model's usage on a team only an editor can publish.
-  [WS_METHODS.teamFlowsPropose]: AuthSettingsWriteScope,
+  [WS_METHODS.teamFlowsEditorStart]: AuthSettingsWriteScope,
+  [WS_METHODS.teamFlowsEditorSync]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // Listing models spends the stored API key, so only those who can choose a model may.

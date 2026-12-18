@@ -159,7 +159,10 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
-  const traitsInput = resolveComposerTraitsInput({
+  // A versioned team runs each step on the model its graph names, so the thread's is only shown.
+  const teamModelsNote =
+    agentTeam?.choice.kind === "flow" ? gt`The team sets the model and effort of each step.` : null;
+  const ownTraitsInput = resolveComposerTraitsInput({
     provider: selectedProvider,
     instanceId: selectedInstanceId,
     ...(routeKind === "server"
@@ -173,6 +176,7 @@ export function ComposerControlsBar(props: {
     promptUltrathink,
     onPromptEdit,
   });
+  const traitsInput = teamModelsNote === null ? ownTraitsInput : null;
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
   const restingBlockDefs = [
     ...(agentTeam
@@ -245,11 +249,13 @@ export function ComposerControlsBar(props: {
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
       triggerSuffix={effort.suffix}
-      triggerDetail={effort.detail}
+      triggerDetail={teamModelsNote ?? effort.detail}
       triggerShortcuts={
         pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
       }
-      effortColumn={<ComposerEffortColumn traits={traitsInput} />}
+      effortColumn={
+        <ComposerEffortColumn traits={traitsInput} note={teamModelsNote ?? undefined} />
+      }
       footer={
         <ComposerPickerFooter
           traits={traitsInput}
@@ -269,7 +275,9 @@ export function ComposerControlsBar(props: {
         ? { activeProviderIconClassName: modelPickerIconClassName }
         : {})}
       onOpenChange={onModelPickerOpenChange}
-      getModelDisabledReason={getModelDisabledReason}
+      getModelDisabledReason={
+        teamModelsNote === null ? getModelDisabledReason : () => teamModelsNote
+      }
       onOpenProviderSetup={onOpenProviderSetup}
       {...(onAddProvider ? { onAddProvider } : {})}
     />

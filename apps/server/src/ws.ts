@@ -154,8 +154,8 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as ClientProfile from "./clientProfile.ts";
 import * as PromptStash from "./promptStash/PromptStash.ts";
+import * as TeamFlowEditor from "./agentTeams/TeamFlowEditor.ts";
 import * as TeamFlowStore from "./agentTeams/TeamFlowStore.ts";
-import * as TeamFlowProposal from "./agentTeams/TeamFlowProposal.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -2129,7 +2129,7 @@ export const layerWsRpc = (
       const promptStash = yield* PromptStash.PromptStash;
       const teamFlows = yield* TeamFlowStore.TeamFlowStore;
       // Built here from the RPC layer's own services, so the server's layers stay as they are.
-      const teamFlowProposals = yield* TeamFlowProposal.make;
+      const teamFlowEditorChats = yield* TeamFlowEditor.makeChats;
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
@@ -3676,7 +3676,12 @@ export const layerWsRpc = (
         [WS_METHODS.teamFlowsPublish]: (input) => teamFlows.publish(input, currentSession),
         [WS_METHODS.teamFlowsArchive]: ({ id }) => teamFlows.archive(id, currentSession),
         [WS_METHODS.teamFlowsRestore]: ({ id }) => teamFlows.restore(id, currentSession),
-        [WS_METHODS.teamFlowsPropose]: (input) => teamFlowProposals.propose(input, currentSession),
+        [WS_METHODS.teamFlowsEditorStart]: (input) =>
+          teamFlowEditorChats.start(input, currentSession),
+        [WS_METHODS.teamFlowsEditorSync]: (input) =>
+          teamFlowEditorChats.sync(input, currentSession),
+        [WS_METHODS.teamFlowsEditorWatch]: (input) =>
+          teamFlowEditorChats.watch(input, currentSession),
         [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
         [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
           const thread =

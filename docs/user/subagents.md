@@ -29,7 +29,7 @@ Pick an option next to the model. Your choice applies to this thread starting wi
 - **Auto** (default): the agent decides when to delegate and to which model.
 - **Solo**: the agent works alone. T3 Code refuses its delegated tasks and follow-ups to earlier ones. New threads you ask for still work.
 - **An existing team without a version** lets the lead delegate by role to the models you saved.
-- **A team graph** runs the steps you drew in the order you chose. See [Team graphs](#team-graphs).
+- **A team graph** runs the steps you drew in the order you chose. Each step uses the model and effort its agent has in the graph, so on web and desktop the chat's model menu only shows a model and can't change it. See [Team graphs](#team-graphs).
 
 Turn off **Enable agent teams** to hide the menu and return new tasks to **Auto** across the environment. A named team finishes its current task. A team graph stops when it next tries to start an agent step. Your teams and thread selections are saved for when you turn the feature back on.
 
@@ -186,22 +186,20 @@ Select a step and open one of its **Connections** to change the destination. Cho
 
 An agent can run several steps. Editing it changes every step it runs. To change one step only, choose **Own copy for this step**. You can also copy or link an agent from another saved team. A linked agent changes only when you choose **Update to v…**.
 
-### Ask the editor to change the graph
+### Ask an agent to change the graph
 
-In the side panel's **Chat**, describe what you want in plain words, such as "add a second review" or "use another model for this step". Select a step, agent or connection to ask about it.
+The side panel's **Chat** is a full chat with an agent, like any thread. Pick the project it works in and choose **Start chat**. The agent can read that project, search the web, open links and use skills and MCP servers, on any provider and model you choose in the message box. It has no team menu and always works on **Auto**. It also reads the draft you are editing and can propose changes to it.
 
-To show the editor an example, attach a screenshot with the paperclip, paste it or drop it in the message box. Describe what you want to change. You can include up to four images. Only that request sends the images to the model.
+Discuss the team in plain words, such as "add a second review", "use another model for this step" or "build a team around this skill". Select a step, agent or connection to ask about it.
 
-When the editor proposes changes, choose **Before** for the current draft or **After** for the proposal. The comparison above the canvas highlights the words that changed, even when every step stays in place. Select a change in the chat to see it on the canvas. Questions about what's on screen use the version you're viewing. Requests for further edits build on the proposal.
+When the agent proposes changes, choose **Before** for the current draft or **After** for the proposal. The comparison above the canvas highlights the words that changed, even when every step stays in place. Select a change in the proposal to see it on the canvas. Further requests build on the proposal.
 
-Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the editor works, ask again using the new draft.
+Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the agent works, its proposal is dropped: ask again.
 
-The chat stays with the draft in this window. Reloading or closing the window clears the conversation. If a request stops or times out, you can edit it and send it again. The assistant gets the current draft, any pending proposal and recent answered messages.
-
-- The editor runs on the model you choose under **Editor model**. Each draft remembers your choice while this window stays open. It doesn't change the models assigned to the team's steps. Drafting needs a supported Claude or Codex CLI. Managed Codex sessions do not support it. Claude can't draft on a computer where your organization installs managed MCP servers for it.
-- A proposal can't add skills, give an agent more access, move an agent out of its own worktree, or link to another team. Make those changes yourself.
+- The chat doesn't appear among your threads. It is deleted when you discard the draft, end the chat, or close the editor with nothing left unsaved. A draft you keep keeps its chat while this window stays open.
+- A proposal can add skills to an agent, and shows each one before you apply it. It can't give an agent more access, move an agent out of its own worktree, link to another team, or add or change a script. Make those changes yourself.
 - Applying a proposal never publishes it.
-- Drafting is unavailable when your organization manages agent teams.
+- The chat is unavailable when your organization manages agent teams.
 
 ### Versions
 

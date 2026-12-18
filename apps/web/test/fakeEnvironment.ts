@@ -16,7 +16,6 @@ import {
   RuntimeRequestId,
   ServerConfig,
   TeamFlowError,
-  TeamFlowProposalError,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -37,12 +36,17 @@ import {
   type ResolvedKeybindingsConfig,
   type TeamFlowArchiveInput,
   type TeamFlowCatalogEvent,
+  type TeamFlowEditorContext,
+  type TeamFlowEditorEvent,
+  type TeamFlowEditorStartInput,
+  type TeamFlowEditorSyncInput,
   type TeamFlowGetInput,
   type TeamFlowHistoryInput,
   type TeamFlowPublishInput,
   type TeamFlowSummary,
   type TeamFlowVersion,
   validateTeamFlow,
+  teamFlowLeadModel,
 } from "@t3tools/contracts";
 import type {
   ConnectionAttemptError,
@@ -139,7 +143,7 @@ const makeServerConfig = (
         teamFlows,
         teamFlowExecution,
         teamFlowMigration: teamFlows,
-        teamFlowProposalImages: teamFlows,
+        teamFlowEditorChat: teamFlows,
       },
     },
     auth,
@@ -260,6 +264,8 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
+  /** Makes this the chat of a team draft in the team editor. */
+  readonly teamEditor?: true;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
@@ -375,6 +381,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       parentThreadId: parentOf(thread) ?? null,
       relationshipToParent: thread.providerSubagentOf ? "subagent" : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
+      ...(thread.teamEditor ? { teamEditor: true } : {}),
     },
     forkedFrom: null,
     createdBy: thread.providerSubagentOf ? "agent" : "user",
@@ -527,20 +534,27 @@ const publishSnapshots = () => {
 let teamFlowVersions: ReadonlyArray<TeamFlowVersion> = [];
 let teamFlowArchived = new Map<string, string>();
 const teamFlowSubscribers = new Set<Queue.Queue<TeamFlowCatalogEvent>>();
+let teamEditorContexts: TeamFlowEditorContext[] = [];
+let teamEditorProposals = 0;
+const teamEditorWatchers = new Set<Queue.Queue<TeamFlowEditorEvent>>();
 const teamFlowSummaries = (): ReadonlyArray<TeamFlowSummary> => {
   const latest = new Map<string, TeamFlowVersion>();
   for (const version of teamFlowVersions) {
     const current = latest.get(version.id);
     if (current === undefined || current.version < version.version) latest.set(version.id, version);
   }
-  return [...latest.values()].map((version) => ({
-    id: version.id,
-    ...(version.migratedFrom && { migratedFrom: version.migratedFrom }),
-    name: version.graph.name,
-    version: version.version,
-    publishedAt: version.publishedAt,
-    archivedAt: teamFlowArchived.get(version.id) ?? null,
-  }));
+  return [...latest.values()].map((version) => {
+    const lead = teamFlowLeadModel(version.graph);
+    return {
+      id: version.id,
+      ...(version.migratedFrom && { migratedFrom: version.migratedFrom }),
+      name: version.graph.name,
+      version: version.version,
+      ...(lead && { lead }),
+      publishedAt: version.publishedAt,
+      archivedAt: teamFlowArchived.get(version.id) ?? null,
+    };
+  });
 };
 const teamFlowSummary = (id: string) => teamFlowSummaries().find((flow) => flow.id === id);
 const publishTeamFlowEvent = (event: TeamFlowCatalogEvent) => {
@@ -620,11 +634,21 @@ const handlers: Record<string, (input: never) => unknown> = {
     }),
   [WS_METHODS.teamFlowsArchive]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, true),
   [WS_METHODS.teamFlowsRestore]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, false),
-  // No model here; a test scripts the assistant's answer with `answerRpc`.
-  [WS_METHODS.teamFlowsPropose]: () =>
-    Effect.fail(
-      new TeamFlowProposalError({ reason: "unsupported", detail: "No assistant in this test." }),
-    ),
+  // No agent answers here; a test proposes for it with `proposeToTeamEditor`.
+  [WS_METHODS.teamFlowsEditorStart]: ({ threadId, context }: TeamFlowEditorStartInput) =>
+    Effect.sync(() => {
+      teamEditorContexts.push(context);
+      return { threadId };
+    }),
+  [WS_METHODS.teamFlowsEditorSync]: ({ context }: TeamFlowEditorSyncInput) =>
+    Effect.sync(() => {
+      teamEditorContexts.push(context);
+    }),
+  [WS_METHODS.teamFlowsEditorWatch]: () =>
+    subscribe<TeamFlowEditorEvent>([{ type: "watching", synced: true }], (queue) => {
+      teamEditorWatchers.add(queue);
+      return () => teamEditorWatchers.delete(queue);
+    }),
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -807,6 +831,7 @@ export function installFakeEnvironment(
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
   dispatched = [];
+  teamEditorContexts = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
     project,
@@ -894,6 +919,32 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       else delete handlers[method];
     },
   };
+}
+
+/** The drafts team editors sent for their chats, oldest first. */
+export function teamEditorDrafts(): ReadonlyArray<TeamFlowEditorContext> {
+  return teamEditorContexts;
+}
+
+/** Whether an editor follows its chat yet; a proposal made before that reaches no one. */
+export function teamEditorWatched(): boolean {
+  return teamEditorWatchers.size > 0;
+}
+
+/** A change the editor chat's agent proposes, against the draft last sent unless `against` is given. */
+export function proposeToTeamEditor(
+  explanation: string,
+  graph: TeamFlowEditorContext["graph"],
+  against = teamEditorContexts.at(-1)!.graph,
+): void {
+  const event: TeamFlowEditorEvent = {
+    type: "proposal",
+    sequence: (teamEditorProposals += 1),
+    explanation,
+    graph,
+    against,
+  };
+  for (const queue of teamEditorWatchers) Queue.offerUnsafe(queue, event);
 }
 
 /** Replaces the team library and pushes the new catalog to the app. */

@@ -10,6 +10,7 @@ import {
   AuthSettingsWriteScope,
   type EnvironmentId,
   isManagedSettingPath,
+  type ModelSelection,
   MAX_AGENT_TEAMS,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -226,8 +227,7 @@ export function useComposerAgentTeam(input: {
       opensWithTeamSkill(store.getComposerDraft(composerDraftTarget)?.prompt ?? "", skillName),
   );
 
-  const leadBlockReason = (team: AgentTeam): string | null => {
-    const { lead } = team;
+  const leadBlockReason = (lead: ModelSelection | undefined): string | null => {
     if (lead === undefined) return null;
     const problem = agentTeamModelProblem(
       lead,
@@ -267,7 +267,7 @@ export function useComposerAgentTeam(input: {
   const teams = enabled && config ? config.settings.agentTeams : [];
   const options = unmigratedAgentTeams(teams, catalog).map((team) => ({
     team,
-    disabledReason: leadBlockReason(team),
+    disabledReason: leadBlockReason(team.lead),
     warning: memberWarning(team),
   }));
   const namedIds = new Set(teams.map((team) => team.id));
@@ -311,9 +311,8 @@ export function useComposerAgentTeam(input: {
   });
 
   /** Picks the choice for this draft, or returns false with everything as it was. */
-  const select = (agentTeamId: string, team: AgentTeam | undefined): boolean => {
+  const select = (agentTeamId: string, lead: ModelSelection | undefined): boolean => {
     cancelHeldComposerSend(targetKey);
-    const lead = team?.lead;
     if (lead) {
       // The team is only picked with its lead: a refused model change leaves both as they were.
       const switched = input.onProviderModelSelect(lead.instanceId, lead.model, {
@@ -333,14 +332,16 @@ export function useComposerAgentTeam(input: {
     if (input.disabled || (supported && !enabled)) return;
     const option = options.find((candidate) => candidate.team.id === agentTeamId);
     if (option && option.disabledReason !== null) return;
-    // A version runs the models its graph names, so the thread's model stays as it is.
-    if (
-      option === undefined &&
-      parseTeamFlowPick(agentTeamId) !== undefined &&
-      !flowOptions.some((flow) => flow.pick === agentTeamId)
-    )
+    if (option !== undefined) {
+      select(agentTeamId, option.team.lead);
       return;
-    select(agentTeamId, option?.team);
+    }
+    const flow = flowOptions.find((candidate) => candidate.pick === agentTeamId);
+    if (flow === undefined && parseTeamFlowPick(agentTeamId) !== undefined) return;
+    // A version runs the models its graph names whatever the thread's is, so the lead's model is
+    // only shown: one the thread can't take is skipped, and the row already picked keeps its own.
+    const lead = agentTeamId === selectedId ? undefined : flow?.summary.lead;
+    select(agentTeamId, leadBlockReason(lead) === null ? lead : undefined);
   });
 
   const flowUpdate: ComposerTeamFlowUpdate | null =
@@ -358,8 +359,8 @@ export function useComposerAgentTeam(input: {
 
   // Runs only while the form, and so the draft it was opened for, is still here.
   const onCreated = useStableCallback((team: AgentTeam) => {
-    const blockReason = leadBlockReason(team);
-    if (enabled && !input.disabled && blockReason === null && select(team.id, team)) {
+    const blockReason = leadBlockReason(team.lead);
+    if (enabled && !input.disabled && blockReason === null && select(team.id, team.lead)) {
       keepTeamUntilListed(environmentId, team);
       return;
     }

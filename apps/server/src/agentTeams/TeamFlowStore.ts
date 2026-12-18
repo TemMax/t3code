@@ -9,9 +9,11 @@ import {
   TeamFlowVersion,
   isManagedSettingPath,
   teamFlowFormatVersion,
+  teamFlowLeadModel,
   teamFlowPick,
   teamFlowReadableAt,
   validateTeamFlow,
+  type ModelSelection,
   type TeamFlowCatalogEvent,
   type TeamFlowHistoryResult,
   type TeamFlowPublishInput,
@@ -69,6 +71,7 @@ interface FlowIndex {
   /** Reserve every number on disk, even if unreadable. Only history needs older versions' names. */
   readonly versions: ReadonlyMap<number, TeamFlowVersionInfo | undefined>;
   readonly latest: TeamFlowVersionInfo;
+  readonly lead: ModelSelection | undefined;
   /** The team format the latest version needs. */
   readonly latestFormat: number;
   readonly archivedAt: string | null;
@@ -104,6 +107,7 @@ const toSummary = (flow: FlowIndex): TeamFlowSummary => ({
   ...(flow.migratedFrom && { migratedFrom: flow.migratedFrom }),
   name: flow.latest.name,
   version: flow.latest.version,
+  ...(flow.lead && { lead: flow.lead }),
   publishedAt: flow.latest.publishedAt,
   archivedAt: flow.archivedAt,
 });
@@ -233,6 +237,7 @@ const make = Effect.gen(function* () {
         ...(stored.migratedFrom && { migratedFrom: stored.migratedFrom }),
         versions,
         latest,
+        lead: teamFlowLeadModel(stored.graph),
         latestFormat: teamFlowFormatVersion(stored.graph),
         archivedAt: yield* readArchive(id),
       } satisfies FlowIndex;
@@ -439,6 +444,7 @@ const make = Effect.gen(function* () {
       ...(migratedFrom && { migratedFrom }),
       versions: new Map([...(previous?.versions ?? []), [version, info]]),
       latest: info,
+      lead: teamFlowLeadModel(stored.graph),
       latestFormat: format,
       archivedAt: null,
     });

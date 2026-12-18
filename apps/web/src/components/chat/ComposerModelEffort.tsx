@@ -545,7 +545,11 @@ function NoEffortRow() {
 }
 
 /** The model picker's effort column: the selected model's levels and its other options. */
-export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | null }) {
+export function ComposerEffortColumn(props: {
+  traits: TraitsSelectionInput | null;
+  /** Said in place of the levels, when something other than this picker sets them. */
+  note?: string | undefined;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const picker = use(DockedPickerContext);
@@ -578,7 +582,13 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >
-        {props.traits ? <EffortLevels traits={props.traits} /> : <NoEffortRow />}
+        {props.note !== undefined ? (
+          <p className="px-2 py-1.5 text-muted-foreground text-sm">{props.note}</p>
+        ) : props.traits ? (
+          <EffortLevels traits={props.traits} />
+        ) : (
+          <NoEffortRow />
+        )}
       </div>
     </>
   );

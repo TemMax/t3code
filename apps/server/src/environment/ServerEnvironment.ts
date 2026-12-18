@@ -329,7 +329,7 @@ export const make = Effect.gen(function* () {
       teamFlows: true,
       teamFlowExecution: true,
       teamFlowMigration: true,
-      teamFlowProposalImages: true,
+      teamFlowEditorChat: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

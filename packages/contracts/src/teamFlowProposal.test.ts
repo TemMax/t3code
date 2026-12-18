@@ -5,14 +5,11 @@ import { RuntimeRequestId, ThreadId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import type { TeamFlow, TeamFlowProgress } from "./teamFlow.ts";
 import {
-  TEAM_FLOW_PROPOSAL_LIMITS,
-  TeamFlowProposalInput,
   TeamFlowRunEvidence,
   teamFlowExecutionEscalations,
   teamFlowRunEvidence,
 } from "./teamFlowProposal.ts";
 
-const decodeInput = Schema.decodeUnknownExit(TeamFlowProposalInput);
 const decodeEvidence = Schema.decodeUnknownSync(TeamFlowRunEvidence);
 
 describe("teamFlowRunEvidence", () => {
@@ -253,26 +250,5 @@ describe("teamFlowExecutionEscalations", () => {
       'Agent "Writer" would become a full agent. Only you can make it one.',
       'Step "Summary" would get a full agent instead of a text-only one.',
     ]);
-  });
-});
-
-describe("TeamFlowProposalInput", () => {
-  const base = {
-    request: "Add a reviewer.",
-    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-  };
-
-  it("bounds the request and the conversation it carries", () => {
-    expect(decodeInput(base)._tag).toBe("Success");
-    expect(decodeInput({ ...base, request: "   " })._tag).toBe("Failure");
-    expect(
-      decodeInput({ ...base, request: "x".repeat(TEAM_FLOW_PROPOSAL_LIMITS.requestChars + 1) })
-        ._tag,
-    ).toBe("Failure");
-    const turns = Array.from({ length: TEAM_FLOW_PROPOSAL_LIMITS.historyTurns + 1 }, () => ({
-      role: "user",
-      text: "again",
-    }));
-    expect(decodeInput({ ...base, history: turns })._tag).toBe("Failure");
   });
 });

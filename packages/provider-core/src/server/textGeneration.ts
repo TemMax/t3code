@@ -135,32 +135,12 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
-/** An image the server decoded and checked; its type comes from its bytes, never from a client. */
-export interface TextGenerationImage {
-  readonly mimeType: string;
-  readonly bytes: Uint8Array;
-}
-
-export interface TeamFlowProposalGenerationInput {
-  /** An empty folder: the assistant reads nothing of the project. */
+export interface TeamFlowTextGenerationInput {
+  /** An empty folder: the step reads nothing of the project. */
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;
   timeoutMs?: number | undefined;
-  /** Shown to the model as images; a model that cannot read them fails the request. */
-  images?: ReadonlyArray<TextGenerationImage> | undefined;
-}
-
-/** `graph` contains a JSON Patch or a complete JSON team. An empty string is an answer only. */
-export interface TeamFlowProposalGenerationResult {
-  explanation: string;
-  graph: string;
-}
-
-export interface TeamFlowTextGenerationInput extends Omit<
-  TeamFlowProposalGenerationInput,
-  "images"
-> {
   /** A JSON Schema whose root is an object; absent asks for a plain-text reply. */
   outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
 }
@@ -188,16 +168,9 @@ export interface TeamFlowTextGenerationResult {
 
 export interface ProviderTextGeneration {
   /**
-   * Present only where the provider answers with every tool turned off, which an editor
-   * assistant needs: its prompt carries text from runs and imported files.
-   */
-  readonly generateTeamFlowProposal?: (
-    input: TeamFlowProposalGenerationInput,
-  ) => Effect.Effect<TeamFlowProposalGenerationResult, TextGenerationError>;
-
-  /**
    * One tool-free reply from exactly the selected model, for a team step that only writes text.
-   * Present only where generateTeamFlowProposal is; it never falls back to another model.
+   * Present only where the provider answers with every tool turned off; it never falls back to
+   * another model.
    */
   readonly generateTeamFlowText?: (
     input: TeamFlowTextGenerationInput,

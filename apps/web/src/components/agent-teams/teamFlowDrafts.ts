@@ -1,82 +1,18 @@
-import type {
-  AgentTeam,
-  EnvironmentId,
-  ModelSelection,
-  ProjectId,
-  RunId,
-  TeamFlow,
-  TeamFlowProposalTurn,
-  TeamFlowRunEvidence,
-  TeamFlowVersion,
+import {
+  teamFlowExecutionEscalations,
+  validateTeamFlow,
+  type AgentTeam,
+  type EnvironmentId,
+  type ProjectId,
+  type RunId,
+  type TeamFlow,
+  type TeamFlowRunEvidence,
+  type TeamFlowVersion,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
-import { sameTeamFlow } from "./teamFlowEditor.logic";
-
-/** What the editor chat says, kept with the draft so a closed studio opens where it was. */
-export type TeamFlowChatEntry =
-  | {
-      readonly id: number;
-      readonly role: "person";
-      readonly text: string;
-      readonly focusLabel?: string;
-      readonly compareSide?: "before" | "after";
-      readonly thumbnails?: ReadonlyArray<{
-        readonly id: string;
-        readonly name: string;
-        readonly src: string | null;
-      }>;
-    }
-  | {
-      readonly id: number;
-      readonly role: "assistant";
-      readonly text: string;
-      readonly model: string;
-    }
-  | {
-      readonly id: number;
-      readonly role: "note";
-      readonly note:
-        | "applied"
-        | "rejected"
-        | "stale"
-        | "invalid"
-        | "failed"
-        | "cancelled"
-        | "unchanged";
-      readonly proposalId?: number;
-      readonly detail?: string;
-    };
-
-/** Only answered turns belong in a refinement. Retrying a failed send must not repeat its prompt. */
-export function teamFlowChatHistory(
-  chat: ReadonlyArray<TeamFlowChatEntry>,
-): TeamFlowProposalTurn[] {
-  const decisions = new Map<number, "applied" | "rejected">();
-  for (const entry of chat) {
-    if (
-      entry.role === "note" &&
-      entry.proposalId !== undefined &&
-      (entry.note === "applied" || entry.note === "rejected")
-    )
-      decisions.set(entry.proposalId, entry.note);
-  }
-  const history: TeamFlowProposalTurn[] = [];
-  for (const [index, entry] of chat.entries()) {
-    const answer = chat[index + 1];
-    if (entry.role !== "person" || answer?.role !== "assistant") continue;
-    const decision = decisions.get(answer.id);
-    history.push(
-      {
-        role: "user",
-        text: entry.text,
-        ...(entry.compareSide && { compareSide: entry.compareSide }),
-      },
-      { role: "assistant", text: answer.text, ...(decision && { decision }) },
-    );
-  }
-  return history;
-}
+import { diffTeamFlows, sameTeamFlow } from "./teamFlowEditor.logic";
 
 export interface TeamFlowProposal {
   readonly id: number;
@@ -86,7 +22,7 @@ export interface TeamFlowProposal {
   readonly against: TeamFlow;
 }
 
-/** A finished run the editor reviews: the assistant sees what happened, never ids or prompts. */
+/** A finished run the editor reviews: the chat's agent sees what happened, never ids or prompts. */
 export interface TeamFlowRunReview {
   readonly runId: RunId;
   readonly evidence: TeamFlowRunEvidence;
@@ -111,11 +47,20 @@ export interface TeamFlowDraftSession {
   readonly draft: TeamFlow;
   readonly past: ReadonlyArray<TeamFlow>;
   readonly future: ReadonlyArray<TeamFlow>;
-  readonly chat: ReadonlyArray<TeamFlowChatEntry>;
-  readonly editorModel?: ModelSelection;
   readonly proposal: TeamFlowProposal | null;
   /** Set when the draft was opened to review a run of `base`. */
   readonly review?: TeamFlowRunReview;
+  /** The draft's chat, where the environment runs it as a thread. It ends with the draft. */
+  readonly agentChat?: TeamFlowAgentChat;
+  /** What the person did with the last proposal, until the next one arrives. */
+  readonly lastDecision?: "applied" | "rejected";
+}
+
+export interface TeamFlowAgentChat {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  /** The last proposal of the thread already shown, so a reopened studio does not show it again. */
+  readonly sequence?: number;
 }
 
 const HISTORY_LIMIT = 60;
@@ -187,7 +132,6 @@ export function ensurePublishedDraft(
       draft: version.graph,
       past: [],
       future: [],
-      chat: [],
       proposal: null,
     });
     notify();
@@ -217,7 +161,6 @@ export function createReviewDraft(
     draft: version.graph,
     past: [],
     future: [],
-    chat: [],
     proposal: null,
     review,
   });
@@ -241,7 +184,7 @@ export function createUnpublishedDraft(
     ? namedTeamDraftKey(environmentId, source.id)
     : `${environmentId}:new-${++counter}`;
   const existing = sessions.get(key);
-  if (existing && (isTeamFlowDraftDirty(existing) || existing.proposal || existing.chat.length > 0))
+  if (existing && (isTeamFlowDraftDirty(existing) || existing.proposal || existing.agentChat))
     return key;
   sessions.set(key, {
     key,
@@ -253,7 +196,6 @@ export function createUnpublishedDraft(
     draft: graph,
     past: [],
     future: [],
-    chat: [],
     proposal: null,
   });
   notify();
@@ -349,27 +291,44 @@ export function replaceTeamFlowDraft(key: string, graph: TeamFlow): void {
   update(key, (session) => ({ ...session, proposal: null }));
 }
 
-type NewChatEntry = TeamFlowChatEntry extends infer Entry
-  ? Entry extends TeamFlowChatEntry
-    ? Omit<Entry, "id">
-    : never
-  : never;
+export function setTeamFlowProposal(key: string, proposal: TeamFlowProposal | null): void {
+  update(key, ({ lastDecision, ...session }) => ({
+    ...session,
+    proposal,
+    ...(proposal === null && lastDecision !== undefined ? { lastDecision } : {}),
+  }));
+}
 
-export function addTeamFlowChat(key: string, entry: NewChatEntry): number {
-  const id = ++counter;
+/** Applies the proposal on screen as one undoable edit. Returns the graph, or nothing if refused. */
+export function applyTeamFlowProposal(key: string): TeamFlow | undefined {
+  const current = sessions.get(key);
+  if (current?.proposal == null) return undefined;
+  const { proposal: shown } = current;
+  if (
+    !sameTeamFlow(current.draft, shown.against) ||
+    validateTeamFlow(shown.graph).length > 0 ||
+    teamFlowExecutionEscalations(current.draft, shown.graph).length > 0 ||
+    diffTeamFlows(current.draft, shown.graph).length === 0
+  )
+    return undefined;
+  editTeamFlowDraft(key, () => shown.graph);
+  update(key, (session) => ({ ...session, proposal: null, lastDecision: "applied" }));
+  return shown.graph;
+}
+
+export function rejectTeamFlowProposal(key: string): void {
   update(key, (session) => ({
     ...session,
-    chat: [...session.chat, { ...entry, id } as TeamFlowChatEntry].slice(-80),
+    proposal: null,
+    ...(session.proposal ? { lastDecision: "rejected" as const } : {}),
   }));
-  return id;
 }
 
-export function setTeamFlowEditorModel(key: string, editorModel: ModelSelection): void {
-  update(key, (session) => ({ ...session, editorModel }));
-}
-
-export function setTeamFlowProposal(key: string, proposal: TeamFlowProposal | null): void {
-  update(key, (session) => ({ ...session, proposal }));
+export function setTeamFlowAgentChat(key: string, agentChat: TeamFlowAgentChat | null): void {
+  update(key, ({ agentChat: _agentChat, ...session }) => ({
+    ...session,
+    ...(agentChat === null ? {} : { agentChat }),
+  }));
 }
 
 export const nextTeamFlowRequestId = () => ++counter;
@@ -393,13 +352,7 @@ export function openTeamFlowStudio(key: string | null): void {
   if (openStudioKey === key) return;
   const previous = openStudioKey && sessions.get(openStudioKey);
   openStudioKey = key;
-  if (
-    previous &&
-    previous.initialGraph &&
-    !isTeamFlowDraftDirty(previous) &&
-    !previous.proposal &&
-    !previous.chat.length
-  ) {
+  if (previous && previous.initialGraph && !isTeamFlowDraftDirty(previous) && !previous.proposal) {
     discardTeamFlowDraft(previous.key);
   }
   for (const listener of studioListeners) listener();

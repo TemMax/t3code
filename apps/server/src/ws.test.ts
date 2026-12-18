@@ -143,6 +143,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ClientProfile from "./clientProfile.ts";
 import * as PromptStash from "./promptStash/PromptStash.ts";
+import * as TeamFlowEditor from "./agentTeams/TeamFlowEditor.ts";
 import * as TeamFlowStore from "./agentTeams/TeamFlowStore.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -1644,6 +1645,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ClientProfile.ClientProfile)({}),
   Layer.mock(PromptStash.PromptStash)({}),
   Layer.mock(TeamFlowStore.TeamFlowStore)({}),
+  TeamFlowEditor.layerDrafts,
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(HostResources.HostResources)({}),

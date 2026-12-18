@@ -287,7 +287,18 @@ export const TeamFlowVersionInfo = Schema.Struct({
 });
 export type TeamFlowVersionInfo = typeof TeamFlowVersionInfo.Type;
 
-/** What the catalog shows of a team: no instructions, models or steps. */
+/**
+ * The model of the agent a run starts with, or undefined when the start leads to several steps
+ * or to one no agent does. The composer shows it for a picked team.
+ */
+export function teamFlowLeadModel(graph: TeamFlow): ModelSelection | undefined {
+  const first = graph.edges.filter((edge) => edge.from === graph.entry && edge.kind === "next");
+  if (first.length !== 1) return undefined;
+  const agentId = graph.nodes.find((node) => node.id === first[0]!.to)?.agentId;
+  return graph.agents.find((agent) => agent.id === agentId)?.modelSelection;
+}
+
+/** What the catalog shows of a team: no instructions or steps, and only its lead's model. */
 export const TeamFlowSummary = Schema.Struct({
   id: TeamFlowId,
   /** Existing threads keep this named team's settings. New threads use the graph. */
@@ -295,6 +306,8 @@ export const TeamFlowSummary = Schema.Struct({
   name: Name,
   /** The latest version. */
   version: PositiveInt,
+  /** That version's `teamFlowLeadModel`. Older servers leave it out. */
+  lead: Schema.optionalKey(ModelSelection),
   publishedAt: IsoDateTime,
   /** Archived teams take no new threads; their versions stay readable. */
   archivedAt: Schema.NullOr(IsoDateTime),
