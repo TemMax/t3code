@@ -7490,6 +7490,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "Wartet auf deine Genehmigung",
+  "a12bd456d71afe93": ["Wartet auf deine Genehmigung: ", ["step"]],
+  "c72f4ba037da30de": "Team pausiert",
+  "44a02251da201874": "Team arbeitet",
   "5887433c45d03e78": "Thread kopiert",
   "f8dd92a3549f906f": "Thread konnte nicht kopiert werden",
   "86dc00963b0c0848": "PR-Link kopiert",

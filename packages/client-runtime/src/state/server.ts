@@ -13,6 +13,7 @@ import {
   SERVER_SETTINGS_DEFAULTS_DIGEST,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type ServerConfig,
+  type TeamFlowEditorEvent,
   type TeamFlowSummary,
   type ServerConfigStreamEvent,
   type ServerFeatureFlags,
@@ -267,6 +268,18 @@ export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
 }
+
+/**
+ * What a watched editor chat last said: its proposal, and `lost`, which changes each time the
+ * server says it holds no draft for the chat, as after each restart.
+ */
+export interface TeamFlowEditorWatchState {
+  readonly lost: number;
+  readonly proposal?: Extract<TeamFlowEditorEvent, { readonly type: "proposal" }>;
+}
+
+// Counted here, not in the stream, so a reconnected stream never repeats a value.
+let teamFlowEditorLosses = 0;
 
 // Servers refuse a client that names no team format any team it would not keep whole.
 const withTeamFlowFormat = <Input extends object>(input: Input) => ({
@@ -1940,6 +1953,25 @@ export function createServerEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  // While an editor reads this, the server keeps the chat's thread; the latest proposal is enough.
+  const teamFlowEditorWatch = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:team-flows:editor-watch",
+    tag: WS_METHODS.teamFlowsEditorWatch,
+    idleTtlMs: 0,
+    transform: (stream) =>
+      stream.pipe(
+        Stream.mapAccum(
+          (): TeamFlowEditorWatchState => ({ lost: 0 }),
+          (state, event) => {
+            const next: TeamFlowEditorWatchState =
+              event.type === "watching"
+                ? { ...state, lost: event.synced ? state.lost : (teamFlowEditorLosses += 1) }
+                : { ...state, proposal: event };
+            return [next, [next]] as const;
+          },
+        ),
+      ),
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -2258,6 +2290,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
     teamFlowsLive,
+    teamFlowEditorWatch,
     teamFlowHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:team-flows:history",
       tag: WS_METHODS.teamFlowsHistory,
@@ -2675,11 +2708,24 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
-    // Saves nothing, so it stays off the config queue; the editor drops a reply it no longer wants.
-    proposeTeamFlow: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:team-flows:propose",
-      tag: WS_METHODS.teamFlowsPropose,
-      execute: (input) => requestGuarded(WS_METHODS.teamFlowsPropose, withTeamFlowFormat(input)),
+    startTeamFlowEditorChat: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:editor-start",
+      tag: WS_METHODS.teamFlowsEditorStart,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.teamFlowsEditorStart, {
+          ...input,
+          context: withTeamFlowFormat(input.context),
+        }),
+    }),
+    // The newest draft is the one that counts, so a newer send replaces one still waiting.
+    syncTeamFlowEditorChat: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:editor-sync",
+      tag: WS_METHODS.teamFlowsEditorSync,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.teamFlowsEditorSync, {
+          ...input,
+          context: withTeamFlowFormat(input.context),
+        }),
     }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",

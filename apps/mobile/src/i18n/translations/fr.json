@@ -7528,6 +7528,10 @@
       }
     ]
   ],
+  "1ccde615d197dc74": "En attente de votre approbation",
+  "a12bd456d71afe93": ["En attente de votre approbation : ", ["step"]],
+  "c72f4ba037da30de": "Équipe en pause",
+  "44a02251da201874": "L’équipe travaille",
   "5887433c45d03e78": "Fil copié",
   "f8dd92a3549f906f": "Échec de la copie du fil",
   "86dc00963b0c0848": "Lien de la PR copié",

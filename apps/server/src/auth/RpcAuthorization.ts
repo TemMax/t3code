@@ -224,6 +224,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.teamFlowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.teamFlowsHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.teamFlowsGet]: AuthOrchestrationReadScope,
+  // Watching keeps an editor chat's thread alive and carries proposals for its draft.
+  [WS_METHODS.teamFlowsEditorWatch]: AuthSettingsWriteScope,
   [WS_METHODS.providerUploadFeedback]: AuthOrchestrationOperateScope,
   [WS_METHODS.mcpAppsCallTool]: AuthOrchestrationOperateScope,
   [WS_METHODS.mcpAppsToolInfo]: AuthOrchestrationReadScope,

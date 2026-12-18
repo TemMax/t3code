@@ -1,7 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { NonNegativeInt, PositiveInt, ProjectId, TrimmedString } from "./baseSchemas.ts";
-import { UploadChatImageAttachment } from "./chatAttachment.ts";
+import { NonNegativeInt, PositiveInt, TrimmedString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   isTextOnlyTeamFlowAgent,
@@ -9,7 +8,6 @@ import {
   TeamFlowEdgeUse,
   TeamFlowIssue,
   TeamFlowKey,
-  TeamFlowReaderFormatVersion,
   TeamFlowRunStatus,
   TeamFlowStepProgress,
   TeamFlowStepStatus,
@@ -20,41 +18,18 @@ import {
   type TeamFlowProgress,
 } from "./teamFlow.ts";
 
-const REQUEST_MAX_CHARS = 4_000;
-const HISTORY_MAX_TURNS = 12;
 const MODEL_CHOICES_MAX = 32;
 const EVIDENCE_NOTE_MAX_CHARS = 4_000;
 const EVIDENCE_STEPS_MAX = 128;
-const IMAGES_MAX = 4;
 
-/** What one proposal request may carry, so a prompt stays bounded. */
+/** What an editor chat's draft and a proposal for it may carry, so both stay bounded. */
 export const TEAM_FLOW_PROPOSAL_LIMITS = {
-  requestChars: REQUEST_MAX_CHARS,
-  historyTurns: HISTORY_MAX_TURNS,
   modelChoices: MODEL_CHOICES_MAX,
   evidenceSteps: EVIDENCE_STEPS_MAX,
-  /** Bytes of each graph the request carries, well below what a publish allows. */
+  /** Bytes of each graph the editor sends, well below what a publish allows. */
   graphBytes: 120_000,
   explanationChars: 4_000,
-  /** Screenshots of one request; the server checks their decoded bytes, not the declared size. */
-  images: IMAGES_MAX,
-  imageBytes: 2 * 1024 * 1024,
-  totalImageBytes: 4 * 1024 * 1024,
 } as const;
-
-const RequestText = TrimmedString.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(REQUEST_MAX_CHARS),
-);
-
-/** An earlier turn of the editor chat, so a refinement reads in context. */
-export const TeamFlowProposalTurn = Schema.Struct({
-  role: Schema.Literals(["user", "assistant"]),
-  text: TrimmedString.check(Schema.isMaxLength(REQUEST_MAX_CHARS)),
-  compareSide: Schema.optionalKey(Schema.Literals(["before", "after"])),
-  decision: Schema.optionalKey(Schema.Literals(["applied", "rejected"])),
-});
-export type TeamFlowProposalTurn = typeof TeamFlowProposalTurn.Type;
 
 /** A model the person can pick in the editor; a proposal may give an agent only these. */
 export const TeamFlowProposalModelChoice = Schema.Struct({
@@ -91,48 +66,11 @@ export const TeamFlowRunEvidence = Schema.Struct({
 });
 export type TeamFlowRunEvidence = typeof TeamFlowRunEvidence.Type;
 
-/**
- * Asks the editor assistant about a draft. Without `graph` it designs a team from scratch; with
- * `evidence` it reviews a finished run of that graph. Nothing is saved, applied or run.
- */
-export const TeamFlowProposalInput = Schema.Struct({
-  request: RequestText,
-  /** The draft as it stands, refinements the person accepted included. */
-  graph: Schema.optionalKey(TeamFlow),
-  /** An earlier proposal the person has not accepted and asks to refine. */
-  proposal: Schema.optionalKey(TeamFlow),
-  /** Which graph the person sees while comparing a draft with a pending proposal. */
-  compareSide: Schema.optionalKey(Schema.Literals(["before", "after"])),
-  selectedNodeId: Schema.optionalKey(TeamFlowKey),
-  selectedAgentId: Schema.optionalKey(TeamFlowKey),
-  selectedEdgeIndex: Schema.optionalKey(NonNegativeInt),
-  subflowId: Schema.optionalKey(TeamFlowKey),
-  history: Schema.optionalKey(
-    Schema.Array(TeamFlowProposalTurn).check(Schema.isMaxLength(HISTORY_MAX_TURNS)),
-  ),
-  /** Models the editor offers; agents of a proposal may use only these or ones already present. */
-  models: Schema.optionalKey(
-    Schema.Array(TeamFlowProposalModelChoice).check(Schema.isMaxLength(MODEL_CHOICES_MAX)),
-  ),
-  evidence: Schema.optionalKey(TeamFlowRunEvidence),
-  /** Screenshots for this request only: the model sees them, nothing keeps them. */
-  images: Schema.optionalKey(
-    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(IMAGES_MAX)),
-  ),
-  /** Picks which providers the project allows; the assistant still reads no project files. */
-  projectId: Schema.optionalKey(ProjectId),
-  /** The model that answers; it is used as chosen, with no fallback. */
-  modelSelection: ModelSelection,
-  /** A proposal that needs a later team format than this fails with `unsupported`. */
-  formatVersion: TeamFlowReaderFormatVersion,
-});
-export type TeamFlowProposalInput = typeof TeamFlowProposalInput.Type;
-
-/** The answer: always an explanation, a whole proposed graph only when the assistant changes one. */
+/** What a proposal comes to: always an explanation, a whole graph only when it changes one. */
 export const TeamFlowProposal = Schema.Struct({
   explanation: TrimmedString.check(Schema.isMinLength(1)),
   graph: Schema.optionalKey(TeamFlow),
-  /** The model returned a graph equal to the draft or the pending preview. */
+  /** The proposed graph equals the draft or the pending preview. */
   unchanged: Schema.optionalKey(Schema.Literal(true)),
 });
 export type TeamFlowProposal = typeof TeamFlowProposal.Type;
@@ -140,10 +78,7 @@ export type TeamFlowProposal = typeof TeamFlowProposal.Type;
 export const TeamFlowProposalErrorReason = Schema.Literals([
   /** Agent teams are off or managed by the organization, or the caller is not a person. */
   "forbidden",
-  /**
-   * The chosen model's provider cannot answer without tools, or the proposal needs a team format
-   * the client did not say it keeps.
-   */
+  /** The proposal needs a team format the client did not say it keeps. */
   "unsupported",
   /** The chosen provider or model is off, signed out, missing or out of usage. */
   "unavailable",

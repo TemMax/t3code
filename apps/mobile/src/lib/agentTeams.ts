@@ -128,7 +128,7 @@ export interface AgentTeamAvailability {
 
 export function agentTeamAvailability(
   config: ServerConfig,
-  team: AgentTeam,
+  team: Pick<AgentTeam, "lead" | "members">,
   input: {
     readonly projectId: ProjectId | null;
     /** Set when the thread cannot leave its provider instance. */

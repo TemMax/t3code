@@ -92,6 +92,7 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import { TEAM_EDITOR_TURN_NOTE } from "../agentTeams/TeamFlowEditor.ts";
 import { groupSummaryMember, groupTurnSummary } from "./GroupTurnSummary.ts";
 import { agentNotesContext } from "./AgentNotesContext.ts";
 import * as AgentTeams from "./agentTeam.ts";
@@ -2091,10 +2092,15 @@ export const layer: Layer.Layer<
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
+      const providerCommand = goalCommand || isProviderCommand(providerMessage);
+      const editorText =
+        projection.thread.lineage.teamEditor === true && !providerCommand
+          ? `${messageText}\n\n${TEAM_EDITOR_TURN_NOTE}`
+          : messageText;
       const userText =
-        run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? messageText
-          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+        run.outputSchema === undefined || providerCommand
+          ? editorText
+          : `${editorText}\n\n${outputInstructions(run.outputSchema)}`;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,

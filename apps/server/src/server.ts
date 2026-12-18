@@ -142,6 +142,7 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as ClientProfile from "./clientProfile.ts";
 import * as PromptStash from "./promptStash/PromptStash.ts";
+import * as TeamFlowEditor from "./agentTeams/TeamFlowEditor.ts";
 import * as TeamFlowStore from "./agentTeams/TeamFlowStore.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -842,6 +843,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
+  TeamFlowEditor.layerCleanup,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
@@ -870,6 +872,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ClientProfile.layer,
       PromptStash.layer,
       TeamFlowStore.layer.pipe(Layer.provide(layerServerSettings)),
+      TeamFlowEditor.layerDrafts,
     ),
   ),
   Layer.provideMerge(ProviderRegistry.layer),

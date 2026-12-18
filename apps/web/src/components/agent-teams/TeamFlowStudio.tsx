@@ -69,11 +69,12 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { TeamFlowCanvas } from "./TeamFlowCanvas";
-import { TeamFlowChat, type TeamFlowProposeHandler } from "./TeamFlowChat";
+import { TeamFlowAgentChat } from "./TeamFlowAgentChat";
 import { TeamFlowComparison } from "./TeamFlowComparison";
 import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
+  setTeamFlowAgentChat,
   editTeamFlowDraft,
   isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
@@ -124,8 +125,6 @@ export interface TeamFlowStudioProps {
   /** The draft to edit, from `ensurePublishedDraft` or `createUnpublishedDraft`. */
   readonly draftKey: string;
   readonly onClose: () => void;
-  /** The editor assistant. Without it the chat says it isn't connected. */
-  readonly onPropose?: TeamFlowProposeHandler;
   /** A run drawn on the graph instead of editing it. */
   readonly progress?: TeamFlowProgress | null;
   /** Starts the chat's composer with a request, as from a run's review. */
@@ -160,7 +159,6 @@ export function TeamFlowStudio({
   environmentId,
   draftKey,
   onClose,
-  onPropose,
   progress,
   seedRequest,
   onImport,
@@ -170,9 +168,11 @@ export function TeamFlowStudio({
   const session = useTeamFlowDraft(draftKey);
   const models = useTeamFlowModels(environmentId);
   const executionSupported = useTeamFlowExecutionSupported(environmentId);
-  const migrationSupported =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
-      .teamFlowMigration === true;
+  const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
+    .capabilities;
+  const migrationSupported = capabilities?.teamFlowMigration === true;
+  // An older environment has no thread to run the chat as.
+  const agentChat = capabilities?.teamFlowEditorChat === true;
   const problemText = useEditProblemText();
   const publishCommand = useAtomCommand(serverEnvironment.publishTeamFlow, {
     reportFailure: false,
@@ -198,7 +198,7 @@ export function TeamFlowStudio({
   });
   const [subflowId, setSubflowId] = useState<string | null>(null);
   const [pane, setPane] = useState<PaneMode>(
-    session?.base === null && !session.proposal && !session.chat.length ? "settings" : "chat",
+    session?.base === null && !session.proposal && !session.agentChat ? "settings" : "chat",
   );
   const [paneOpen, setPaneOpen] = useState(true);
   const [paneWidth, setPaneWidth] = useState(rememberedPaneWidth);
@@ -350,6 +350,12 @@ export function TeamFlowStudio({
       () => setSpot((current) => (current === target.nodeId ? null : current)),
       1400,
     );
+  };
+
+  const showProposal = (graph: TeamFlow | undefined) => {
+    setChangeKey(null);
+    setPreview(null);
+    showSide(graph ? "after" : "before", graph);
   };
 
   const locateChange = (change: TeamFlowChange) => {
@@ -613,6 +619,8 @@ export function TeamFlowStudio({
     if (isDetachedTeamFlowDraft(session) && !dirty && !session.review && !session.proposal) {
       discardTeamFlowDraft(draftKey);
     }
+    // Nothing is left to work on, so the chat about it ends too; a kept draft keeps its chat.
+    else if (!dirty && !session.proposal) setTeamFlowAgentChat(draftKey, null);
   };
 
   const forget = () => {
@@ -1192,27 +1200,30 @@ export function TeamFlowStudio({
           ) : (
             <div className="@container/pane-tabs shrink-0 border-b px-3 py-2">{paneTabs}</div>
           )}
-          {/* Another tab only hides the chat; unmounting it would abort its request. */}
+          {/* Another tab only hides the chat, so its typed text and scroll place stay. */}
           <div className={cn("flex min-h-0 flex-1 flex-col", pane !== "chat" && "hidden")}>
-            <TeamFlowChat
-              environmentId={environmentId}
-              session={session}
-              subflowId={subflowId}
-              selection={selection}
-              onSelectNode={selectNode}
-              {...(onPropose === undefined ? {} : { onPropose })}
-              {...(readOnlyReason === undefined ? {} : { readOnlyReason })}
-              compareSide={compareSide}
-              changes={changes}
-              currentChange={changes[changeIndex]}
-              onProposal={(graph) => {
-                setChangeKey(null);
-                setPreview(null);
-                showSide(graph ? "after" : "before", graph);
-              }}
-              onLocateChange={locateChange}
-              {...(seed === undefined ? {} : { seedRequest: seed })}
-            />
+            {agentChat ? (
+              <TeamFlowAgentChat
+                environmentId={environmentId}
+                session={session}
+                subflowId={subflowId}
+                selection={selection}
+                {...(readOnlyReason === undefined ? {} : { readOnlyReason })}
+                compareSide={compareSide}
+                changes={changes}
+                currentChange={changes[changeIndex]}
+                onProposal={showProposal}
+                onLocateChange={locateChange}
+                {...(seed === undefined ? {} : { seedRequest: seed })}
+              />
+            ) : (
+              <p className="p-3 text-sm text-muted-foreground">
+                <T>
+                  The editor assistant isn't connected here. Edit the graph on the canvas or in
+                  Settings.
+                </T>
+              </p>
+            )}
           </div>
           {pane === "settings" ? (
             <TeamFlowInspector

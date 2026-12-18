@@ -472,6 +472,7 @@ export function teamFlowProgress(
       ...(subflowPath.length === 0 ? {} : { subflowPath }),
       attempt: step.attempt,
       status: step.status,
+      ...(step.waitingOn === undefined ? {} : { waitingOn: step.waitingOn }),
       ...(step.branch === undefined ? {} : { branch: step.branch }),
       ...(step.threadId === undefined ? {} : { threadId: step.threadId }),
       ...((step.kind === "approval" || step.kind === "script") && step.callerKey === undefined

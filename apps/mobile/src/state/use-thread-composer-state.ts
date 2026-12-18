@@ -19,6 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { orchestrationEnvironment } from "./orchestration";
 import { useEnvironmentQuery } from "./query";
+import { useTeamFlowStatusContext } from "./team-flows";
 import {
   canResumeThread,
   deriveProviderSubagentStatus,
@@ -386,8 +387,16 @@ export function useThreadComposerState(input: {
   const selectedThreadRuntime = selectedThreadProjection
     ? deriveThreadRuntime(selectedThreadProjection.projection)
     : (selectedThreadShell?.runtime ?? null);
+  const teamFlowStatus = useTeamFlowStatusContext(
+    selectedThreadShell?.environmentId ?? null,
+    selectedThreadProjection?.projection.runs ?? null,
+  );
   const selectedThreadActivityRun = selectedThreadProjection
-    ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
+    ? deriveThreadActivityRun(
+        selectedThreadProjection.projection,
+        serverConfig?.providers,
+        teamFlowStatus,
+      )
     : (selectedThreadShell?.latestRun ?? null);
   const selectedThreadAnnouncedRun = announcedRun(
     selectedThreadActivityRun,

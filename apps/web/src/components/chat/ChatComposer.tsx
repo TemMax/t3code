@@ -3221,7 +3221,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         getAppModelOptionsForInstance(settings, selectedEntry, selectedModelForPicker),
       )
     : modelOptionsByInstance;
-  const agentTeam = useComposerAgentTeam({
+  const threadAgentTeam = useComposerAgentTeam({
     environmentId,
     composerDraftTarget,
     threadAgentTeamId: props.threadAgentTeamId,
@@ -3237,6 +3237,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // An edited queued message keeps the thread's team, whatever is picked here.
     disabled: isSendBusy || isEditingQueuedMessage,
   });
+  // A team draft's chat is where the team gets made, so it never runs one itself.
+  const agentTeam = activeThread?.lineage.teamEditor === true ? null : threadAgentTeam;
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar

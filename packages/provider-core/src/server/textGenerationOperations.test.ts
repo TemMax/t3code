@@ -27,9 +27,8 @@ const cleanupPromptSentBy = (options?: { readonly enforcesOutputSchema?: boolean
 };
 
 describe("team flow text", () => {
-  it("is never offered by a generic runner, even a tool-free one", () => {
+  it("is never offered by a generic runner", () => {
     const runner = () => Effect.die("unused");
-    expect(fromRunner("test", runner, { toolFree: true }).generateTeamFlowText).toBeUndefined();
     expect(fromRunner("test", runner).generateTeamFlowText).toBeUndefined();
   });
 

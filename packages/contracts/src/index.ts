@@ -11,6 +11,7 @@ export * from "./clientProfile.ts";
 export * from "./promptStash.ts";
 export * from "./teamFlow.ts";
 export * from "./teamFlowProposal.ts";
+export * from "./teamFlowEditor.ts";
 export * from "./environmentHttp.ts";
 export * from "./relayClient.ts";
 export * from "./desktopBootstrap.ts";

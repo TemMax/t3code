@@ -67,7 +67,6 @@ import {
   useTeamFlowExecutionSupported,
   useTeamFlowModels,
 } from "./useTeamFlowModels";
-import type { TeamFlowProposeHandler } from "./TeamFlowChat";
 
 const TeamFlowStudio = lazy(() =>
   import("./TeamFlowStudio").then((module) => ({ default: module.TeamFlowStudio })),
@@ -85,8 +84,6 @@ export interface TeamFlowLibrarySectionProps {
     edit: (team: AgentTeam) => void,
     dirty: (team: AgentTeam) => boolean,
   ) => ReactNode;
-  /** The editor assistant, wired by the caller; the studio works without it. */
-  readonly onPropose?: TeamFlowProposeHandler;
 }
 
 /** One library for saved teams, drafts and versioned graphs. */
@@ -96,7 +93,6 @@ export function TeamFlowLibrarySection({
   lockedReason,
   namedTeams,
   children,
-  onPropose,
 }: TeamFlowLibrarySectionProps) {
   const gt = useGT();
   const m = useMessages();
@@ -346,7 +342,6 @@ export function TeamFlowLibrarySection({
                 draftKey={studioKey}
                 onClose={() => openTeamFlowStudio(null)}
                 {...(writable ? { onImport: () => setImporting(true) } : {})}
-                {...(onPropose === undefined ? {} : { onPropose })}
               />
             </Suspense>
           )}

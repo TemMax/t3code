@@ -49,16 +49,20 @@ function leadModelName(config: ServerConfig, lead: ModelSelection): string {
   );
 }
 
-function pickOfTeam(config: ServerConfig, team: AgentTeam, runtimeMode: RuntimeMode) {
-  const { lead } = team;
-  if (lead === undefined) return { agentTeamId: team.id };
+function pickWithLead(
+  config: ServerConfig,
+  agentTeamId: string,
+  lead: ModelSelection | undefined,
+  runtimeMode: RuntimeMode,
+) {
+  if (lead === undefined) return { agentTeamId };
   const provider = config.providers.find((candidate) => candidate.instanceId === lead.instanceId);
   const compatible = compatibleRuntimeModeForChoices(
     runtimeMode,
     runtimeModeChoicesForSupportedModes(provider?.supportedRuntimeModes),
   );
   return {
-    agentTeamId: team.id,
+    agentTeamId,
     modelSelection: lead,
     ...(compatible === runtimeMode ? {} : { runtimeMode: compatible }),
   };
@@ -109,7 +113,7 @@ export function ComposerAgentTeamControl(props: {
     currentFlow?.summary !== undefined && currentFlow.updateAvailable && !currentFlow.archived
       ? currentFlow.summary
       : null;
-  const availabilityOf = (team: AgentTeam) =>
+  const availabilityOf = (team: Pick<AgentTeam, "lead" | "members">) =>
     agentTeamAvailability(config, team, {
       projectId: props.projectId,
       lockedProviderInstanceId: props.lockedProviderInstanceId,
@@ -303,10 +307,15 @@ export function ComposerAgentTeamControl(props: {
           return;
         }
         const team = teams.find((candidate) => candidate.id === id);
-        if (team) props.onSelect(pickOfTeam(config, team, props.runtimeMode));
-        // The version runs its own models, so the thread's model stays.
-        else if (flowChoices.some((flow) => flow.pick === id)) props.onSelect({ agentTeamId: id });
-        else if (id === AUTO_AGENT_TEAM_ID || id === SOLO_AGENT_TEAM_ID) {
+        const flow = flowChoices.find((candidate) => candidate.pick === id);
+        if (team) props.onSelect(pickWithLead(config, team.id, team.lead, props.runtimeMode));
+        // The version runs its own models whatever the thread's is, so its lead's model is only
+        // shown: one the thread can't take is skipped.
+        else if (flow) {
+          const { lead } = flow.summary;
+          const shown = availabilityOf({ lead, members: [] }).leadProblem === null;
+          props.onSelect(pickWithLead(config, id, shown ? lead : undefined, props.runtimeMode));
+        } else if (id === AUTO_AGENT_TEAM_ID || id === SOLO_AGENT_TEAM_ID) {
           props.onSelect({ agentTeamId: id });
         }
       }}

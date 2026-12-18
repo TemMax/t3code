@@ -1,6 +1,6 @@
 import {
   isTextOnlyTeamFlowAgent,
-  TeamFlow,
+  type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowContext,
   type TeamFlowEdge,
@@ -14,7 +14,6 @@ import {
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Equal from "effect/Equal";
-import * as Schema from "effect/Schema";
 
 /** The graph the canvas shows: the team's own steps, or one subflow's. */
 export interface TeamFlowScope {
@@ -22,8 +21,6 @@ export interface TeamFlowScope {
   readonly nodes: ReadonlyArray<TeamFlowNode>;
   readonly edges: ReadonlyArray<TeamFlowEdge>;
 }
-
-export const isTeamFlowGraph = Schema.is(TeamFlow);
 
 export function scopeOf(graph: TeamFlow, subflowId: string | null): TeamFlowScope | undefined {
   if (subflowId === null) return graph;

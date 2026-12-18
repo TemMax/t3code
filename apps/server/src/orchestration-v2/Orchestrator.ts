@@ -5193,6 +5193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         relationshipToParent: null,
         rootThreadId: command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+        ...(command.teamEditor === true ? { teamEditor: true } : {}),
       },
       forkedFrom: null,
       createdAt: now,
@@ -6731,8 +6732,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       activeRunId = shell?.activeRunId ?? null;
     }
+    // A team draft's chat never runs a team, whatever a client that still shows the picker sends.
     const agentTeamChoice =
-      command.type === "thread.metadata.update" ? yield* storedAgentTeamChoice(command) : {};
+      command.type === "thread.metadata.update" && thread.lineage.teamEditor !== true
+        ? yield* storedAgentTeamChoice(command)
+        : {};
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":

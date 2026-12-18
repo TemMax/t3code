@@ -20,6 +20,7 @@ import {
   type TeamFlowNode,
   type TeamFlowSummary,
 } from "@t3tools/contracts";
+import { msg, type Msg } from "gt-i18n";
 
 const newestFirst = (a: TeamFlowSummary, b: TeamFlowSummary) =>
   a.publishedAt === b.publishedAt
@@ -403,6 +404,92 @@ export function teamFlowStepNode(
     nodes = subflow.nodes;
   }
   return nodes.find((node) => node.id === step.nodeId);
+}
+
+/** What the chat's status row needs beyond the run's progress; all of it is optional. */
+export interface TeamFlowStatusContext {
+  /** The run's pinned graph, for step and agent names; step ids stand in until it loads. */
+  readonly graph?: TeamFlow | null;
+  /** What the agent of `teamFlowReportThreadId`'s thread says it is doing. */
+  readonly report?: string | null;
+}
+
+// A step that asked another agent stays `running` while it only waits for the answer.
+function workingSteps(progress: Pick<TeamFlowProgress, "steps">) {
+  const active = progress.steps.filter(
+    (step) =>
+      step.waitingOn === undefined && (step.status === "running" || step.status === "pending"),
+  );
+  const running = active.filter((step) => step.status === "running");
+  return running.length > 0 ? running : active;
+}
+
+/** The thread whose agent alone is working for the run, so its own report can be shown. */
+function teamFlowReportThreadId(
+  progress: Pick<TeamFlowProgress, "status" | "steps">,
+): ThreadId | null {
+  if (progress.status !== "running") return null;
+  const steps = workingSteps(progress);
+  return steps.length === 1 ? (steps[0]?.threadId ?? null) : null;
+}
+
+/** What a client reads to describe the thread's live team flow run; null when it has none. */
+export function teamFlowStatusSource(runs: ReadonlyArray<RunFields>): {
+  readonly flowId: string;
+  readonly version: number;
+  readonly reportThreadId: ThreadId | null;
+} | null {
+  let live: TeamFlowProgress | undefined;
+  let ordinal = -1;
+  for (const run of runs) {
+    if (run.teamFlow === undefined || run.ordinal < ordinal) continue;
+    if (ENDED_RUNS.has(run.status) || ENDED_FLOWS.has(run.teamFlow.status)) continue;
+    live = run.teamFlow;
+    ordinal = run.ordinal;
+  }
+  return live === undefined
+    ? null
+    : {
+        flowId: live.flowId,
+        version: live.version,
+        reportThreadId: teamFlowReportThreadId(live),
+      };
+}
+
+/**
+ * What a team flow run is doing, for the chat's status row: who works on which step, with that
+ * agent's own report when one step works alone. Null once the run ended.
+ */
+export function teamFlowStatusLabel(
+  progress: Pick<TeamFlowProgress, "status" | "steps">,
+  context: TeamFlowStatusContext = {},
+): string | Msg | null {
+  if (ENDED_FLOWS.has(progress.status)) return null;
+  const graph = context.graph ?? null;
+  const name = (step: TeamFlowStepProgress) => {
+    const node =
+      graph === null
+        ? undefined
+        : teamFlowStepNode(graph, { nodeId: step.nodeId, subflowPath: step.subflowPath ?? [] });
+    const stepName = node?.name ?? step.nodeId;
+    const agent = graph?.agents.find((candidate) => candidate.id === node?.agentId)?.name;
+    return agent === undefined || agent === stepName ? stepName : `${agent} · ${stepName}`;
+  };
+  if (progress.status === "waiting-approval") {
+    const step = progress.steps.findLast((candidate) => candidate.status === "waiting-approval");
+    return step === undefined
+      ? msg({ context: "team flow run status" })`Waiting for your approval`
+      : msg({
+          context: "team flow run status",
+        })`Waiting for your approval: ${{ step: name(step) }}`;
+  }
+  if (progress.status === "paused") return msg({ context: "team flow run status" })`Team paused`;
+  const steps = workingSteps(progress);
+  const [only] = steps;
+  if (only === undefined) return msg({ context: "team flow run status" })`Team is working`;
+  if (steps.length > 1) return steps.map(name).join(", ");
+  const report = context.report?.trim();
+  return report === undefined || report === "" ? name(only) : `${name(only)}: ${report}`;
 }
 
 /** A team flow approval's step name, which its request item carries as the title. */

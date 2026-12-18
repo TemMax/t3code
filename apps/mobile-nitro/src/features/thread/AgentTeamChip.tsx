@@ -2,6 +2,7 @@ import { teamSkillAction, teamSkillDisplayName } from "@t3tools/client-runtime/p
 import { latestTeamFlowPick, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import type {
   AgentTeam,
+  ModelSelection,
   ScopedThreadRef,
   ServerConfig,
   ServerProviderSkill,
@@ -34,8 +35,8 @@ import { isModelSelectionUsable } from "../modelPicker/modelOptions.ts";
 const TEAM_SKILL_ACTION_ID = "skill:team-strategy";
 const TEAM_FLOW_UPDATE_ACTION_ID = "team-flow:update";
 
-const providerOf = (config: ServerConfig, team: AgentTeam) =>
-  config.providers.find((candidate) => candidate.instanceId === team.lead?.instanceId);
+const providerOf = (config: ServerConfig, lead: ModelSelection | undefined) =>
+  config.providers.find((candidate) => candidate.instanceId === lead?.instanceId);
 
 /** Who the thread's agent works with: helpers it picks, nobody, or one of the saved teams. */
 export function AgentTeamChip(props: {
@@ -121,7 +122,7 @@ export function AgentTeamChip(props: {
     const { lead } = team;
     if (lead === undefined) return members;
     const model =
-      providerOf(config, team)?.models.find((entry) => entry.slug === lead.model)?.name ??
+      providerOf(config, lead)?.models.find((entry) => entry.slug === lead.model)?.name ??
       formatModelSlugName(lead.model);
     return m(msg`Lead: ${{ model }}. Members: ${{ members }}`);
   };
@@ -277,19 +278,23 @@ export function AgentTeamChip(props: {
         selectThreadAgentTeam(props.threadRef, latestTeamFlowPick(flowUpdate));
       return;
     }
-    // A version runs its own models, so the thread's model stays.
-    if (flowChoices.some((flow) => flow.pick === id)) {
-      props.onChangeTeamSkill();
-      selectThreadAgentTeam(props.threadRef, id);
-      return;
-    }
-    const team = teams.find((candidate) => candidate.id === id);
-    if (team === undefined && id !== AUTO_AGENT_TEAM_ID && id !== SOLO_AGENT_TEAM_ID) return;
+    const flow = flowChoices.find((candidate) => candidate.pick === id);
+    const team = flow === undefined ? teams.find((candidate) => candidate.id === id) : undefined;
+    const named = flow !== undefined || team !== undefined;
+    if (!named && id !== AUTO_AGENT_TEAM_ID && id !== SOLO_AGENT_TEAM_ID) return;
+    // A version runs its own models whatever the thread's is, so its lead's model is only shown:
+    // one that can't be used here is skipped.
+    const flowLead = flow?.summary.lead;
+    const lead =
+      team?.lead ??
+      (flowLead !== undefined && isModelSelectionUsable(config, flowLead, projectId)
+        ? flowLead
+        : undefined);
     props.onChangeTeamSkill();
     // Only the pick applies the lead; a later model change stays.
-    if (team?.lead !== undefined) {
-      const supported = providerOf(config, team)?.supportedRuntimeModes;
-      selectThreadModel(props.threadRef, team.lead);
+    if (lead !== undefined) {
+      const supported = providerOf(config, lead)?.supportedRuntimeModes;
+      selectThreadModel(props.threadRef, lead);
       if (supported !== undefined && supported.length > 0 && !supported.includes(runtimeMode)) {
         const compatible = RUNTIME_MODE_CHOICES.find(({ mode }) => supported.includes(mode));
         if (compatible) setComposerRuntimeMode(props.threadRef, compatible.mode);

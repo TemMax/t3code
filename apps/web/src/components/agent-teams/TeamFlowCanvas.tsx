@@ -76,7 +76,7 @@ const TONES: Readonly<Record<NonNullable<TeamFlowNode["tone"]>, string>> = {
   muted: "text-muted-foreground",
 };
 
-export const teamFlowNodeIcon = (node: Pick<TeamFlowNode, "kind" | "icon">): LucideIcon =>
+const teamFlowNodeIcon = (node: Pick<TeamFlowNode, "kind" | "icon">): LucideIcon =>
   (node.icon === undefined ? undefined : ICONS[node.icon]) ?? KIND_ICONS[node.kind];
 
 export function TeamFlowNodeIcon({
