@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  autoCompactPercentOptions,
   subagentModelEditor,
   subagentModelLabels,
 } from "@t3tools/client-runtime/state/subagent-models";
@@ -24,7 +25,11 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { ActionRow, ChoiceRow, TextBlock, ToggleRow } from "./controls.tsx";
 
-type Loaded = { readonly data: AcpSubagentModelsResult; readonly draft: AcpSubagentPool };
+type Loaded = {
+  readonly data: AcpSubagentModelsResult;
+  readonly draft: AcpSubagentPool;
+  readonly autoCompactPercent: number | undefined;
+};
 
 /** apps/mobile's SubagentModels: the provider's own subagents' model pool, on request only. */
 export function SubagentModels(props: {
@@ -52,7 +57,11 @@ export function SubagentModels(props: {
     });
     setPending(false);
     if (result._tag === "Success") {
-      setLoaded({ data: result.value, draft: result.value.pool });
+      setLoaded({
+        data: result.value,
+        draft: result.value.pool,
+        autoCompactPercent: result.value.autoCompactPercent,
+      });
       return;
     }
     if (isAtomCommandInterrupted(result)) return;
@@ -73,7 +82,7 @@ export function SubagentModels(props: {
     return (
       <ActionRow
         icon="brain"
-        title={`${labels.title}: ${labels.configure}`}
+        title={`${labels.settings}: ${labels.configure}`}
         onPress={() => {
           setOpen(true);
           void request();
@@ -105,13 +114,30 @@ export function SubagentModels(props: {
     );
   }
 
-  const { data, draft } = loaded;
+  const { data, draft, autoCompactPercent } = loaded;
   const editor = subagentModelEditor(data, draft);
-  const setDraft = (pool: AcpSubagentPool) => setLoaded({ data, draft: pool });
+  const setDraft = (pool: AcpSubagentPool) => setLoaded({ ...loaded, draft: pool });
   const nameOf = (id: string) => data.models.find((model) => model.id === id)?.name || id;
   return (
     <View>
-      <TextBlock title={labels.title} lines={[labels.scope]} />
+      <TextBlock title={labels.settings} lines={[labels.scope]} />
+      {autoCompactPercent === undefined ? null : (
+        <>
+          <TextBlock title={labels.autoCompact} lines={[labels.autoCompactHint]} />
+          {autoCompactPercentOptions(data.autoCompactPercent ?? autoCompactPercent).map(
+            (percent) => (
+              <ChoiceRow
+                key={percent}
+                title={`${percent}%`}
+                selected={autoCompactPercent === percent}
+                disabled={pending}
+                onPress={() => setLoaded({ ...loaded, autoCompactPercent: percent })}
+              />
+            ),
+          )}
+        </>
+      )}
+      <TextBlock title={labels.title} lines={[]} />
       {data.models.length === 0 ? (
         <TextBlock lines={[labels.unavailable]} />
       ) : (
@@ -173,8 +199,18 @@ export function SubagentModels(props: {
         title={labels.save}
         busyTitle={labels.loading}
         busy={pending}
-        disabled={!editor.valid || !editor.dirty}
-        onPress={() => void request({ expected: data.pool, pool: draft })}
+        disabled={
+          !editor.valid || !(editor.dirty || autoCompactPercent !== data.autoCompactPercent)
+        }
+        onPress={() =>
+          void request({
+            expected: data.pool,
+            pool: draft,
+            ...(autoCompactPercent === undefined || autoCompactPercent === data.autoCompactPercent
+              ? {}
+              : { autoCompactPercent }),
+          })
+        }
       />
       {error === null ? null : reload}
       {cancelRow}

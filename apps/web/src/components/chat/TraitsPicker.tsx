@@ -441,6 +441,11 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: Trai
                 {resolve(ULTRATHINK_IN_BODY_NOTE)}
               </div>
             ) : null}
+            {descriptor.note ? (
+              <div className="max-w-56 px-2 pb-1.5 text-pretty text-muted-foreground/80 text-xs">
+                {descriptor.note}
+              </div>
+            ) : null}
             <MenuRadioGroup
               value={traits.selectValue(descriptor)}
               onValueChange={(value) => traits.changeSelect(descriptor, value)}

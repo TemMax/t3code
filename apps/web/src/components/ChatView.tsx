@@ -425,6 +425,7 @@ import {
   hasDismissedResumeCompaction,
   keptProviderTurns,
   latestProviderTurnTokenUsage,
+  providerPromptCacheTtlMs,
   shouldOfferResumeCompaction,
 } from "@t3tools/client-runtime/state/context-window";
 import {
@@ -3057,7 +3058,9 @@ export default function ChatView(props: ChatViewProps) {
       provider: selectedProvider,
       usedTokens: activeContextWindow.usedTokens,
       updatedAt: activeContextWindow.updatedAt,
-      promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
+      promptCacheTtlMs:
+        activeThreadLiveTokenUsage?.promptCacheTtlMs ??
+        providerPromptCacheTtlMs(activeProviderStatus, activeUsageModel),
       now: `${nowMinute}:00.000Z`,
     })
       ? activeContextWindow.usedTokens

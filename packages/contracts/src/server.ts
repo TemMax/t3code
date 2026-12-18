@@ -96,6 +96,8 @@ export const ServerProviderModel = Schema.Struct({
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   badge: Schema.optional(Schema.Literal("new")),
+  /** A short caution the model list shows beside the name, such as a higher usage rate. */
+  note: Schema.optionalKey(TrimmedNonEmptyString),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),
@@ -302,6 +304,17 @@ export const ServerProvider = Schema.Struct({
   ),
   configurableProviders: Schema.optional(Schema.Boolean),
   configurableSubagentModels: Schema.optionalKey(Schema.Boolean),
+  /**
+   * How long this provider keeps an idle conversation's prompt cache, for providers whose usage
+   * reports carry no lifetime: `byModel` by model slug, `fallback` for the rest. An idle thread
+   * past it re-reads its whole context.
+   */
+  promptCacheTtlMs: Schema.optionalKey(
+    Schema.Struct({
+      fallback: PositiveInt,
+      byModel: Schema.Record(Schema.String, PositiveInt),
+    }),
+  ),
   runtimePaths: Schema.optionalKey(
     Schema.Struct({
       homePath: TrimmedNonEmptyString,

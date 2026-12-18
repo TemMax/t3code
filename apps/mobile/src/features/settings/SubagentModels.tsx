@@ -5,6 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  autoCompactPercentOptions,
   subagentModelEditor,
   subagentModelLabels,
 } from "@t3tools/client-runtime/state/subagent-models";
@@ -28,7 +29,11 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-type Loaded = { readonly data: AcpSubagentModelsResult; readonly draft: AcpSubagentPool };
+type Loaded = {
+  readonly data: AcpSubagentModelsResult;
+  readonly draft: AcpSubagentPool;
+  readonly autoCompactPercent: number | undefined;
+};
 
 /** Which models the provider's own subagents may run on; loaded and saved only on request. */
 export function SubagentModels(props: {
@@ -60,7 +65,11 @@ export function SubagentModels(props: {
     });
     setPending(false);
     if (result._tag === "Success") {
-      setLoaded({ data: result.value, draft: result.value.pool });
+      setLoaded({
+        data: result.value,
+        draft: result.value.pool,
+        autoCompactPercent: result.value.autoCompactPercent,
+      });
       return;
     }
     if (isAtomCommandInterrupted(result)) return;
@@ -77,7 +86,7 @@ export function SubagentModels(props: {
       <View className="border-t border-border-subtle">
         <ListActionRow
           icon="brain"
-          label={labels.title}
+          label={labels.settings}
           description={labels.configure}
           onPress={() => {
             setOpen(true);
@@ -115,9 +124,9 @@ export function SubagentModels(props: {
     );
   }
 
-  const { data, draft } = loaded;
+  const { data, draft, autoCompactPercent } = loaded;
   const editor = subagentModelEditor(data, draft);
-  const setDraft = (pool: AcpSubagentPool) => setLoaded({ data, draft: pool });
+  const setDraft = (pool: AcpSubagentPool) => setLoaded({ ...loaded, draft: pool });
   const nameOf = (id: string) => data.models.find((model) => model.id === id)?.name || id;
   const heading = (text: string) => (
     <Text textRole="footnote" className="px-4 pt-3 pb-1 text-foreground-muted">
@@ -126,10 +135,31 @@ export function SubagentModels(props: {
   );
   return (
     <View className="border-t border-border-subtle">
-      {heading(labels.title)}
+      {heading(labels.settings)}
       <Text textRole="footnote" className="px-4 pb-1 text-foreground-muted">
         {labels.scope}
       </Text>
+      {autoCompactPercent === undefined ? null : (
+        <>
+          {heading(labels.autoCompact)}
+          <Text textRole="footnote" className="px-4 pb-1 text-foreground-muted">
+            {labels.autoCompactHint}
+          </Text>
+          {autoCompactPercentOptions(data.autoCompactPercent ?? autoCompactPercent).map(
+            (percent, index) => (
+              <ListChoiceRow
+                key={percent}
+                label={`${percent}%`}
+                selected={autoCompactPercent === percent}
+                disabled={pending}
+                separated={index > 0}
+                onPress={() => setLoaded({ ...loaded, autoCompactPercent: percent })}
+              />
+            ),
+          )}
+        </>
+      )}
+      {heading(labels.title)}
       {data.models.length === 0 ? (
         <Text className="px-4 py-2 text-foreground-muted">{labels.unavailable}</Text>
       ) : (
@@ -215,8 +245,18 @@ export function SubagentModels(props: {
         icon="checkmark"
         label={pending ? labels.loading : labels.save}
         loading={pending}
-        disabled={!editor.valid || !editor.dirty}
-        onPress={() => void request({ expected: data.pool, pool: draft })}
+        disabled={
+          !editor.valid || !(editor.dirty || autoCompactPercent !== data.autoCompactPercent)
+        }
+        onPress={() =>
+          void request({
+            expected: data.pool,
+            pool: draft,
+            ...(autoCompactPercent === undefined || autoCompactPercent === data.autoCompactPercent
+              ? {}
+              : { autoCompactPercent }),
+          })
+        }
       />
       {error ? (
         <ListActionRow

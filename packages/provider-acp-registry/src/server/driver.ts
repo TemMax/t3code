@@ -28,6 +28,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -83,6 +84,53 @@ const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 const PROBE_SUCCESS_TTL_MS = 15 * 60 * 1_000;
 const PROBE_PROVISIONAL_TTL_MS = 30 * 1_000;
 const REGISTRY_REFRESH_FAILURE_BACKOFF_MS = 60 * 1_000;
+// The lifetimes Kimi Code's own "cache expired" prompt uses for subscription models, from its
+// `estimated_cache_duration` client config. Kimi names no lifetime for other models; its API
+// keeps a cache for an hour at most, so by then it is certainly gone.
+const KIMI_PROMPT_CACHE_TTL_MS = {
+  fallback: 60 * 60 * 1_000,
+  byModel: {
+    "kimi-code/k3": 30 * 60 * 1_000,
+    "kimi-code/k3-256k": 30 * 60 * 1_000,
+    "kimi-code/k3.1-pro": 30 * 60 * 1_000,
+    "kimi-code/k3.1-pro-highspeed": 30 * 60 * 1_000,
+    "kimi-code/kimi-for-coding": 60 * 60 * 1_000,
+    "kimi-code/kimi-for-coding-highspeed": 60 * 60 * 1_000,
+  },
+};
+// Kimi Code's own notices, from its `model_switch_confirm` and `effort_switch_confirm` client
+// configs. Its ACP server reports neither, so they are repeated here.
+const KIMI_MODEL_NOTES: Readonly<Record<string, string>> = {
+  "kimi-code/k3.1-pro-highspeed": "≈2× K3.1 Pro usage",
+};
+const KIMI_REASONING_NOTE =
+  "Changing it in a running thread may invalidate the prompt cache and raise token usage.";
+
+function withKimiNotes(provider: ServerProvider): ServerProvider {
+  return {
+    ...provider,
+    models: provider.models.map((model) => {
+      const note = KIMI_MODEL_NOTES[model.slug];
+      const descriptors = model.capabilities?.optionDescriptors;
+      return {
+        ...model,
+        ...(note === undefined ? {} : { note }),
+        ...(model.capabilities && descriptors
+          ? {
+              capabilities: {
+                ...model.capabilities,
+                optionDescriptors: descriptors.map((descriptor) =>
+                  descriptor.type === "select" && descriptor.role === "reasoning"
+                    ? { ...descriptor, note: KIMI_REASONING_NOTE }
+                    : descriptor,
+                ),
+              },
+            }
+          : {}),
+      };
+    }),
+  };
+}
 
 function acpRegistryProbeTtlMs(provider: ServerProvider): number {
   const discoveredModels = provider.models.filter((model) => !model.isCustom);
@@ -303,7 +351,7 @@ function baseSnapshot(
     enabled: input.settings.enabled,
     installed: input.installed,
     ...(isKimiCode(input.settings) && input.installed && input.settings.enabled
-      ? { configurableSubagentModels: true }
+      ? { configurableSubagentModels: true, promptCacheTtlMs: KIMI_PROMPT_CACHE_TTL_MS }
       : {}),
     version: input.version,
     status: input.settings.enabled ? input.status : "disabled",
@@ -1196,6 +1244,10 @@ export const AcpRegistryDriver: ProviderDriver<
       ),
     );
 
+    const annotate = isKimiCode(effectiveConfig)
+      ? withKimiNotes
+      : (provider: ServerProvider) => provider;
+
     const sessionPages = yield* makeAcpRegistrySessionPages.pipe(
       Effect.provideService(SecureRandom.SecureRandom, random),
     );
@@ -1263,7 +1315,12 @@ export const AcpRegistryDriver: ProviderDriver<
       auth,
       snapshot: {
         ...snapshot,
-        refresh: snapshot.refresh.pipe(Effect.tap(() => controller.refreshMethods ?? Effect.void)),
+        refresh: snapshot.refresh.pipe(
+          Effect.tap(() => controller.refreshMethods ?? Effect.void),
+          Effect.map(annotate),
+        ),
+        getSnapshot: snapshot.getSnapshot.pipe(Effect.map(annotate)),
+        streamChanges: snapshot.streamChanges.pipe(Stream.map(annotate)),
       },
       invalidateCaches: liveSnapshotSemaphore
         .withPermit(

@@ -373,6 +373,11 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
           onPick={() => traits.changeSelect(control.descriptor, option.id)}
         />
       ))}
+      {descriptor.note ? (
+        <div className="px-2 pt-1.5 text-pretty text-muted-foreground/80 text-xs">
+          {descriptor.note}
+        </div>
+      ) : null}
     </div>
   );
 }

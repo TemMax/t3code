@@ -351,6 +351,18 @@ function ModelRowView(props: MainRowMap["model"]) {
         >
           {props.option.label}
         </Text>
+        {props.option.note ? (
+          <Text
+            fontSize={12}
+            color={theme.secondary}
+            numberOfLines={1}
+            iosRenderer="label"
+            ellipsizeMode="tail"
+            layout={{ flexShrink: 2 }}
+          >
+            {props.option.note}
+          </Text>
+        ) : null}
         {props.option.isDefault ? (
           <View
             layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
@@ -616,6 +628,18 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
           </Fragment>
         ))}
       </View>
+      {state.descriptors.map((item) =>
+        item.note ? (
+          <Text
+            key={item.id}
+            fontSize={12}
+            color={theme.tertiary}
+            layout={{ paddingLeft: 6, paddingRight: 6 }}
+          >
+            {item.note}
+          </Text>
+        ) : null,
+      )}
     </View>
   );
 }
