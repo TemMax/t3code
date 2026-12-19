@@ -162,11 +162,26 @@ describe("teamFlowExecutionEscalations", () => {
     expect(teamFlowExecutionEscalations(undefined, base)).toEqual([
       'Step "Lint" would be a new script. Add scripts yourself.',
     ]);
-    const changedArgs = mapNodes((node) =>
-      node.id === "lint" ? { ...node, script: { path: "scripts/lint.sh", args: ["--all"] } } : node,
-    );
-    expect(teamFlowExecutionEscalations(base, changedArgs)).toEqual([
-      'Script step "Lint" would change. Change scripts yourself.',
+    for (const script of [
+      { path: "scripts/lint.sh", args: ["--all"] },
+      { ...lint.script!, approval: "run" as const },
+    ])
+      expect(
+        teamFlowExecutionEscalations(
+          base,
+          mapNodes((node) => (node.id === "lint" ? { ...node, script } : node)),
+        ),
+      ).toEqual(['Script step "Lint" would change. Change scripts yourself.']);
+    const conditional: TeamFlow = {
+      ...base,
+      edges: base.edges.map((edge) =>
+        edge.to === "lint"
+          ? { ...edge, match: { request: "contains" as const, text: "lint" } }
+          : edge,
+      ),
+    };
+    expect(teamFlowExecutionEscalations(base, conditional)).toEqual([
+      'Script step "Lint" would be connected differently. Reconnect scripts yourself.',
     ]);
     const copied: TeamFlow = {
       ...base,

@@ -9,6 +9,8 @@ import {
   type TeamFlowIssue,
   type TeamFlowNodeKind,
   type TeamFlowProgress,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  teamFlowReadableAt,
   teamFlowUsesExecution,
   validateTeamFlow,
 } from "@t3tools/contracts";
@@ -111,7 +113,7 @@ import {
 import { TeamFlowInspector, type TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowSimulationPanel, useTeamFlowSimulation } from "./TeamFlowSimulationPanel";
 import { useEditProblemText } from "./useIssueExplanation";
-import { useTeamFlowExecutionSupported, useTeamFlowModels } from "./useTeamFlowModels";
+import { useTeamFlowFormat, useTeamFlowModels } from "./useTeamFlowModels";
 
 type PaneMode = "chat" | "settings" | "history" | "simulation";
 
@@ -167,7 +169,7 @@ export function TeamFlowStudio({
   const m = useMessages();
   const session = useTeamFlowDraft(draftKey);
   const models = useTeamFlowModels(environmentId);
-  const executionSupported = useTeamFlowExecutionSupported(environmentId);
+  const supportedFormat = useTeamFlowFormat(environmentId);
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
     .capabilities;
   const migrationSupported = capabilities?.teamFlowMigration === true;
@@ -509,11 +511,22 @@ export function TeamFlowStudio({
       return;
     }
     // An older server would drop these on save, turning a text-only agent into a full one.
-    if (!executionSupported && teamFlowUsesExecution(session.draft)) {
+    if (
+      supportedFormat < TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION &&
+      teamFlowUsesExecution(session.draft)
+    ) {
       toastManager.add({
         type: "error",
         title: gt`This environment can't keep text-only agents, scripts or source steps`,
         description: gt`Update T3 Code on it, or remove them from the draft first.`,
+      });
+      return;
+    }
+    if (!teamFlowReadableAt(session.draft, supportedFormat)) {
+      toastManager.add({
+        type: "error",
+        title: gt`This environment can't keep some of this team's settings`,
+        description: gt`Update T3 Code on it before you publish this team.`,
       });
       return;
     }
@@ -846,7 +859,7 @@ export function TeamFlowStudio({
                 { kind: "router", icon: SplitIcon, label: gt`Router: choose one branch` },
                 { kind: "approval", icon: HandIcon, label: gt`Approval: wait for you` },
                 { kind: "subflow", icon: WorkflowIcon, label: gt`Subflow: a nested part` },
-                ...(executionSupported
+                ...(supportedFormat >= TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
                   ? [
                       {
                         kind: "script" as const,
@@ -1136,7 +1149,15 @@ export function TeamFlowStudio({
                   </Badge>
                 ),
               }
-            : {})}
+            : shownGraph.budget !== undefined && subflowId === null
+              ? {
+                  topEnd: (
+                    <Badge variant="outline">
+                      {gt`Pauses after ${{ tokens: shownGraph.budget.tokens.toLocaleString() }} tokens`}
+                    </Badge>
+                  ),
+                }
+              : {})}
         />
 
         {paneOpen ? (

@@ -669,7 +669,14 @@ export function teamFlowUsageMetrics(
 }
 
 /** A script step's approval: what runs, and the digest its run pinned, absent on older runs. */
-export type TeamFlowScriptApproval = TeamFlowScript & { readonly sha256?: string };
+export type TeamFlowScriptApproval = TeamFlowScript & {
+  readonly sha256?: string;
+  /** With `approval: "run"`: the steps whose results the script reads, which can differ. */
+  readonly reads?: ReadonlyArray<string>;
+};
+
+const STANDARD_INPUT =
+  /^Standard input: your message, (?:the same in each run\.|and the results of these steps, which can differ in each run: (.*))$/;
 
 /**
  * The path, file digest and arguments of a script step's approval, when `question` is exactly
@@ -677,28 +684,36 @@ export type TeamFlowScriptApproval = TeamFlowScript & { readonly sha256?: string
  */
 export function teamFlowScriptApproval(question: string): TeamFlowScriptApproval | undefined {
   const lines = question.split("\n");
-  if (lines.length !== 3 && lines.length !== 4) return undefined;
   const path = lines[1]?.match(/^Executable: (.*)$/)?.[1];
-  const sha256 = lines.length === 4 ? lines[2]?.match(/^SHA-256: ([0-9a-f]{64})$/)?.[1] : "";
-  const args = lines.at(-1)?.match(/^Arguments \(\d+\): (.*)$/)?.[1];
-  if (path === undefined || sha256 === undefined || args === undefined) return undefined;
+  const pinned = lines[2]?.match(/^SHA-256: ([0-9a-f]{64})$/)?.[1];
+  const after = pinned === undefined ? 2 : 3;
+  const args = lines[after]?.match(/^Arguments \(\d+\): (.*)$/)?.[1];
+  if (path === undefined || args === undefined) return undefined;
+  const input = lines[after + 2]?.match(STANDARD_INPUT);
   try {
     const parsedPath: unknown = JSON.parse(path);
     const parsedArgs: unknown = JSON.parse(args);
+    const reads: unknown = JSON.parse(input?.[1] ?? "[]");
     if (
       typeof parsedPath !== "string" ||
       !Array.isArray(parsedArgs) ||
-      !parsedArgs.every((arg) => typeof arg === "string")
+      !parsedArgs.every((arg) => typeof arg === "string") ||
+      !Array.isArray(reads) ||
+      !reads.every((name) => typeof name === "string")
     ) {
       return undefined;
     }
     const script: TeamFlowScript = {
       path: parsedPath,
       ...(parsedArgs.length === 0 ? {} : { args: parsedArgs }),
+      ...(input ? { approval: "run" as const } : {}),
     };
-    const pinned = sha256 === "" ? undefined : sha256;
-    if (teamFlowScriptApprovalQuestion(script, pinned) !== question) return undefined;
-    return pinned === undefined ? script : { ...script, sha256: pinned };
+    if (teamFlowScriptApprovalQuestion(script, pinned, reads) !== question) return undefined;
+    return {
+      ...script,
+      ...(pinned === undefined ? {} : { sha256: pinned }),
+      ...(input ? { reads } : {}),
+    };
   } catch {
     return undefined;
   }

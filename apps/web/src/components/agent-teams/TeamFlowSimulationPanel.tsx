@@ -14,16 +14,22 @@ import { useEffect, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { issueStepName } from "./TeamFlowInspector";
 import { edgeKey } from "./teamFlowEditor.logic";
 import {
   EMPTY_SCENARIO,
+  OTHER_FIELD_VALUE,
+  returningField,
   simulateTeamFlow,
   simulationChoices,
+  simulationFields,
   type SimulationDecision,
   type SimulationEvent,
   type SimulationScenario,
 } from "./teamFlowSimulation.logic";
+import { useIssueExplanation } from "./useIssueExplanation";
 
 const STEP_MS = 1200;
 
@@ -98,6 +104,7 @@ export function TeamFlowSimulationPanel({
   onExit,
 }: TeamFlowSimulationPanelProps) {
   const gt = useGT();
+  const explainIssue = useIssueExplanation();
   const {
     scenario,
     setScenario,
@@ -121,6 +128,16 @@ export function TeamFlowSimulationPanel({
     switch (entry.kind) {
       case "start":
         return gt`The message arrives.`;
+      case "ignored":
+        return gt`A message that starts with / is a provider command, so it doesn't start the team.`;
+      case "invalid": {
+        if (entry.issue === undefined) return "";
+        const problem = explainIssue(entry.issue);
+        const step = issueStepName(graph, entry.issue);
+        return step === undefined
+          ? gt`This team can't run yet. ${{ problem }}`
+          : gt`This team can't run yet. ${{ step }}: ${{ problem }}`;
+      }
       case "run":
         return entry.nodeIds.length > 1
           ? gt`${{ steps: names(entry.nodeIds) }} start in parallel.`
@@ -129,6 +146,8 @@ export function TeamFlowSimulationPanel({
         return entry.branch === undefined
           ? gt`${{ steps: names(entry.nodeIds) }} finished.`
           : gt`${{ steps: names(entry.nodeIds) }} finished and chose ${{ branch: entry.branch }}.`;
+      case "route":
+        return gt`${{ step: names(entry.nodeIds) }} takes the ${{ branch: entry.branch ?? "" }} branch by its conditions.`;
       case "call":
         return entry.edge?.kind === "delegate"
           ? gt`${{ step: nodeName(entry.nodeIds[0]!) }} hands a subtask to ${{ agent: nodeName(entry.nodeIds[1]!) }} (${{ used: entry.used ?? 0 }} of ${{ limit: entry.edge.limit ?? 1 }}).`
@@ -158,10 +177,19 @@ export function TeamFlowSimulationPanel({
     }
   };
 
-  const routers = choices.nodes.filter((node) => node.kind === "router");
+  const readsRequest = choices.edges.some(
+    (edge) => edge.match !== undefined && "request" in edge.match,
+  );
+  const fields = simulationFields(choices.nodes, choices.edges).filter(
+    (field) => field.values.length > 1,
+  );
+  const routers = choices.nodes.filter(
+    (node) => node.kind === "router" && node.agentId !== undefined,
+  );
   const returns = choices.edges.filter(
     (edge) =>
       edge.kind === "return" &&
+      (edge.match === undefined || returningField(edge) !== undefined) &&
       !choices.nodes.some((node) => node.id === edge.from && node.kind === "approval"),
   );
   const calls = choices.edges.filter((edge) => edge.kind === "consult" || edge.kind === "delegate");
@@ -203,6 +231,66 @@ export function TeamFlowSimulationPanel({
       </p>
       {!started ? (
         <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-3">
+          {readsRequest ? (
+            <label className="grid gap-1.5 text-sm">
+              <span className="font-medium">
+                <T>Your message</T>
+              </span>
+              <Input
+                size="sm"
+                value={scenario.request}
+                autoComplete="off"
+                onChange={(event) => {
+                  const request = event.target.value;
+                  setScenario((current) => ({ ...current, request }));
+                }}
+              />
+              <span className="text-xs text-muted-foreground">
+                <T>Some connections depend on what the message says.</T>
+              </span>
+            </label>
+          ) : null}
+          {fields.map(({ node, name, values }) => {
+            const label = gt`${{ step: node.name }} submits ${{ field: name }}`;
+            const items = values.map((value) => ({
+              value,
+              label:
+                value === OTHER_FIELD_VALUE
+                  ? gt({ context: "a field value no connection looks for" })`Something else`
+                  : value,
+            }));
+            return (
+              <label key={`${node.id}.${name}`} className="grid gap-1.5 text-sm">
+                <span className="font-medium">{label}</span>
+                <Select
+                  items={items}
+                  value={scenario.fields[node.id]?.[name] ?? values[0] ?? ""}
+                  onValueChange={(value) =>
+                    value === null
+                      ? undefined
+                      : setScenario((current) => ({
+                          ...current,
+                          fields: {
+                            ...current.fields,
+                            [node.id]: { ...current.fields[node.id], [name]: value },
+                          },
+                        }))
+                  }
+                >
+                  <SelectTrigger size="sm" aria-label={label}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {items.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </label>
+            );
+          })}
           {routers.map((router) => {
             const branches = choices.edges.filter(
               (edge) => edge.kind === "next" && edge.from === router.id && edge.when !== undefined,
@@ -414,6 +502,8 @@ export function TeamFlowSimulationPanel({
                     position === index && "bg-info/8",
                     (entry.kind === "exhausted" ||
                       entry.kind === "stuck" ||
+                      entry.kind === "ignored" ||
+                      entry.kind === "invalid" ||
                       entry.kind === "rejected") &&
                       "text-warning-foreground",
                   )}

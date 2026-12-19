@@ -21,6 +21,7 @@ import {
   type NodeField,
   type TeamFlowChange,
 } from "./teamFlowEditor.logic";
+import { useTeamFlowMatchText } from "./TeamFlowCanvas";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 
 export function useDescribeChange(environmentId: EnvironmentId) {
@@ -47,6 +48,10 @@ export function useDescribeChange(environmentId: EnvironmentId) {
         return gt({ context: "changed field of a team step" })`source step`;
       case "script":
         return gt({ context: "changed field of a team step" })`script`;
+      case "fields":
+        return gt({ context: "changed field of a team step" })`fields`;
+      case "subagents":
+        return gt({ context: "changed field of a team agent" })`subagents`;
       case "execution":
         return gt({ context: "changed field of a team agent" })`how it works`;
       case "model":
@@ -81,7 +86,9 @@ export function useDescribeChange(environmentId: EnvironmentId) {
               ? gt`Team name`
               : change.field === "description"
                 ? gt`Description`
-                : gt`Start step`,
+                : change.field === "budget"
+                  ? gt`Token budget`
+                  : gt`Start step`,
           detail:
             change.field === "name"
               ? `${before.name} → ${after.name}`
@@ -143,6 +150,7 @@ export function useDescribeChange(environmentId: EnvironmentId) {
           sensitive:
             change.fields.includes("runtimeMode") ||
             change.fields.includes("workspace") ||
+            change.fields.includes("subagents") ||
             change.fields.includes("execution"),
         };
       }
@@ -167,9 +175,11 @@ export function useDescribeChange(environmentId: EnvironmentId) {
               ? gt`New connection`
               : change.change === "removed"
                 ? gt`Connection removed`
-                : change.fields.includes("limit")
-                  ? gt`Limit ${{ before: change.before?.limit ?? 0 }} → ${{ after: change.edge.limit ?? 0 }}`
-                  : gt`Label ${{ before: change.before?.when ?? "" }} → ${{ after: change.edge.when ?? "" }}`,
+                : change.fields.includes("match")
+                  ? gt`Changes its condition`
+                  : change.fields.includes("limit")
+                    ? gt`Limit ${{ before: change.before?.limit ?? 0 }} → ${{ after: change.edge.limit ?? 0 }}`
+                    : gt`Label ${{ before: change.before?.when ?? "" }} → ${{ after: change.edge.when ?? "" }}`,
           tone: change.change,
           sensitive: false,
         };
@@ -194,6 +204,7 @@ function useChangeValue(environmentId: EnvironmentId) {
   const gt = useGT();
   const m = useMessages();
   const kinds = useKindLabels();
+  const matchText = useTeamFlowMatchText();
   const models = useTeamFlowModels(environmentId);
   const agentValue = (agent: TeamFlowAgent, field: AgentField) => {
     switch (field) {
@@ -219,6 +230,8 @@ function useChangeValue(environmentId: EnvironmentId) {
         return kinds.execution(isTextOnlyTeamFlowAgent(agent));
       case "skills":
         return agent.skills?.join(", ");
+      case "subagents":
+        return agent.subagents ? gt`May start subagents` : gt`Starts no subagents`;
       case "origin":
         return (
           agent.origin &&
@@ -252,11 +265,31 @@ function useChangeValue(environmentId: EnvironmentId) {
         case "source":
           return node.sourceStepId && step(node.sourceStepId);
         case "script":
-          return undefined;
+          return (
+            node.script &&
+            [
+              node.script.path,
+              ...(node.script.args ?? []),
+              ...(node.script.approval === "run" ? [gt`asks once per run`] : []),
+            ].join(" · ")
+          );
+        case "fields":
+          return node.fields
+            ?.map(({ name, values }) => (values ? `${name}: ${values.join(" | ")}` : name))
+            .join(", ");
+        case "skills":
+          return node.skills === undefined
+            ? gt`The agent's skills`
+            : node.skills.join(", ") || gt`No skills`;
+        case "workspace":
+          return node.workspaceFrom === undefined
+            ? gt`As its agent is set`
+            : gt`The worktree of ${{ step: step(node.workspaceFrom) }}`;
       }
     };
     switch (change.type) {
       case "team":
+        if (change.field === "budget") return graph.budget?.tokens.toLocaleString();
         return change.field === "entry" ? step(graph.entry) : graph[change.field];
       case "node": {
         const node = change[side];
@@ -282,6 +315,7 @@ function useChangeValue(environmentId: EnvironmentId) {
             kinds.edge(edge.kind),
             `${step(edge.from)} → ${step(edge.to)}`,
             edge.when,
+            edge.match && matchText(edge.match, scope?.nodes ?? []),
             edge.limit && `×${edge.limit}`,
           ]
             .filter(Boolean)

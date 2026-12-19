@@ -5,6 +5,7 @@ import {
   type TeamFlowContext,
   type TeamFlowEdge,
   type TeamFlowEdgeKind,
+  type TeamFlowField,
   type TeamFlowIssue,
   type TeamFlowNode,
   type TeamFlowNodeKind,
@@ -351,8 +352,10 @@ export function addStep(
       return { ...edge, when: freeLabel(edges, id, label) };
     };
     if (placement.type === "after") {
+      // A connection with a condition keeps it, so the new step goes only on the others.
       const outgoing = edges.filter(
-        (edge) => edge.from === placement.nodeId && edge.kind === "next",
+        (edge) =>
+          edge.from === placement.nodeId && edge.kind === "next" && edge.match === undefined,
       );
       const source = current.nodes.find((candidate) => candidate.id === placement.nodeId);
       // A router's branches stay its own; the new step becomes one more labeled branch.
@@ -372,7 +375,8 @@ export function addStep(
       for (const edge of current.edges) {
         if (edge.kind !== "next") continue;
         if (edge.to === placement.nodeId) edges.push({ ...edge, to: id });
-        if (edge.from === placement.nodeId) edges.push(branchTo(edge.to));
+        if (edge.from === placement.nodeId && edge.match === undefined)
+          edges.push(branchTo(edge.to));
       }
     } else if (placement.type === "side") {
       edges.push({
@@ -413,7 +417,9 @@ export function removeStep(graph: TeamFlow, subflowId: string | null, nodeId: st
         .map((node) => {
           // A step that went on from the removed one keeps its context and asks for a new source.
           const { sourceStepId: _source, ...withoutSource } = node;
-          const kept = node.sourceStepId === nodeId ? withoutSource : node;
+          const sourced = node.sourceStepId === nodeId ? withoutSource : node;
+          const { workspaceFrom: _owner, ...withoutOwner } = sourced;
+          const kept = sourced.workspaceFrom === nodeId ? withoutOwner : sourced;
           if (kept.inputs === undefined || !kept.inputs.includes(nodeId)) return kept;
           const inputs = kept.inputs.filter((input) => input !== nodeId);
           return { ...kept, inputs };
@@ -456,7 +462,7 @@ export function connectionChoices(
   }
   const kinds: TeamFlowEdgeKind[] = [];
   if (from.kind !== "output" && !assistants.has(from.id)) kinds.push("next");
-  if (from.kind === "approval" || from.kind === "agent" || from.kind === "router")
+  if (from.kind === "approval" || from.kind === "agent" || (from.kind === "router" && agent))
     kinds.push("return");
   if (agent && !isTextOnlyTeamFlowAgent(agent) && !assistants.has(from.id)) {
     kinds.push("consult", "delegate");
@@ -471,7 +477,7 @@ export function connectionChoices(
         if (own.some((edge) => edge.to === node.id && edge.kind === kind)) return false;
         if (kind === "next") return !before.has(node.id) && !assistants.has(node.id);
         if (kind === "return") return before.has(node.id);
-        return node.kind === "agent" && !cannotAssist.has(node.id);
+        return (node.kind === "agent" || node.kind === "subflow") && !cannotAssist.has(node.id);
       }),
     }))
     .filter((choice) => choice.targets.length > 0 || choice.kind === editing?.kind);
@@ -509,7 +515,7 @@ export function updateEdge(
   graph: TeamFlow,
   subflowId: string | null,
   index: number,
-  patch: Patch<Pick<TeamFlowEdge, "kind" | "when" | "limit" | "to">>,
+  patch: Patch<Pick<TeamFlowEdge, "kind" | "when" | "limit" | "to" | "match">>,
 ): TeamFlow {
   return withScope(graph, subflowId, (scope) => ({
     ...scope,
@@ -520,15 +526,50 @@ export function updateEdge(
       const limit = BOUNDED.has(kind)
         ? (patch.limit ?? edge.limit ?? DEFAULT_SIDE_LIMIT)
         : undefined;
+      // Only the agent decides when to consult or delegate.
+      const match = sideKinds.has(kind) ? undefined : "match" in patch ? patch.match : edge.match;
       return {
         from: edge.from,
         to: patch.to ?? edge.to,
         kind,
         ...(when === undefined || when === "" ? {} : { when }),
         ...(limit === undefined ? {} : { limit }),
+        ...(match === undefined ? {} : { match }),
       };
     }),
   }));
+}
+
+/** Replaces one of a step's fields; the conditions that read it follow its new name. */
+export function updateField(
+  graph: TeamFlow,
+  subflowId: string | null,
+  nodeId: string,
+  index: number,
+  field: TeamFlowField,
+): TeamFlow {
+  const node = scopeOf(graph, subflowId)?.nodes.find((candidate) => candidate.id === nodeId);
+  const old = node?.fields?.[index];
+  if (node === undefined || old === undefined) return graph;
+  const fields = node.fields!.map((candidate, at) => (at === index ? field : candidate));
+  const updated = updateNode(graph, subflowId, nodeId, { fields });
+  if (old.name === field.name) return updated;
+  return withScope(updated, subflowId, (scope) => ({
+    ...scope,
+    edges: scope.edges.map((edge) =>
+      edge.match !== undefined &&
+      "field" in edge.match &&
+      edge.match.field === old.name &&
+      (edge.match.step ?? edge.from) === nodeId
+        ? { ...edge, match: { ...edge.match, field: field.name } }
+        : edge,
+    ),
+  }));
+}
+
+/** The steps whose fields a condition on a connection from `from` may read: its own come first. */
+export function fieldSteps(scope: TeamFlowScope, from: TeamFlowNode): ReadonlyArray<TeamFlowNode> {
+  return [from, ...stepsBefore(scope, from.id)].filter((node) => (node.fields?.length ?? 0) > 0);
 }
 
 export function removeEdge(graph: TeamFlow, subflowId: string | null, index: number): TeamFlow {
@@ -663,7 +704,27 @@ export const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
   "thread",
   "continue",
   "from-step",
+  "conversation",
 ]);
+
+/** Contexts that go on in a session, which already has its workspace. */
+export const RESUMING_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
+  "continue",
+  "from-step",
+  "conversation",
+]);
+
+/** The earlier steps in whose worktree `node` may work: those a full agent runs. */
+export function workspaceSteps(
+  graph: TeamFlow,
+  scope: TeamFlowScope,
+  node: TeamFlowNode,
+): ReadonlyArray<TeamFlowNode> {
+  return stepsBefore(scope, node.id).filter((candidate) => {
+    if (candidate.agentId === undefined) return false;
+    return !isTextOnlyTeamFlowAgent(graph.agents.find((agent) => agent.id === candidate.agentId));
+  });
+}
 
 /**
  * Earlier steps of this scope that `compact` or `from-step` context may go on from: steps with an
@@ -695,6 +756,7 @@ export interface TextOnlyEffects {
   }>;
   readonly dropsSkills: boolean;
   readonly leavesWorktree: boolean;
+  readonly dropsSubagents: boolean;
 }
 
 /** What making `agentId` text-only changes on every step it runs, before anything changes. */
@@ -702,6 +764,8 @@ export function textOnlyEffects(graph: TeamFlow, agentId: string): TextOnlyEffec
   const agent = graph.agents.find((candidate) => candidate.id === agentId);
   const sessionSteps: Array<AgentUse & { readonly context: TeamFlowContext }> = [];
   const sideCalls: Array<TextOnlyEffects["sideCalls"][number]> = [];
+  let dropsSkills = (agent?.skills?.length ?? 0) > 0;
+  let leavesWorktree = agent?.workspace === "isolated";
   const scopes: ReadonlyArray<readonly [string | null, TeamFlowScope]> = [
     [null, graph],
     ...(graph.subflows ?? []).map((subflow) => [subflow.id, subflow] as const),
@@ -710,6 +774,8 @@ export function textOnlyEffects(graph: TeamFlow, agentId: string): TextOnlyEffec
     const name = (id: string) => scope.nodes.find((node) => node.id === id)?.name ?? id;
     for (const node of scope.nodes) {
       if (node.agentId !== agentId) continue;
+      dropsSkills ||= node.skills !== undefined;
+      leavesWorktree ||= node.workspaceFrom !== undefined;
       if (node.context !== undefined && SESSION_CONTEXTS.has(node.context))
         sessionSteps.push({ subflowId, nodeId: node.id, name: node.name, context: node.context });
       for (const edge of scope.edges)
@@ -720,8 +786,9 @@ export function textOnlyEffects(graph: TeamFlow, agentId: string): TextOnlyEffec
   return {
     sessionSteps,
     sideCalls,
-    dropsSkills: (agent?.skills?.length ?? 0) > 0,
-    leavesWorktree: agent?.workspace === "isolated",
+    dropsSkills,
+    leavesWorktree,
+    dropsSubagents: agent?.subagents === true,
   };
 }
 
@@ -729,7 +796,8 @@ export const hasTextOnlyEffects = (effects: TextOnlyEffects) =>
   effects.sessionSteps.length > 0 ||
   effects.sideCalls.length > 0 ||
   effects.dropsSkills ||
-  effects.leavesWorktree;
+  effects.leavesWorktree ||
+  effects.dropsSubagents;
 
 /**
  * Makes an agent text-only, as one edit: the steps `textOnlyEffects` lists start fresh, and its
@@ -742,8 +810,14 @@ export function makeAgentTextOnly(graph: TeamFlow, agentId: string): TeamFlow {
   let next = updateAgent(graph, agentId, {
     execution: "text",
     skills: undefined,
+    subagents: undefined,
     ...(effects.leavesWorktree ? { workspace: undefined } : {}),
   });
+  for (const use of agentUses(next, agentId))
+    next = updateNode(next, use.subflowId, use.nodeId, {
+      skills: undefined,
+      workspaceFrom: undefined,
+    });
   for (const step of effects.sessionSteps)
     next = updateNode(next, step.subflowId, step.nodeId, {
       context: "fresh",
@@ -769,7 +843,10 @@ export type NodeField =
   | "kind"
   | "subflow"
   | "source"
-  | "script";
+  | "script"
+  | "fields"
+  | "skills"
+  | "workspace";
 export type AgentField =
   | "name"
   | "model"
@@ -778,11 +855,12 @@ export type AgentField =
   | "skills"
   | "workspace"
   | "origin"
-  | "execution";
-export type EdgeField = "kind" | "when" | "limit";
+  | "execution"
+  | "subagents";
+export type EdgeField = "kind" | "when" | "limit" | "match";
 
 export type TeamFlowChange =
-  | { readonly type: "team"; readonly field: "name" | "description" | "entry" }
+  | { readonly type: "team"; readonly field: "name" | "description" | "entry" | "budget" }
   | {
       readonly type: "node";
       readonly change: TeamFlowChangeKind;
@@ -832,6 +910,10 @@ function nodeFields(before: TeamFlowNode, after: TeamFlowNode): NodeField[] {
   if (before.subflowId !== after.subflowId) fields.push("subflow");
   if (before.sourceStepId !== after.sourceStepId) fields.push("source");
   if (!same(before.script, after.script)) fields.push("script");
+  if (!same(before.fields ?? [], after.fields ?? [])) fields.push("fields");
+  // An empty list is the step's own choice of no skills, which differs from the agent's.
+  if (!same(before.skills, after.skills)) fields.push("skills");
+  if (before.workspaceFrom !== after.workspaceFrom) fields.push("workspace");
   return fields;
 }
 
@@ -846,6 +928,7 @@ function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] 
   if (!same(before.origin, after.origin)) fields.push("origin");
   // Absent and "full" both run a full agent, so only a real change of mode is one.
   if (isTextOnlyTeamFlowAgent(before) !== isTextOnlyTeamFlowAgent(after)) fields.push("execution");
+  if (before.subagents !== after.subagents) fields.push("subagents");
   return fields;
 }
 
@@ -933,6 +1016,7 @@ function scopeChanges(
       }
       if (!same(old.when, edge.when)) fields.push("when");
       if (!same(old.limit, edge.limit)) fields.push("limit");
+      if (!same(old.match, edge.match)) fields.push("match");
       if (fields.length > 0)
         changes.push({ type: "edge", change: "changed", subflowId, edge, fields, before: old });
     }
@@ -964,6 +1048,8 @@ export function diffTeamFlows(before: TeamFlow, after: TeamFlow): ReadonlyArray<
   if (!same(before.description, after.description))
     changes.push({ type: "team", field: "description" });
   if (before.entry !== after.entry) changes.push({ type: "team", field: "entry" });
+  if (before.budget?.tokens !== after.budget?.tokens)
+    changes.push({ type: "team", field: "budget" });
   const beforeAgents = new Map(before.agents.map((agent) => [agent.id, agent]));
   const afterAgents = new Map(after.agents.map((agent) => [agent.id, agent]));
   for (const [id, agent] of afterAgents) {

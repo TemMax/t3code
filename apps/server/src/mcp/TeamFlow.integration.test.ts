@@ -19,7 +19,7 @@ import {
   RunId,
   type RunId as RunIdType,
   type ServerProvider,
-  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   type TeamFlow,
   ThreadId,
   teamFlowApprovalRequestId,
@@ -346,12 +346,16 @@ function makeSteps(real?: RealThreads) {
   const interrupted: string[] = [];
   let next = 0;
   const service = TeamFlowSteps.of({
+    earlierSession: (threadId, launchKey) =>
+      real?.production.earlierSession(threadId, launchKey) ?? Effect.undefined,
+    workspace: (threadId) => real?.production.workspace(threadId) ?? Effect.undefined,
     lastTurn: (threadId, launchKey) =>
       real !== undefined
         ? real.production.lastTurn(threadId, launchKey)
-        : Effect.sync(
-            () => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId,
-          ),
+        : Effect.sync(() => {
+            const turn = started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId;
+            return turn === undefined ? undefined : { latest: turn, sent: turn };
+          }),
     start: (input) =>
       Effect.gen(function* () {
         const existing = started.find((entry) => entry.input.key === input.key);
@@ -504,6 +508,10 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
                     interactionMode: "default",
                     branch: null,
                     worktreePath: workspace,
+                    workflowRun: {
+                      environmentId: EnvironmentId.make(`environment:${name}`),
+                      ...input.origin,
+                    },
                   });
                   yield* h.orchestrator.dispatch({
                     type: "message.dispatch",
@@ -550,7 +558,7 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
           .publish(
             {
               graph,
-              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
               ...(id === undefined ? {} : { id }),
               ...(expectedVersion === undefined ? {} : { expectedVersion }),
             },
@@ -1626,6 +1634,103 @@ describe("team flows", () => {
         assert.include(refused.teamFlowRun?.failure ?? "", "has done other work since");
         assert.lengthOf(h.steps.started, 1, "the changed session is not reused");
         assert.lengthOf(yield* h.runs(draft.turn.threadId), 2, "nothing was sent to it");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a conversation step tells its earlier session the agent's instructions again", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* flowHarness("team-flow-conversation", {
+        execution: "real",
+      });
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const version = yield* h.publish({
+          ...short("Answer."),
+          nodes: short("Answer.").nodes.map((node) =>
+            node.agentId === "dev" ? { ...node, context: "conversation" as const } : node,
+          ),
+        });
+        yield* h.choose(teamFlowPick(version.id, version.version));
+        const first = yield* h.send("Name the flag.");
+        yield* h.settle(first);
+        const { turn } = h.steps.started[0]!;
+        yield* h.endTurn(turn.threadId);
+        yield* h.answer(0, { result: "Named." }, first);
+
+        const second = yield* h.send("Now rename it.");
+        const running = yield* h.providerTurnRunning(turn.threadId);
+        yield* h.settle(second);
+        yield* h.untilRunning(turn.threadId, running);
+        assert.equal(h.steps.started[1]!.turn.threadId, turn.threadId);
+        const told = h.prompts(turn.threadId);
+        assert.lengthOf(told, 2);
+        for (const prompt of told) assert.include(prompt, SECRET);
+        assert.include(told[1], "Now rename it.");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a step that may use subagents waits for them, and they stop with it", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* flowHarness("team-flow-subagents", { execution: "real" });
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const version = yield* h.publish({
+          ...resumed,
+          agents: [
+            { ...agents[0]!, runtimeMode: "approval-required", subagents: true },
+            ...agents.slice(1),
+          ],
+        });
+        yield* h.choose(teamFlowPick(version.id, version.version));
+        const runId = yield* h.send("Draft the release.");
+        yield* h.settle(runId);
+        const { input, turn } = h.steps.started[0]!;
+        assert.isTrue(input.subagents);
+        assert.notInclude(input.prompt, "start no subagents");
+
+        const delegate = (task: string) =>
+          Effect.gen(function* () {
+            const called = yield* h.invokeAs(turn.threadId, "delegate_task", {
+              task,
+              mode: "async",
+            });
+            assert.notEqual(called.isError, true, JSON.stringify(called.content));
+            const child = ThreadId.make(
+              (called.structuredContent as { readonly childThreadId: string }).childThreadId,
+            );
+            yield* h.untilRunning(child, yield* h.providerTurnRunning(child));
+            return child;
+          });
+        const first = yield* delegate("Check the changelog.");
+        assert.equal(h.latestTurn(first).turn.runtimePolicy.runtimeMode, "approval-required");
+
+        // The agent ends its turn while its subagent works: that is not the step's answer yet.
+        const result = yield* h.steps
+          .production!.result({ ...turn, subagents: true })
+          .pipe(Effect.forkScoped);
+        yield* h.endTurn(turn.threadId);
+        assert.isUndefined(result.pollUnsafe());
+        const woken = yield* h.providerTurnRunning(turn.threadId);
+        yield* h.endTurn(first);
+        yield* h.untilRunning(turn.threadId, woken);
+        assert.deepEqual(yield* h.steps.production!.lastTurn(turn.threadId, "another launch"), {
+          latest: h.latestTurn(turn.threadId).turn.runId,
+          sent: turn.turnId,
+        });
+        const second = yield* delegate("Check the tests.");
+        assert.isUndefined(result.pollUnsafe());
+
+        yield* h.steps.production!.interrupt({ ...turn, reason: "Not needed." });
+        yield* h.worker.drain();
+        const { turnItems } = yield* h.orchestrator.getThreadProjection(second);
+        assert.deepEqual(
+          turnItems.flatMap((item) =>
+            item.type === "run_interrupt_request" ? [item.message] : [],
+          ),
+          ["Not needed."],
+        );
       }).pipe(Effect.provide(layer));
     }),
   );

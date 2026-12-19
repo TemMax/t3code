@@ -143,6 +143,16 @@ describe("gradeSample", () => {
     );
   });
 
+  it("passes only the wanted value of a declared field", () => {
+    const entry = caseFor("field-verdict-fail");
+    const { prompt, schema } = stepView(entry);
+    expect(prompt).toContain('"fail" sends the work back to "Build"');
+    expect(schema?.required).toEqual(["result", "fields"]);
+    expect(gradeSample(entry, { result: "No.", fields: { verdict: "fail" } }).pass).toBe(true);
+    expect(gradeSample(entry, { result: "Ok.", fields: { verdict: "pass" } }).pass).toBe(false);
+    expect(gradeSample(entry, { result: "No." }).pass).toBe(false);
+  });
+
   it("fails a call or a send-back where the case wants plain work", () => {
     const control = caseFor("no-route-needed-control");
     expect(gradeSample(control, { result: "Fixed the typo." }).pass).toBe(true);

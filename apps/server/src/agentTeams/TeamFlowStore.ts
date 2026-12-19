@@ -52,10 +52,10 @@ const VERSION_FILE = /^v([0-9]{6,9})\.json$/;
 const ARCHIVE_FILE = "archive.json";
 const FLOW_DIR = /^[A-Za-z0-9_-]{1,40}$/;
 
-// A graph that needs the execution format is saved as format 2, which servers that know only 1
-// refuse to decode: they would drop `execution` and hand out a text-only agent with full tools.
+// A graph is saved in the format it needs, which servers that know only earlier ones refuse to
+// decode: they would drop its fields and, say, hand out a text-only agent with full tools.
 const VersionFileJson = Schema.fromJsonString(
-  Schema.Struct({ format: Schema.Literals([1, 2]), version: TeamFlowVersion }),
+  Schema.Struct({ format: Schema.Literals([1, 2, 3]), version: TeamFlowVersion }),
 );
 const ArchiveFileJson = Schema.fromJsonString(
   Schema.Struct({ format: Schema.Literal(1), archivedAt: Schema.NullOr(Schema.String) }),
@@ -118,7 +118,7 @@ const storageError = (error: { readonly message: string }) =>
 const unreadable = (detail: string) =>
   new TeamFlowError({
     reason: "forbidden",
-    detail: `${detail} uses text-only agents, scripts or source steps, which this version of T3 Code would drop. Update T3 Code to open it.`,
+    detail: `${detail} uses settings which this version of T3 Code would drop. Update T3 Code to open it.`,
   });
 
 const notFound = (id: string, version?: number) =>

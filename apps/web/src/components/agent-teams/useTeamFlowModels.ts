@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   isTextOnlyTeamFlowAgent,
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_FORMAT_VERSION,
   ProviderDriverKind,
   type EnvironmentId,
   type ModelSelection,
@@ -30,6 +33,16 @@ export function useTeamFlowExecutionSupported(environmentId: EnvironmentId): boo
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
       .teamFlowExecution === true
   );
+}
+
+/** The newest team format the environment keeps and runs; `teamFlowReadableAt` tests a graph on it. */
+export function useTeamFlowFormat(environmentId: EnvironmentId): number {
+  const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
+    .capabilities;
+  if (capabilities?.teamFlowControl === true) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
+  return capabilities?.teamFlowExecution === true
+    ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
+    : TEAM_FLOW_FILE_FORMAT_VERSION;
 }
 
 /** Names models as the pickers do and tells which of a graph's models can't run here now. */

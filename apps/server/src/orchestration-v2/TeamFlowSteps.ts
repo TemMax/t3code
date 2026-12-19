@@ -4,7 +4,9 @@ import {
   AGENT_TEAM_SOLO,
   CommandId,
   MessageId,
+  type ChatAttachment,
   type ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2WorkflowOrigin,
   type ProjectId,
@@ -18,15 +20,19 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { copyAttachmentsToThread } from "./AttachmentClaims.ts";
 import { SESSION_CHANGED_BEFORE_DISPATCH } from "./Orchestrator.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -56,11 +62,26 @@ export interface TeamFlowStepStart {
   readonly expectedLatestRunId?: RunId;
   readonly title: string;
   readonly prompt: string;
+  /** The files and references of the user's message, when the prompt carries its text. */
+  readonly message?:
+    | {
+        readonly attachments: ReadonlyArray<ChatAttachment>;
+        readonly context: OrchestrationMessageContext | undefined;
+      }
+    | undefined;
   /** Absent for a step with nothing to choose: its plain reply is its result. */
   readonly outputSchema: Readonly<Record<string, Schema.Json>> | undefined;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly workspace: OrchestrationV2ThreadLaunchWorkspaceStrategy;
+  /** The step's agent may start subagents and other threads. */
+  readonly subagents: boolean;
+}
+
+/** A thread's latest turn, and the latest one sent to it: its own subagents can wake it again. */
+export interface TeamFlowLastTurn {
+  readonly latest: RunId;
+  readonly sent: RunId;
 }
 
 export interface TeamFlowStepResult {
@@ -109,6 +130,17 @@ function teamFlowTurnUsage(
   return total === undefined || !missing ? total : { ...total, partial: true };
 }
 
+/** A thread an agent worked in for an earlier message, as it stands now. */
+export interface TeamFlowEarlierSession {
+  readonly runtimeMode: RuntimeMode;
+  readonly worktreePath: string | null;
+}
+
+export interface TeamFlowStepWorkspace {
+  readonly worktreePath: string | null;
+  readonly branch: string | null;
+}
+
 /** Where team flow steps run. The server runs them as threads; tests script them. */
 export class TeamFlowSteps extends Context.Service<
   TeamFlowSteps,
@@ -116,19 +148,31 @@ export class TeamFlowSteps extends Context.Service<
     readonly start: (
       input: TeamFlowStepStart,
     ) => Effect.Effect<TeamFlowStepTurn, TeamFlowStepError>;
-    /** Waits for the turn to end. */
+    /** Waits for the turn to end and, with `subagents`, for the work it started and its answer. */
     readonly result: (
-      turn: TeamFlowStepTurn,
+      turn: TeamFlowStepTurn & { readonly subagents: boolean },
     ) => Effect.Effect<TeamFlowStepResult, TeamFlowStepError>;
-    /** Stops the turn if it still runs. */
+    /** Stops the turn if it still runs, and every task its thread delegated. */
     readonly interrupt: (
       turn: TeamFlowStepTurn & { readonly reason: string },
     ) => Effect.Effect<void, TeamFlowStepError>;
+    /**
+     * The thread if a new message can go on in it: undefined when it or its worktree is gone, it
+     * is archived, or it does other work than this exact launch.
+     */
+    readonly earlierSession: (
+      threadId: ThreadId,
+      launchKey: string,
+    ) => Effect.Effect<TeamFlowEarlierSession | undefined, TeamFlowStepError>;
+    /** Where a step's thread works, or undefined when the thread or its worktree is gone. */
+    readonly workspace: (
+      threadId: ThreadId,
+    ) => Effect.Effect<TeamFlowStepWorkspace | undefined, TeamFlowStepError>;
     /** The latest turn other than this exact launch, or undefined when the thread is gone or has none. */
     readonly lastTurn: (
       threadId: ThreadId,
       launchKey: string,
-    ) => Effect.Effect<RunId | undefined, TeamFlowStepError>;
+    ) => Effect.Effect<TeamFlowLastTurn | undefined, TeamFlowStepError>;
   }
 >()("t3/orchestration-v2/TeamFlowSteps") {}
 
@@ -144,6 +188,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const digest = yield* Digest.Digest;
+  const files = yield* Effect.context<FileSystem.FileSystem | ServerConfig.ServerConfig>();
   const environmentId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -167,6 +212,25 @@ const make = Effect.gen(function* () {
     return shell.projectId;
   });
 
+  /** The user's files as the step's thread keeps them, with the references to them. */
+  const messageFor = Effect.fn("TeamFlowSteps.messageFor")(function* (
+    threadId: ThreadId,
+    message: TeamFlowStepStart["message"],
+  ) {
+    const attachments = message?.attachments ?? [];
+    const copies = yield* copyAttachmentsToThread({ threadId, attachments }).pipe(
+      Effect.provide(files),
+      Effect.mapError((cause) => new TeamFlowStepError({ reason: cause.message })),
+    );
+    const context = remapComposerContextAttachments(message?.context, attachments, copies);
+    return { attachments: copies, ...(context === undefined ? {} : { context }) };
+  });
+
+  const worktreeExists = Effect.fn("TeamFlowSteps.worktreeExists")(function* (path: string) {
+    const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(files));
+    return yield* fs.exists(path);
+  });
+
   return TeamFlowSteps.of({
     start: Effect.fn("TeamFlowSteps.start")(function* (input) {
       const id = yield* idOf(input.key);
@@ -180,7 +244,7 @@ const make = Effect.gen(function* () {
             threadId: input.thread,
             messageId,
             text: input.prompt,
-            attachments: [],
+            ...(yield* messageFor(input.thread, input.message)),
             modelSelection: input.modelSelection,
             mode: "queue",
             ...(input.expectedLatestRunId === undefined
@@ -204,10 +268,11 @@ const make = Effect.gen(function* () {
           );
         return { threadId: input.thread, turnId: sent.run.id };
       }
+      const newThreadId = ThreadId.make(id);
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(id),
+          threadId: newThreadId,
           projectId: input.projectId,
           title: input.title,
           titleRenamed: true,
@@ -215,12 +280,12 @@ const make = Effect.gen(function* () {
           runtimeMode: input.runtimeMode,
           interactionMode: "default",
           // A step does its own part; the graph, not the agent, decides who works next.
-          agentTeamId: AGENT_TEAM_SOLO,
+          ...(input.subagents ? {} : { agentTeamId: AGENT_TEAM_SOLO }),
           workspaceStrategy: input.workspace,
           initialMessage: {
             messageId,
             text: input.prompt,
-            attachments: [],
+            ...(yield* messageFor(newThreadId, input.message)),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           },
           createdBy: "system",
@@ -247,11 +312,24 @@ const make = Effect.gen(function* () {
             threadId: turn.threadId,
             runId: turn.turnId,
             timeoutMs: Duration.toMillis(WAIT_SLICE),
+            ...(turn.subagents ? { untilDelegatedWorkSettled: true } : {}),
           })
           .pipe(Effect.mapError(failed("Could not wait for the step's turn")));
-        const run = waited.run;
-        if (waited.timedOut || run === null) continue;
-        const attempts = run.activeAttemptId === null ? [] : [run.activeAttemptId];
+        const asked = waited.run;
+        if (waited.timedOut || asked === null) continue;
+        // Its own subagents woke the agent again: the last of those turns has the answer, while a
+        // submitted result stays with the turn that was asked for it.
+        const run = waited.resultRun ?? asked;
+        const worked =
+          run.id === asked.id
+            ? [run]
+            : (yield* threads
+                .getThreadRecords(turn.threadId, ["runs"])
+                .pipe(Effect.mapError(failed("Could not read the step's turns")))).runs.filter(
+                (candidate) =>
+                  candidate.ordinal >= asked.ordinal && candidate.ordinal <= run.ordinal,
+              );
+        const attempts = worked.flatMap((candidate) => candidate.activeAttemptId ?? []);
         if (run.status !== "completed") {
           const { providerTurns } = yield* threads
             .getThreadRecords(turn.threadId, ["providerTurns"], {
@@ -289,18 +367,49 @@ const make = Effect.gen(function* () {
         return {
           ending: "completed",
           reply: subagentResultForRun(records, run).text,
-          ...(run.output === undefined ? {} : { output: run.output.value }),
+          ...(asked.output === undefined ? {} : { output: asked.output.value }),
           ...(tokens > 0 ? { tokens } : {}),
           ...(usage === undefined ? {} : { usage }),
         };
       }
     }),
+    earlierSession: Effect.fn("TeamFlowSteps.earlierSession")(
+      function* (threadId, launchKey) {
+        const shell = yield* threads.getThreadShell(threadId);
+        if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null)
+          return undefined;
+        const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+        const messageId = yield* idOf(launchKey);
+        if (
+          runs.some(
+            (run) =>
+              run.userMessageId !== messageId && !ThreadManagement.isTerminalRunStatus(run.status),
+          )
+        )
+          return undefined;
+        const { runtimeMode, worktreePath } = shell;
+        if (worktreePath !== null && !(yield* worktreeExists(worktreePath))) return undefined;
+        return { runtimeMode, worktreePath };
+      },
+      Effect.mapError(failed("Could not read the agent's earlier session")),
+    ),
+    workspace: Effect.fn("TeamFlowSteps.workspace")(
+      function* (threadId) {
+        const shell = yield* threads.getThreadShell(threadId);
+        if (shell === null || shell.deletedAt !== null) return undefined;
+        const { worktreePath, branch } = shell;
+        if (worktreePath !== null && !(yield* worktreeExists(worktreePath))) return undefined;
+        return { worktreePath, branch };
+      },
+      Effect.mapError(failed("Could not read where the step worked")),
+    ),
     lastTurn: Effect.fn("TeamFlowSteps.lastTurn")(
       function* (threadId, launchKey) {
         const shell = yield* threads.getThreadShell(threadId);
         if (shell === null || shell.deletedAt !== null) return undefined;
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
-        let latest: (typeof runs)[number] | undefined;
+        type Run = (typeof runs)[number];
+        let latest: Run | undefined;
         // A crash can leave this send committed before its flow records the turn. Let dispatch
         // replay that receipt. Without a receipt the locked latest-turn check still rejects it.
         const messageId = yield* idOf(launchKey);
@@ -308,7 +417,23 @@ const make = Effect.gen(function* () {
           if (run.userMessageId === messageId) continue;
           if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
         }
-        return latest?.id;
+        if (latest === undefined) return undefined;
+        const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+          messageRoles: ["user"],
+        });
+        const woken = new Set(
+          messages.flatMap((message) =>
+            message.delegatedCompletion === undefined && message.notification === undefined
+              ? []
+              : [message.id],
+          ),
+        );
+        let sent: Run = latest;
+        for (const run of runs) {
+          if (run.userMessageId === messageId || woken.has(run.userMessageId)) continue;
+          if (woken.has(sent.userMessageId) || run.ordinal > sent.ordinal) sent = run;
+        }
+        return { latest: latest.id, sent: sent.id };
       },
       Effect.mapError(failed("Could not read the step's thread")),
     ),
@@ -327,6 +452,13 @@ const make = Effect.gen(function* () {
           reason: turn.reason,
         })
         .pipe(Effect.mapError(failed("Could not stop the step's turn")));
+      yield* threads
+        .stopDelegatedTasks({
+          threadId: turn.threadId,
+          commandId: CommandId.make(`team-flow:stop-tasks:${turn.threadId}:${turn.turnId}`),
+          reason: turn.reason,
+        })
+        .pipe(Effect.mapError(failed("Could not stop the step's subagents")));
     }),
   });
 });

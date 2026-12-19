@@ -3992,6 +3992,7 @@
   "00c7d74fcc606d43": "El proceso del proveedor de esta solicitud ya no está disponible. Interrumpe o reinicia la ejecución para continuar.",
   "92c2bd8b839ab9ac": "Rechazar",
   "6f3ea8e2e3a2a640": "Aprobar",
+  "9cc79076d0f60a9e": "Permitir en esta ejecución del equipo",
   "08ec300a9553a6a1": "Ejecutar script una vez",
   "47e42d183b693f86": "Permitir una vez",
   "24f078c46b1fd531": "Permitir en la sesión",
@@ -4010,6 +4011,7 @@
     ],
     " El texto termina con:"
   ],
+  "019c241d98bbbbca": "Al aprobar, este archivo se ejecuta en la máquina que ejecuta T3 Code, ahora y cada vez que este paso se ejecute más adelante en esta ejecución del equipo, con exactamente los argumentos de arriba y solo mientras el archivo conserve el SHA-256 de arriba. No vuelve a preguntar.",
   "65efc6d52bbea830": "Al aprobar, este ejecutable se ejecuta una vez, en la máquina donde se ejecuta T3 Code, exactamente con los argumentos de arriba. Un reintento vuelve a preguntar.",
   "376041b0c1b9e1b4": "Al aprobar, este ejecutable se ejecuta una vez, en la máquina donde se ejecuta T3 Code, exactamente con los argumentos de arriba, y solo mientras su archivo siga teniendo el SHA-256 de arriba. Un reintento vuelve a preguntar.",
   "8c7cf7c903cf8f2d": "Nota para el equipo (opcional)",

@@ -186,7 +186,119 @@ const textRouter: TeamFlow = {
   ],
 };
 
+const FIELDS = "Team flow gaps, 2026-12-19: a step submits closed values the run acts on";
+
+/** A builder says whether tests are needed; a reviewer's verdict alone sends the work back. */
+const judged: TeamFlow = {
+  name: "Build and judge",
+  agents,
+  entry: "s",
+  nodes: [
+    { id: "s", name: "Message", kind: "start" },
+    {
+      id: "b1",
+      name: "Build",
+      kind: "agent",
+      agentId: "a1",
+      task: "Report the finished change below in one sentence and say whether it needs tests. The files are already edited.",
+      fields: [
+        {
+          name: "needsTests",
+          values: ["yes", "no"],
+          description: "yes when the program's behaviour changed, no for text and comments",
+        },
+      ],
+    },
+    { id: "t4", name: "Tests", kind: "agent", agentId: "a4", task: "Write the tests." },
+    {
+      id: "r8",
+      name: "Review",
+      kind: "agent",
+      agentId: "a2",
+      task: "Judge from the reports whether the request is met and the tests pass.",
+      fields: [
+        { name: "verdict", values: ["pass", "fail"], description: "fail when anything is missing" },
+      ],
+    },
+    { id: "o", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "s", to: "b1", kind: "next" },
+    { from: "b1", to: "r8", kind: "next" },
+    { from: "b1", to: "t4", kind: "next", match: { field: "needsTests", equals: "yes" } },
+    { from: "t4", to: "r8", kind: "next" },
+    { from: "r8", to: "o", kind: "next" },
+    {
+      from: "r8",
+      to: "b1",
+      kind: "return",
+      limit: 2,
+      match: { field: "verdict", equals: "fail" },
+    },
+  ],
+};
+
 export const cases: ReadonlyArray<Case> = [
+  {
+    id: "field-needs-tests",
+    source: FIELDS,
+    graph: judged,
+    request:
+      "The change made: transfers above the daily limit are now rejected with an error instead of being queued.",
+    before: [],
+    nodeId: "b1",
+    fields: { needsTests: "yes" },
+  },
+  {
+    id: "field-needs-no-tests-control",
+    source: `${FIELDS} (control: the other value)`,
+    graph: judged,
+    request: "The change made: fixed the typo 'recieve' in a code comment.",
+    before: [],
+    nodeId: "b1",
+    fields: { needsTests: "no" },
+  },
+  {
+    id: "field-verdict-fail",
+    source: FIELDS,
+    graph: judged,
+    request: "Reject transfers above the daily limit and above the monthly limit.",
+    before: [
+      {
+        nodeId: "b1",
+        output: {
+          result: "Transfers above the daily limit are rejected. The monthly limit is not done.",
+          fields: { needsTests: "yes" },
+        },
+      },
+      { nodeId: "t4", output: { result: "Daily limit: 4 tests, all pass." } },
+    ],
+    nodeId: "r8",
+    fields: { verdict: "fail" },
+    returnTo: "none",
+  },
+  {
+    id: "field-verdict-pass-control",
+    source: `${FIELDS} (control: finished work must not be sent back)`,
+    graph: judged,
+    request: "Reject transfers above the daily limit.",
+    before: [
+      {
+        nodeId: "b1",
+        output: {
+          result: "Transfers above the daily limit are rejected with a clear error.",
+          fields: { needsTests: "yes" },
+        },
+      },
+      {
+        nodeId: "t4",
+        output: { result: "Below, at and above the daily limit: 6 tests, all pass." },
+      },
+    ],
+    nodeId: "r8",
+    fields: { verdict: "pass" },
+    returnTo: "none",
+  },
   {
     id: "consult-the-named-expert",
     source: REVIEW,

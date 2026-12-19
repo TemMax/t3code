@@ -49,7 +49,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     structure === null
       ? undefined
       : teamFlowApprovalStepName(structure.projection.turnItems, props.approval.requestId);
-  // A script step's question names the exact executable and arguments; approving runs it once.
+  // A script step's question names the exact executable, its arguments and what approving covers.
   const script =
     teamFlow && props.approval.detail !== undefined
       ? teamFlowScriptApproval(props.approval.detail)
@@ -61,7 +61,9 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       label:
         script === undefined
           ? gt({ context: "button: approve a team step" })`Approve`
-          : gt({ context: "button: approve one run of a team script" })`Run script once`,
+          : script.approval === "run"
+            ? gt({ context: "button: approve every run of a team script" })`Allow for this team run`
+            : gt({ context: "button: approve one run of a team script" })`Run script once`,
     },
     {
       decision: "decline",
@@ -138,9 +140,11 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       ) : null}
       {script !== undefined ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
-          {script.sha256 === undefined
-            ? gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`
-            : gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.`}
+          {script.approval === "run"
+            ? gt`Approving runs this executable on the machine that runs T3 Code, now and each later time this step runs in this team run, with exactly the arguments above and only while its file still has the SHA-256 above. It does not ask again.`
+            : script.sha256 === undefined
+              ? gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.`
+              : gt`Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.`}
         </Text>
       ) : null}
       {props.approval.reason ? (

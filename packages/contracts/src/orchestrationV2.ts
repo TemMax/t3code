@@ -75,7 +75,9 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlow,
   TeamFlowEdgeUse,
   TeamFlowId,
@@ -88,7 +90,7 @@ import {
   TeamFlowStepProgress,
   TeamFlowStepStatus,
   TeamFlowUsage,
-  teamFlowUsesExecution,
+  teamFlowFormatVersion,
 } from "./teamFlow.ts";
 import {
   PullRequestChecksState,
@@ -1073,7 +1075,11 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
-const TEAM_FLOW_TEXT_MAX_CHARS = 8_000;
+/**
+ * The most one text between a team flow's steps keeps. Every applied input stores the whole run
+ * state again, so a higher limit multiplies what one run writes.
+ */
+export const TEAM_FLOW_TEXT_MAX_CHARS = 32_000;
 const TEAM_FLOW_REQUEST_MAX_CHARS = 120_000;
 const TeamFlowText = Schema.String.check(Schema.isMaxLength(TEAM_FLOW_TEXT_MAX_CHARS));
 const TeamFlowStepKey = TeamFlowStepProgress.fields.key;
@@ -1105,10 +1111,21 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   resume: Schema.optional(TeamFlowText),
   /** The call this step waits for. */
   waitingOn: Schema.optional(TeamFlowStepKey),
+  /** A person approved this script attempt, and with it every later one of its step and scope. */
+  approved: Schema.optional(Schema.Literal(true)),
   /** A call past its limit was refused once; the step's next answer is final. */
   callsRefused: Schema.optional(Schema.Literal(true)),
   branch: TeamFlowStepProgress.fields.branch,
+  /**
+   * The completed step sends work back to this earlier step, which starts again once nothing that
+   * runs after it is still under way.
+   */
+  returningTo: Schema.optional(TeamFlowKey),
+  /** The step asked for another round past the limit, and a person chose to go on instead. */
+  returnOverridden: Schema.optional(Schema.Literal(true)),
   result: Schema.optional(TeamFlowText),
+  /** The values of the step's declared fields, by name. */
+  fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   threadId: Schema.optional(ThreadId),
   /**
    * The turn the step waits for. Scripts, text-only steps and compact handoffs use a launch id
@@ -1149,10 +1166,19 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
   /** The thread each agent last worked in, which `continue` context goes on in. */
   agentThreads: Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
   /**
+   * The threads agents worked in for the thread's earlier messages to this team, which only
+   * `conversation` context goes on in.
+   */
+  carriedThreads: Schema.optional(
+    Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
+  ),
+  /**
    * The SHA-256 of each script file the graph names, read before any step worked. A script runs
    * only while its file still matches; a run without its path here never runs it.
    */
   scriptDigests: Schema.optional(TeamFlowScriptDigests),
+  /** The tokens at which the run pauses next, once a Resume allowed more than the team's budget. */
+  budgetCeiling: Schema.optional(NonNegativeInt),
   /** Agent turns started, bounded before each new one. */
   launches: NonNegativeInt,
   /** Server restarts this run went on through, bounded. */
@@ -1163,21 +1189,37 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
 });
 export type OrchestrationV2TeamFlowRunState = typeof OrchestrationV2TeamFlowRunState.Type;
 
-const TeamFlowRunStateInExecutionFormat = Schema.Struct({
-  format: Schema.Literal(TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION),
+const TeamFlowRunStateInLaterFormat = Schema.Struct({
+  format: Schema.Literals([
+    TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+    TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  ]),
   state: OrchestrationV2TeamFlowRunState,
 });
-const readExecutionFormat = Schema.decodeUnknownOption(TeamFlowRunStateInExecutionFormat);
-const writeExecutionFormat = Schema.encodeSync(TeamFlowRunStateInExecutionFormat);
+const readLaterFormat = Schema.decodeUnknownOption(TeamFlowRunStateInLaterFormat);
+const writeLaterFormat = Schema.encodeSync(TeamFlowRunStateInLaterFormat);
 
-const teamFlowRunNeedsExecutionFormat = (state: OrchestrationV2TeamFlowRunState) =>
-  state.graph === undefined
-    ? state.steps.some((step) => step.kind === "script")
-    : teamFlowUsesExecution(state.graph);
+/** The most servers before the control format read back from a step's text. */
+const EARLIER_TEXT_MAX_CHARS = 8_000;
+/** The oldest format whose servers read this run as it is. */
+function teamFlowRunFormat(state: OrchestrationV2TeamFlowRunState) {
+  const beyondEarlier = state.steps.some(
+    (step) =>
+      step.returningTo !== undefined ||
+      [step.result, step.input, step.feedback, step.resume].some(
+        (text) => text !== undefined && text.length > EARLIER_TEXT_MAX_CHARS,
+      ),
+  );
+  if (beyondEarlier) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
+  if (state.graph !== undefined) return teamFlowFormatVersion(state.graph);
+  return state.steps.some((step) => step.kind === "script")
+    ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
+    : TEAM_FLOW_FILE_FORMAT_VERSION;
+}
 
 /**
- * Older servers run a text-only agent as a full one and drop a script run to provider recovery.
- * Such a run is stored as a paused flow with nothing to launch, stop or resume, real state once in
+ * Older servers run a text-only agent as a full one, drop a script run to provider recovery and
+ * lose what a later format adds. Such a run is stored as a paused flow with nothing to launch, stop or resume, real state once in
  * `executionRun`. An ended run keeps its status unless stops are pending, so recovery reads it.
  */
 const StoredTeamFlowRunState = Schema.Struct({
@@ -1188,11 +1230,12 @@ const StoredTeamFlowRunState = Schema.Struct({
     Schema.toType(OrchestrationV2TeamFlowRunState),
     SchemaTransformation.transform({
       decode: ({ executionRun, ...state }) => {
-        const real = executionRun === undefined ? Option.none() : readExecutionFormat(executionRun);
+        const real = executionRun === undefined ? Option.none() : readLaterFormat(executionRun);
         return Option.isSome(real) ? real.value.state : state;
       },
       encode: (state) => {
-        if (!teamFlowRunNeedsExecutionFormat(state)) return state;
+        const format = teamFlowRunFormat(state);
+        if (format === TEAM_FLOW_FILE_FORMAT_VERSION) return state;
         const { graph: _graph, request: _request, pendingStops, ...kept } = state;
         const ended =
           state.status === "completed" || state.status === "failed" || state.status === "cancelled";
@@ -1202,10 +1245,7 @@ const StoredTeamFlowRunState = Schema.Struct({
           steps: [],
           edges: [],
           agentThreads: [],
-          executionRun: writeExecutionFormat({
-            format: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
-            state,
-          }),
+          executionRun: writeLaterFormat({ format, state }),
         };
       },
     }),
@@ -1218,6 +1258,7 @@ export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
     ok: Schema.Literal(true),
     result: Schema.String,
     route: Schema.optional(Schema.String),
+    fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     returnTo: Schema.optional(Schema.String),
     call: Schema.optional(Schema.Struct({ to: Schema.String, question: Schema.String })),
     tokens: Schema.optional(NonNegativeInt),
@@ -1242,6 +1283,7 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     graph: TeamFlow,
     request: Schema.String,
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
+    carriedThreads: OrchestrationV2TeamFlowRunState.fields.carriedThreads,
     scriptDigests: OrchestrationV2TeamFlowRunState.fields.scriptDigests,
   }),
   /**

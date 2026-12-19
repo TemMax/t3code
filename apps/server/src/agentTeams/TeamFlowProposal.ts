@@ -1,6 +1,9 @@
 import {
+  MAX_TEAM_FLOW_FIELDS,
+  TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
   TEAM_FLOW_LIMITS,
   TEAM_FLOW_PROPOSAL_LIMITS,
+  TEAM_FLOW_TEXT_MAX_CHARS,
   TeamFlow,
   TeamFlowProposalError,
   isRuntimeModeAbove,
@@ -8,7 +11,9 @@ import {
   teamFlowReadableAt,
   validateTeamFlow,
   type ModelSelection,
+  type ProviderOptionDescriptor,
   type RuntimeMode,
+  type ServerProvider,
   type TeamFlowAgent,
   type TeamFlowEditorContext,
   type TeamFlowNode,
@@ -205,6 +210,51 @@ const allowedModels = (context: TeamFlowEditorContext, modelSelection: ModelSele
   ...(context.proposal?.agents ?? []).map((agent) => agent.modelSelection),
 ];
 
+/**
+ * The options a proposal may set on a model. An agent's own session mode can skip approvals, so
+ * only the person chooses it.
+ */
+const settableOptions = (
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): ReadonlyArray<ProviderOptionDescriptor> =>
+  (
+    providers
+      .find((provider) => provider.instanceId === selection.instanceId)
+      ?.models.find(
+        (model) =>
+          model.slug === selection.model || model.aliases?.includes(selection.model) === true,
+      )?.capabilities?.optionDescriptors ?? []
+  ).filter((descriptor) => descriptor.role !== "mode");
+
+const optionValues = (descriptor: ProviderOptionDescriptor): ReadonlyArray<string | boolean> =>
+  descriptor.type === "boolean" ? [true, false] : descriptor.options.map((option) => option.id);
+
+/** Why `selection` is not one of `allowed`, or undefined when it is, options included. */
+function modelProblem(
+  allowed: ReadonlyArray<ModelSelection>,
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): string | undefined {
+  if (allowed.some((model) => modelSelectionsEqual(model, selection))) return undefined;
+  const same = allowed.filter(
+    (model) => model.instanceId === selection.instanceId && model.model === selection.model,
+  );
+  if (same.length === 0) return "uses a model that is not offered here";
+  const settable = settableOptions(providers, selection);
+  for (const { id, value } of selection.options ?? []) {
+    const kept = same.some((model) =>
+      model.options?.some((option) => option.id === id && option.value === value),
+    );
+    const descriptor = settable.find((candidate) => candidate.id === id);
+    if (kept || (descriptor !== undefined && optionValues(descriptor).includes(value))) continue;
+    return descriptor === undefined
+      ? `sets option "${id}", which you cannot set on ${selection.model}`
+      : `sets option "${id}" to ${JSON.stringify(value)}; ${selection.model} offers ${optionValues(descriptor).join(", ")}`;
+  }
+  return undefined;
+}
+
 const isolatedRank = (agent: TeamFlowAgent) => (agent.workspace === "isolated" ? 0 : 1);
 
 /**
@@ -217,7 +267,8 @@ function teamFlowProposalEscalations(
   context: TeamFlowEditorContext,
   modelSelection: ModelSelection,
   graph: TeamFlow,
-  maxRuntimeMode?: RuntimeMode,
+  providers: ReadonlyArray<ServerProvider>,
+  maxRuntimeMode: RuntimeMode | undefined,
 ): ReadonlyArray<string> {
   const problems: string[] = [];
   const models = allowedModels(context, modelSelection);
@@ -243,8 +294,8 @@ function teamFlowProposalEscalations(
     const label = `Agent "${agent.name}"`;
     if (agent.runtimeMode !== undefined && isRuntimeModeAbove(agent.runtimeMode, maxRuntimeMode))
       problems.push(`${label} would get a mode your organization does not allow.`);
-    if (!models.some((model) => modelSelectionsEqual(model, agent.modelSelection)))
-      problems.push(`${label} uses a model or options that are not offered here.`);
+    const modelIssue = modelProblem(models, providers, agent.modelSelection);
+    if (modelIssue !== undefined) problems.push(`${label} ${modelIssue}.`);
     if (previous !== undefined) {
       if (
         previous.runtimeMode !== undefined &&
@@ -314,7 +365,10 @@ export function checkTeamFlowProposalReply(
   context: TeamFlowEditorContext,
   modelSelection: ModelSelection,
   reply: { readonly explanation: string; readonly graph: string },
-  maxRuntimeMode?: RuntimeMode,
+  limits: {
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly maxRuntimeMode?: RuntimeMode | undefined;
+  },
 ): TeamFlowProposalCheck {
   const explanation = reply.explanation.trim().slice(0, TEAM_FLOW_PROPOSAL_LIMITS.explanationChars);
   if (explanation.length === 0)
@@ -351,7 +405,13 @@ export function checkTeamFlowProposalReply(
         issues,
       ),
     };
-  const escalations = teamFlowProposalEscalations(context, modelSelection, graph, maxRuntimeMode);
+  const escalations = teamFlowProposalEscalations(
+    context,
+    modelSelection,
+    graph,
+    limits.providers,
+    limits.maxRuntimeMode,
+  );
   if (escalations.length > 0) return { ok: false, error: fail("unsafe", escalations.join(" ")) };
   if (Equal.equals(graph, context.graph) || Equal.equals(graph, context.proposal))
     return { ok: true, proposal: { explanation, unchanged: true } };
@@ -361,35 +421,55 @@ export function checkTeamFlowProposalReply(
       ok: false,
       error: fail(
         "unsupported",
-        "The assistant proposed text-only agents, scripts or source steps, which this version of T3 Code would drop. Update T3 Code to use them.",
+        "The assistant proposed settings which this version of T3 Code would drop. Update T3 Code to use them.",
       ),
     };
   return { ok: true, proposal: { explanation, graph } };
 }
 
 const FORMAT = `A team is JSON:
-{"name", "description"?, "agents": [Agent], "entry": "<start step id>", "nodes": [Step], "edges": [Connection], "subflows"?: [{"id", "name", "entry", "nodes", "edges"}]}
-Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?}
-Step: {"id", "name", "kind", "agentId"?, "task"?, "context"?, "inputs"?, "sourceStepId"?, "subflowId"?, "position"?: {"x", "y"}, "icon"?, "tone"?}
-Connection: {"from", "to", "kind", "when"?, "limit"?}
+{"name", "description"?, "agents": [Agent], "entry": "<start step id>", "nodes": [Step], "edges": [Connection], "subflows"?: [{"id", "name", "entry", "nodes", "edges"}], "budget"?: {"tokens"}}
+Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?}
+Step: {"id", "name", "kind", "agentId"?, "task"?, "context"?, "inputs"?, "sourceStepId"?, "subflowId"?, "fields"?: [{"name", "values"?, "description"?}], "skills"?, "workspaceFrom"?, "position"?: {"x", "y"}, "icon"?, "tone"?}
+Connection: {"from", "to", "kind", "when"?, "limit"?, "match"?}
 
 Rules:
 - Ids start with a letter, then up to 39 letters, digits, "_" or "-", and are unique within their list.
-- Step kinds: "start" (exactly one, the entry; nothing leads into it), "agent" (needs agentId and a task), "router" (needs agentId; picks exactly one of at least two outgoing "next" connections, each with a different "when" label), "approval" (pauses for the person; its task is the question), "output" (ends a path; an agentId there writes the final answer), "subflow" (runs the subflow named by subflowId), "script" (runs a project file the person chose, after they approve each run; its file and arguments are hidden from you and kept as they are).
-- Connection kinds: "next" hands the result on. Several "next" from one step run in parallel; a step with several incoming "next" waits for those that ran. "return" sends work back to an earlier step when its "when" condition holds. "consult" asks a side agent and comes back; "delegate" hands a side agent a subtask. "return", "consult" and "delegate" need a "limit" from 1 to 10; "next" has none. A consulted or delegated step is an agent step off the main path and consults no one itself. "next" connections never loop.
+- Step kinds: "start" (exactly one, the entry; nothing leads into it), "agent" (needs agentId and a task), "router" (picks exactly one of at least two outgoing "next" connections, each with a different "when" label; its agent chooses, or without an agentId the first branch whose "match" holds is taken with no model call), "approval" (pauses for the person; its task is the question), "output" (ends a path; an agentId there writes the final answer), "subflow" (runs the subflow named by subflowId), "script" (runs a project file the person chose, after they approve it, each time or once per run; its file, arguments and approval are hidden from you and kept as they are).
+- Connection kinds: "next" hands the result on. Several "next" from one step run in parallel; a step with several incoming "next" waits for those that ran. "return" sends work back to an earlier step when its "when" condition holds. "consult" asks a side agent and comes back; "delegate" hands a side agent a subtask. "return", "consult" and "delegate" need a "limit" from 1 to 10; "next" has none. A consulted or delegated step is an agent or subflow step off the main path and consults no one itself; a subflow works on the question and its output is the answer. "next" connections never loop.
 - A reviewer who can send work back is an "agent" step with one normal "next" path forward and a separate "return" connection to the earlier step with a "when" condition and "limit". A return does not count towards a router's two required "next" branches. Every "when" is a short label (at most 40 characters, e.g. "Needs fixes"). Put any detailed criteria in the step's task.
+- fields, for an "agent" or "router" step with an agent: up to ${MAX_TEAM_FLOW_FIELDS} short values the agent must submit beside its result, such as {"name": "verdict", "values": ["pass", "fail"], "description": "..."}. "values" is a closed list of up to 8; without it the value is free text up to ${TEAM_FLOW_FIELD_VALUE_MAX_CHARS} characters. Later steps see them under the result. Say in the step's task how to choose each value.
+- match makes the run itself decide, instead of an agent, whether a connection is taken: {"field", "equals", "step"?} compares a field of the connection's "from" step, or of an earlier "step" that always finishes before it; {"request": "command" | "starts-with" | "contains", "text"} compares the person's message, where "command" is its whole first word, such as "ship". Case is ignored. A message that starts with "/" is a provider command and never starts a team, so never look for a first word or a start with "/".
+  - On "return": taken when it holds, the first such one first. Give all of a step's returns a match, or none.
+  - On "next" from a step other than a router: that branch runs only when it holds, for optional parallel work, such as a tester beside the reviewers when the developer's field "needsTests" is "yes". Keep at least one "next" without a match. A join waits only for the branches that ran.
+  - On the branches of a router without an agent: every branch but one has a match. A router with an agent has none.
 - Every step is reachable from the entry, and every path ends at an output.
-- context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent). Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
+- context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent), "conversation" (the session this agent used last, earlier messages of the same parent thread included; use it for an agent that must remember the conversation; where there is none it sees the parent thread). Two "conversation" steps of one agent never run at the same time. Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
 - execution: "full" or absent is an agent with the project, tools and skills. "text" only answers from the data its step hands it: no project, tools, skills, worktree or thread. A text agent's steps use "fresh", "selected" or "compact" context, never consult or delegate, and no step goes on in a text agent's session.
+- subagents: true lets the agent's steps start their own subagents, agent workflows and skills that use them, which a step otherwise may not. What those use is not counted in the run's limits. Not for a text agent.
+- skills of a step replace its agent's skills for that step. workspaceFrom names an earlier full agent's step that always finishes before this one: the step works in that step's worktree, so it can test or fix what an "isolated" agent changed. Use it only for a full agent with "thread", "fresh", "selected" or "compact" context.
+- budget: after its steps used this many input and output tokens, the run pauses before more work; each Resume allows as many again. Providers that report no usage count nothing.
 - For "selected", list only results guaranteed to exist when this step starts. A join can read both parallel checks that always run. Exclude any result a router can skip on the way to this step.
 - runtimeMode is one of "approval-required", "auto-accept-edits", "auto", "full-access"; without it the agent gets the parent thread's mode. workspace is "thread" or "isolated" (its own worktree).
 - tone, a step's colour, is one of "blue", "green", "purple", "amber", "muted".
-- At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.`;
+- At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.
+
+How a run behaves:
+- "continue" on an agent's first step in a run starts a new session.
+- A step that work is sent back to runs again with its task, its inputs and the feedback of the steps that sent it back, not the whole chain. With "fresh" it starts a new session, with "compact" a new one from a new summary, with "from-step" it goes on in its source's session, and otherwise in its own.
+- A return waits for the steps already running beside it. Then its target and every step after it run again, parallel ones included. On that lap "selected" reads the latest results.
+- An agent in an "isolated" workspace keeps its thread and worktree after a return with "continue" or "conversation". With "fresh" it gets a new worktree without its earlier commits.
+- A step makes one consult or delegate call per turn and waits for the answer. One side step may serve several callers, each connection has its own limit, and a later call goes on in the side agent's earlier session.
+- A used-up return limit pauses the run for the person; Resume goes on with the work as it is.
+- An output step sees the request (unless "selected"), the conversation with "thread", and the results of the branch that ran. Without an agent it passes the joined results on with no model call. A step with several incoming "next" gets every result under its step's name.
+- A result passed between steps keeps at most ${TEAM_FLOW_TEXT_MAX_CHARS} characters; longer material belongs in a file the result names.`;
 
 const MODEL_RULE =
-  "- Copy each offered model's instanceId, model and options exactly. Keep an agent's model unless asked to change it.";
+  '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
+- Set an agent's "subagents" or the team's "budget" only when the person asks for it.
+- When a later step depends on a short judgement, prefer a field with "values" and a match over a label an agent must interpret.
 - Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
 - Keep each script step as it is, with the same id, task, inputs and connections, and leave out its "script" field. Never add, copy, move or reconnect a script step, and never add a subflow step that runs a subflow with a script in it. You may rename or remove one. When the person asks for a new script, explain that they add it in the editor.
 - Several steps can share one agent. When asked to change one step's model or instructions, give that step a new agent copied from the shared one, with "origin": {"kind": "copy", "agentId": "<shared agent id>"}, and leave the other steps on the shared agent. Change the shared agent only when the person asks to change it everywhere.
@@ -398,7 +478,7 @@ const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a run
 
 const EDITOR_POLICY = `Rules for a proposal:
 ${MODEL_RULE}
-- An agent's "skills" lists the names of skills it loads. Add one only when the person asks for it or the team's work needs it, name only a skill you have checked exists for that agent's provider or in this project, and tell the person which skills you added.
+- "skills" of an agent or a step lists the names of skills it loads. Add one only when the person asks for it or the team's work needs it, name only a skill you have checked exists for that agent's provider or in this project, and tell the person which skills you added.
 ${SHARED_POLICY}
 - When the person asks a question, or a change is not worth making, answer without proposing.`;
 
@@ -417,17 +497,17 @@ function editInstructions(base: TeamFlow, refining: boolean) {
   ].join("\n");
 }
 
-const modelLines = (choices: NonNullable<TeamFlowEditorContext["models"]>) =>
-  choices.map(
-    (choice) =>
-      `- ${choice.label}: ${JSON.stringify({
-        instanceId: choice.modelSelection.instanceId,
-        model: choice.modelSelection.model,
-        ...(choice.modelSelection.options === undefined
-          ? {}
-          : { options: choice.modelSelection.options }),
-      })}`,
-  );
+const modelLines = (
+  choices: NonNullable<TeamFlowEditorContext["models"]>,
+  providers: ReadonlyArray<ServerProvider>,
+) =>
+  choices.map(({ label, modelSelection }) => {
+    const { instanceId, model, options } = modelSelection;
+    const offered = settableOptions(providers, modelSelection).map(
+      (descriptor) => `${descriptor.id} = ${optionValues(descriptor).join(" | ")}`,
+    );
+    return `- ${label}: ${JSON.stringify({ instanceId, model, ...(options === undefined ? {} : { options }) })}${offered.length === 0 ? "" : ` options: ${offered.join("; ")}`}`;
+  });
 
 /** What the canvas shows and what the person picked on it. */
 const viewLines = (view: TeamFlowEditorContext) => [
@@ -466,7 +546,10 @@ const evidenceBlock = (evidence: TeamFlowRunEvidence) =>
  * the person sees and picked, and the format and rules of a proposal. It is a tool result, so each
  * call reads the draft as it stands, changes the person made since included.
  */
-export function buildTeamFlowEditorBrief(context: TeamFlowEditorContext): string {
+export function buildTeamFlowEditorBrief(
+  context: TeamFlowEditorContext,
+  providers: ReadonlyArray<ServerProvider>,
+): string {
   const base = context.proposal ?? context.graph;
   return [
     "The draft of one T3 Code agent team: a graph of steps that coding agents run when a person sends a message in a thread. The person sees it on a canvas beside this chat. Nothing you propose is saved or run: it is drawn on the canvas, and only the person applies and publishes it.",
@@ -476,7 +559,7 @@ export function buildTeamFlowEditorBrief(context: TeamFlowEditorContext): string
     EDITOR_POLICY,
     ...((context.models ?? []).length === 0
       ? []
-      : [block("models-you-may-use", modelLines(context.models ?? []).join("\n"))]),
+      : [block("models-you-may-use", modelLines(context.models ?? [], providers).join("\n"))]),
     block("current-team", JSON.stringify(hideScripts(context.graph))),
     ...(context.proposal === undefined
       ? []

@@ -11,9 +11,9 @@ export function useIssueExplanation() {
       case "too-large":
         return gt`The team is too large. Remove steps or shorten long texts.`;
       case "duplicate-id":
-        return gt`Two parts of the team share an id, or a connection is there twice.`;
+        return gt`Two parts of the team share a name or id, or a connection is there twice.`;
       case "missing-reference":
-        return gt`It points to an agent, step or subflow that isn't in the team.`;
+        return gt`It points to an agent, step, field or subflow that isn't in the team.`;
       case "entry":
         return gt`A graph starts from exactly one start step.`;
       case "unreachable":
@@ -21,7 +21,9 @@ export function useIssueExplanation() {
       case "cycle":
         return gt`Steps loop with no limit. Go back with a return connection instead.`;
       case "route":
-        return gt`A router needs at least two branches, each with its own label.`;
+        if (/(?:^|\.)nodes\.[^.]+\.match$/.test(path))
+          return gt`A message that starts with / is a provider command and never starts a team. Use a plain first word in the condition, such as ship.`;
+        return gt`A router needs two or more branches with different labels, and every step needs one way on without a condition.`;
       case "edge":
         return gt`This connection isn't allowed between these steps.`;
       case "limit":
@@ -31,7 +33,11 @@ export function useIssueExplanation() {
           return gt`Two steps continue the same session. Choose a different source or start a fresh session.`;
         return gt`The step's context and the results it reads don't fit together.`;
       case "agent":
-        return gt`This step needs an agent, or its kind can't have one.`;
+        if (/(?:^|\.)nodes\.[^.]+\.script$/.test(path))
+          return gt`This script step has no project file to run. Choose one.`;
+        if (/(?:^|\.)nodes\.[^.]+\.agentId$/.test(path))
+          return gt`A router without an agent needs a condition on every branch but exactly one. Add the conditions, or choose an agent.`;
+        return gt`This step needs an agent, or has a setting its kind or agent can't use.`;
       case "output":
         return gt`Every path ends with an output step.`;
       case "subflow":

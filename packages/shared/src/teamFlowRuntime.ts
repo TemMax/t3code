@@ -10,10 +10,13 @@ import {
   type TeamFlow,
   type TeamFlowEdge,
   type TeamFlowEdgeUse,
+  type TeamFlowField,
   type TeamFlowNode,
   type TeamFlowProgress,
   type TeamFlowScript,
   type TeamFlowStepProgress,
+  TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
+  TEAM_FLOW_TEXT_MAX_CHARS,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
   teamFlowApprovalRequestId,
@@ -26,7 +29,8 @@ const TEAM_FLOW_MAX_LAUNCHES = 128;
 /** Restarts during active work. A pause or a wait for input alone costs no retries. */
 export const TEAM_FLOW_MAX_RESTARTS = 5;
 const MAX_STEPS = 512;
-const TEXT_MAX = 8_000;
+const TEXT_MAX = TEAM_FLOW_TEXT_MAX_CHARS;
+const REASON_MAX = 8_000;
 const SUMMARY_MAX = 500;
 const ENDED_RESULT_MAX = SUMMARY_MAX;
 
@@ -81,6 +85,8 @@ export interface TeamFlowTransition {
   readonly closed: ReadonlyArray<TeamFlowApprovalClosed>;
   /** Set when this input ends the run. */
   readonly ended: TeamFlowEnding | undefined;
+  /** Set when the run paused itself over its token budget: what to tell the person. */
+  readonly budget?: { readonly ceiling: number; readonly notice: string };
 }
 
 export type TeamFlowApplyResult =
@@ -101,6 +107,38 @@ const TERMINAL_RUN = new Set(["completed", "failed", "cancelled"]);
 const clip = (text: string, max: number) => {
   const trimmed = text.trim();
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+};
+const cutMarker = (count: number) =>
+  `\n\n[… ${count} characters were cut here: a text between steps keeps at most ${TEXT_MAX} …]\n\n`;
+/** A step's text within `max`: a longer one keeps its head and tail around a note of the cut. */
+const cut = (text: string, max: number = TEXT_MAX) => {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const room = Math.max(0, max - cutMarker(trimmed.length).length);
+  const tail = Math.floor(room * 0.4);
+  return `${trimmed.slice(0, room - tail)}${cutMarker(trimmed.length - room)}${trimmed.slice(trimmed.length - tail)}`;
+};
+const headed = (heading: string, text: string) =>
+  `${heading}\n\n${cut(text, TEXT_MAX - heading.length - 2)}`;
+
+interface Section {
+  readonly title: string;
+  readonly text: string;
+}
+/** Texts under their titles within the limit; when they do not fit, they share the room evenly. */
+const sections = (parts: ReadonlyArray<Section>, max: number = TEXT_MAX) => {
+  const heading = (part: Section) => `## ${part.title}\n\n`;
+  let room =
+    max - parts.reduce((sum, part) => sum + heading(part).length, 0) - 2 * (parts.length - 1);
+  let left = parts.length;
+  const rooms = new Map<Section, number>();
+  for (const part of [...parts].sort((a, b) => a.text.length - b.text.length)) {
+    const given = Math.min(part.text.length, Math.floor(room / left));
+    rooms.set(part, given);
+    room -= given;
+    left -= 1;
+  }
+  return parts.map((part) => `${heading(part)}${cut(part.text, rooms.get(part))}`).join("\n\n");
 };
 // Stands in for the graph of a run that ended before it read its version.
 const NO_GRAPH: TeamFlow = { name: "-", agents: [], entry: "start", nodes: [], edges: [] };
@@ -128,6 +166,17 @@ export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Sc
     current = subflow;
   }
   return current;
+}
+
+/** The step that runs the subflow a scope is the inside of, or undefined at the top. */
+function teamFlowSubflowStep(
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  scope: ReadonlyArray<string>,
+): OrchestrationV2TeamFlowStep | undefined {
+  const [nodeId, attempt] = scope.at(-1)?.split("#") ?? [];
+  if (nodeId === undefined) return undefined;
+  const key = teamFlowStepKey(scope.slice(0, -1), nodeId, Number(attempt));
+  return state.steps.find((step) => step.key === key);
 }
 
 export const teamFlowNodeOf = (graph: TeamFlow, step: Pick<Step, "scope" | "nodeId">) =>
@@ -159,6 +208,83 @@ const routeLabels = (scope: Scope, nodeId: string) =>
   );
 const returnEdges = (scope: Scope, nodeId: string) =>
   scope.edges.filter((edge) => edge.kind === "return" && edge.from === nodeId);
+/** A step's current attempt, calls apart. */
+const currentStep = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  scope: ReadonlyArray<string>,
+  nodeId: string | undefined,
+) =>
+  state.steps.findLast(
+    (step) =>
+      step.current &&
+      step.callerKey === undefined &&
+      step.nodeId === nodeId &&
+      sameScope(step.scope, scope),
+  );
+
+/** Whether the `match` of an edge that leaves `source` holds; an edge without one always does. */
+function matchHolds(
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps" | "request">,
+  edge: TeamFlowEdge,
+  source: Pick<Step, "scope" | "fields">,
+): boolean {
+  const match = edge.match;
+  if (match === undefined) return true;
+  if ("field" in match) {
+    const named =
+      match.step === undefined || match.step === edge.from
+        ? source
+        : currentStep(state, source.scope, match.step);
+    return sameLabel(named?.fields?.[match.field], match.equals);
+  }
+  const request = (state.request ?? "").trim().toLowerCase();
+  const text = match.text.trim().toLowerCase();
+  switch (match.request) {
+    case "command":
+      return request.split(/\s+/)[0] === text;
+    case "starts-with":
+      return request.startsWith(text);
+    case "contains":
+      return request.includes(text);
+  }
+}
+
+/** Whether a completed `source` hands its work on through the `next` edge. */
+const edgeTaken = (
+  state: OrchestrationV2TeamFlowRunState | State,
+  scope: Scope,
+  edge: TeamFlowEdge,
+  source: OrchestrationV2TeamFlowStep,
+) =>
+  scope.nodes.find((node) => node.id === edge.from)?.kind === "router"
+    ? sameLabel(edge.when, source.branch)
+    : matchHolds(state, edge, source);
+
+/** What a step submitted for its declared fields, or why it cannot count as finished. */
+function readFields(
+  declared: ReadonlyArray<TeamFlowField>,
+  given: Readonly<Record<string, string>> | undefined,
+): { readonly fields: Record<string, string> } | { readonly problem: string } {
+  const fields: Record<string, string> = {};
+  for (const { name, values } of declared) {
+    const value = given?.[name]?.trim() ?? "";
+    if (value === "") return { problem: `The step gave no value for its field "${name}".` };
+    const listed = values?.find((candidate) => sameLabel(candidate, value));
+    if (values !== undefined && listed === undefined)
+      return {
+        problem: `The step gave "${clip(value, 40)}" for its field "${name}", which allows only ${values.join(", ")}.`,
+      };
+    fields[name] = listed ?? clip(value, TEAM_FLOW_FIELD_VALUE_MAX_CHARS);
+  }
+  return { fields };
+}
+
+/** A step's fields as the next steps read them, under its result. */
+export const teamFlowFieldsText = (fields: Readonly<Record<string, string>>) =>
+  Object.entries(fields)
+    .map(([name, value]) => `- ${name}: ${value}`)
+    .join("\n");
+
 const callEdges = (scope: Scope, nodeId: string) =>
   scope.edges.filter(
     (edge) => (edge.kind === "consult" || edge.kind === "delegate") && edge.from === nodeId,
@@ -181,6 +307,33 @@ export function teamFlowStepOutputSchema(
     },
   };
   const required = ["result"];
+  const fields = node?.fields ?? [];
+  if (fields.length > 0 && step.callerKey === undefined) {
+    properties.fields = {
+      type: "object",
+      properties: Object.fromEntries(
+        fields.map(({ name, values, description }) => [
+          name,
+          {
+            type: "string",
+            ...(values === undefined ? {} : { enum: values }),
+            description: [
+              description,
+              values === undefined
+                ? `At most ${TEAM_FLOW_FIELD_VALUE_MAX_CHARS} characters.`
+                : undefined,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          },
+        ]),
+      ),
+      required: fields.map(({ name }) => name),
+      additionalProperties: false,
+      description: "A value for each field, beside `result`. The run acts on them.",
+    };
+    required.push("fields");
+  }
   if (scope !== undefined && node !== undefined && step.callerKey === undefined) {
     if (node.kind === "router") {
       properties.route = {
@@ -190,7 +343,8 @@ export function teamFlowStepOutputSchema(
       };
       required.push("route");
     }
-    const returns = returnEdges(scope, node.id);
+    // With a condition the runtime sends the work back itself, so the agent is not asked.
+    const returns = returnEdges(scope, node.id).filter((edge) => edge.match === undefined);
     if (returns.length > 0) {
       properties.returnTo = {
         type: "string",
@@ -290,14 +444,38 @@ export function teamFlowStepOutcome(
   const question = text(consult?.question);
   const route = text(value.route);
   const returnTo = text(value.returnTo);
+  const fields =
+    typeof value.fields === "object" && value.fields !== null
+      ? Object.fromEntries(
+          Object.entries(value.fields).flatMap(([name, given]) =>
+            typeof given === "string" || typeof given === "number" || typeof given === "boolean"
+              ? [[name, String(given)]]
+              : [],
+          ),
+        )
+      : undefined;
   return {
     ok: true,
     result: text(value.result)?.trim() || reply.trim(),
     ...(route === undefined ? {} : { route }),
     ...(returnTo === undefined ? {} : { returnTo }),
+    ...(fields === undefined ? {} : { fields }),
     ...(to === undefined || question === undefined ? {} : { call: { to, question } }),
   };
 }
+
+/** One earlier result a step reads. */
+export interface TeamFlowStepInput {
+  readonly name: string;
+  readonly result: string;
+  readonly fields?: Readonly<Record<string, string>>;
+  /** What the run adds to the result, such as a send-back a person overrode. */
+  readonly note?: string;
+}
+
+/** What the next steps read beside the result of a step whose send-back a person overrode. */
+export const TEAM_FLOW_OVERRIDDEN =
+  "This step asked for another round; the limit was used up and a person chose to go on.";
 
 /** The earlier results a step reads, or why it cannot run. */
 export function teamFlowStepInputs(
@@ -306,7 +484,7 @@ export function teamFlowStepInputs(
 ):
   | {
       readonly ok: true;
-      readonly inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>;
+      readonly inputs: ReadonlyArray<TeamFlowStepInput>;
     }
   | { readonly ok: false; readonly reason: string } {
   const graph = state.graph;
@@ -316,19 +494,18 @@ export function teamFlowStepInputs(
     return { ok: false, reason: `Step "${step.nodeId}" is not in the pinned graph.` };
   }
   if (step.callerKey !== undefined) return { ok: true, inputs: [] };
-  const current = (nodeId: string) =>
-    state.steps.findLast(
-      (candidate) =>
-        candidate.current &&
-        candidate.callerKey === undefined &&
-        candidate.nodeId === nodeId &&
-        sameScope(candidate.scope, step.scope),
-    );
+  const current = (nodeId: string) => currentStep(state, step.scope, nodeId);
   const nameOf = (nodeId: string) =>
     scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
+  const read = (source: OrchestrationV2TeamFlowStep): TeamFlowStepInput => ({
+    name: nameOf(source.nodeId),
+    result: source.result ?? "",
+    ...(source.fields === undefined ? {} : { fields: source.fields }),
+    ...(source.returnOverridden === true ? { note: TEAM_FLOW_OVERRIDDEN } : {}),
+  });
   // A script reads exactly the results it names, none when it names none.
   if (node.context === "selected" || node.kind === "script") {
-    const inputs: Array<{ name: string; result: string }> = [];
+    const inputs: TeamFlowStepInput[] = [];
     for (const input of node.inputs ?? []) {
       const source = current(input);
       if (source?.status !== "completed") {
@@ -337,7 +514,7 @@ export function teamFlowStepInputs(
           reason: `Step "${node.name}" reads "${nameOf(input)}", which did not finish in this run${source?.status === "skipped" ? " because its branch was not taken" : ""}. Change the step's inputs or the route, then send the message again.`,
         };
       }
-      inputs.push({ name: nameOf(input), result: source.result ?? "" });
+      inputs.push(read(source));
     }
     return { ok: true, inputs };
   }
@@ -348,9 +525,18 @@ export function teamFlowStepInputs(
     const source = current(edge.from);
     if (source?.status !== "completed") return [];
     const from = scope.nodes.find((candidate) => candidate.id === edge.from);
-    if (from?.kind === "router" && !sameLabel(edge.when, source.branch)) return [];
-    if (from?.kind === "start") return [];
-    return [{ name: nameOf(edge.from), result: source.result ?? "" }];
+    if (from?.kind === "start") {
+      // The first steps of a called subflow work on the question, not on the user's message.
+      const call = teamFlowSubflowStep(state, step.scope);
+      const caller = state.steps.find((other) => other.key === call?.callerKey);
+      if (caller === undefined) return [];
+      const asks = (graph && teamFlowNodeOf(graph, caller)?.name) ?? caller.nodeId;
+      const what = call?.callKind === "delegate" ? "hands over this part of its work" : "asks this";
+      return [{ name: `${asks} ${what}`, result: source.result ?? "" }];
+    }
+    if (!edgeTaken(state, scope, edge, source)) return [];
+    if (from?.kind === "router" && from.agentId === undefined && !source.result) return [];
+    return [read(source)];
   });
   return { ok: true, inputs };
 }
@@ -376,13 +562,7 @@ export function teamFlowSourceStep(
     return { ok: true, source: undefined };
   const sourceId = node.sourceStepId;
   const sourceNode = scope.nodes.find((candidate) => candidate.id === sourceId);
-  const source = state.steps.findLast(
-    (candidate) =>
-      candidate.current &&
-      candidate.callerKey === undefined &&
-      candidate.nodeId === sourceId &&
-      sameScope(candidate.scope, step.scope),
-  );
+  const source = currentStep(state, step.scope, sourceId);
   const name = sourceNode?.name ?? sourceId ?? "(none)";
   if (sourceNode === undefined || source?.status !== "completed")
     return {
@@ -402,6 +582,30 @@ export function teamFlowSourceStep(
       };
   }
   return { ok: true, source };
+}
+
+/**
+ * The current, completed attempt of the step whose worktree this one works in, or undefined when
+ * it names none or is a call.
+ */
+export function teamFlowWorkspaceStep(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey">,
+):
+  | { readonly ok: true; readonly source: OrchestrationV2TeamFlowStep | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  const scope = state.graph === undefined ? undefined : teamFlowScope(state.graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  const id = node?.workspaceFrom;
+  if (node === undefined || id === undefined || step.callerKey !== undefined)
+    return { ok: true, source: undefined };
+  const source = currentStep(state, step.scope, id);
+  if (source?.status === "completed" && source.threadId !== undefined) return { ok: true, source };
+  const name = scope?.nodes.find((candidate) => candidate.id === id)?.name ?? id;
+  return {
+    ok: false,
+    reason: `Step "${node.name}" works in the worktree of "${name}", which did not finish in this run.`,
+  };
 }
 
 /** Steps whose agent turn the runtime should start now. */
@@ -458,6 +662,19 @@ export function teamFlowHasWorkToRecover(state: OrchestrationV2TeamFlowRunState)
   );
 }
 
+/** Whether an earlier attempt's approval covers this script attempt, so it asks no one. */
+const approvedEarlier = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  step: Pick<Step, "scope" | "nodeId" | "attempt">,
+) =>
+  state.steps.some(
+    (other) =>
+      other.approved === true &&
+      other.nodeId === step.nodeId &&
+      other.attempt < step.attempt &&
+      sameScope(other.scope, step.scope),
+  );
+
 /** What clients see: statuses, attempts, threads and short summaries, never prompts. */
 export function teamFlowProgress(
   state: OrchestrationV2TeamFlowRunState,
@@ -475,7 +692,7 @@ export function teamFlowProgress(
       ...(step.waitingOn === undefined ? {} : { waitingOn: step.waitingOn }),
       ...(step.branch === undefined ? {} : { branch: step.branch }),
       ...(step.threadId === undefined ? {} : { threadId: step.threadId }),
-      ...((step.kind === "approval" || step.kind === "script") && step.callerKey === undefined
+      ...((step.kind === "approval" || step.kind === "script") && !approvedEarlier(state, step)
         ? { runtimeRequestId: teamFlowApprovalRequestId(runId, step.key) }
         : {}),
       ...(step.startedAt === undefined ? {} : { startedAt: step.startedAt }),
@@ -531,10 +748,20 @@ const copyState = (state: OrchestrationV2TeamFlowRunState): State => ({
   agentThreads: [...state.agentThreads],
 });
 
+/** What the run's attempts used, as far as their providers said. Input includes cache reads. */
+const tokensSpent = (state: Pick<OrchestrationV2TeamFlowRunState, "steps">) =>
+  state.steps.reduce(
+    (sum, { tokens, usage }) =>
+      sum + Math.max(tokens ?? 0, (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0)),
+    0,
+  );
+const inWords = (count: number) => count.toLocaleString("en-US");
+
 class Run {
   readonly opened: TeamFlowApprovalOpened[] = [];
   readonly closed: TeamFlowApprovalClosed[] = [];
   ended: TeamFlowEnding | undefined;
+  budget: TeamFlowTransition["budget"];
 
   readonly state: State;
   readonly graph: TeamFlow;
@@ -547,13 +774,7 @@ class Run {
   }
 
   current(scope: ReadonlyArray<string>, nodeId: string): Step | undefined {
-    return this.state.steps.findLast(
-      (step) =>
-        step.current &&
-        step.callerKey === undefined &&
-        step.nodeId === nodeId &&
-        sameScope(step.scope, scope),
-    );
+    return currentStep(this.state, scope, nodeId);
   }
 
   step(key: string): Step | undefined {
@@ -591,7 +812,7 @@ class Run {
   }
 
   fail(reason: string) {
-    this.ended ??= { status: "failed", reason: clip(reason, TEXT_MAX) };
+    this.ended ??= { status: "failed", reason: clip(reason, REASON_MAX) };
   }
 
   push(step: Step) {
@@ -615,9 +836,28 @@ class Run {
     return true;
   }
 
-  joined(inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>) {
-    if (inputs.length === 1) return inputs[0]!.result;
-    return inputs.map((input) => `## ${input.name}\n\n${input.result}`).join("\n\n");
+  joined(
+    inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>,
+    max: number = TEXT_MAX,
+  ) {
+    if (inputs.length === 1) return cut(inputs[0]!.result, max);
+    return sections(
+      inputs.map((input) => ({ title: input.name, text: input.result })),
+      max,
+    );
+  }
+
+  /** The joined results with their fields and notes, for a step that hands them on. */
+  handedOn(inputs: ReadonlyArray<TeamFlowStepInput>, max: number = TEXT_MAX) {
+    return this.joined(
+      inputs.map(({ name, result, fields, note }) => ({
+        name,
+        result: [result, fields === undefined ? undefined : teamFlowFieldsText(fields), note]
+          .filter((part) => part !== undefined)
+          .join("\n\n"),
+      })),
+      max,
+    );
   }
 
   /** Starts `node` in `scope` as a new current attempt. */
@@ -635,8 +875,8 @@ class Run {
       attempt,
       status: "pending",
       current: true,
-      ...(fields.feedback === undefined ? {} : { feedback: clip(fields.feedback, TEXT_MAX) }),
-      ...(fields.input === undefined ? {} : { input: clip(fields.input, TEXT_MAX) }),
+      ...(fields.feedback === undefined ? {} : { feedback: cut(fields.feedback) }),
+      ...(fields.input === undefined ? {} : { input: cut(fields.input) }),
     };
     const inputs = teamFlowStepInputs(this.state, base);
     if (!inputs.ok && node.kind !== "start") {
@@ -644,27 +884,52 @@ class Run {
       return undefined;
     }
     const joined = inputs.ok ? this.joined(inputs.inputs) : "";
-    const source = teamFlowSourceStep(this.state, base);
-    if (!source.ok) {
-      this.fail(source.reason);
-      return undefined;
-    }
+    for (const source of [
+      teamFlowSourceStep(this.state, base),
+      teamFlowWorkspaceStep(this.state, base),
+    ])
+      if (!source.ok) {
+        this.fail(source.reason);
+        return undefined;
+      }
     switch (node.kind) {
       case "start": {
         const scopeInput =
           scope.length === 0
             ? (this.state.request ?? "")
-            : (this.step(this.subflowStepKey(scope))?.input ?? "");
+            : (teamFlowSubflowStep(this.state, scope)?.input ?? "");
         Object.assign(base, {
           status: "completed",
-          result: clip(scopeInput, TEXT_MAX),
+          result: cut(scopeInput),
           startedAt: this.now,
           completedAt: this.now,
         });
         return this.push(base) ? base : undefined;
       }
-      case "agent":
       case "router":
+        if (node.agentId === undefined) {
+          const branches = (teamFlowScope(this.graph, scope)?.edges ?? []).filter(
+            (edge) => edge.kind === "next" && edge.from === node.id,
+          );
+          const taken =
+            branches.find(
+              (edge) => edge.match !== undefined && matchHolds(this.state, edge, base),
+            ) ?? branches.find((edge) => edge.match === undefined);
+          if (taken?.when === undefined) {
+            this.fail(`No branch of "${node.name}" can be taken.`);
+            return undefined;
+          }
+          Object.assign(base, {
+            status: "completed",
+            branch: taken.when,
+            result: inputs.ok ? this.handedOn(inputs.inputs) : "",
+            startedAt: this.now,
+            completedAt: this.now,
+          });
+          return this.push(base) ? base : undefined;
+        }
+      // falls through
+      case "agent":
         if (!this.countLaunch()) return undefined;
         return this.push(base) ? base : undefined;
       case "output":
@@ -674,7 +939,7 @@ class Run {
         }
         Object.assign(base, {
           status: "completed",
-          result: clip(joined, TEXT_MAX),
+          result: joined,
           startedAt: this.now,
           completedAt: this.now,
         });
@@ -689,7 +954,7 @@ class Run {
         });
         return base;
       case "script": {
-        // Every attempt asks a person first, retries and send-backs included; nothing approves it.
+        // A person approves every attempt, or the first one for all of this step in this run.
         const script = node.script;
         if (script === undefined) {
           this.fail(`Script step "${node.name}" names no file to run.`);
@@ -704,15 +969,23 @@ class Run {
           return undefined;
         }
         if (!this.countLaunch()) return undefined;
+        if (script.approval === "run" && approvedEarlier(this.state, base))
+          return this.push(base) ? base : undefined;
         Object.assign(base, { status: "waiting-approval", startedAt: this.now });
         if (!this.push(base)) return undefined;
+        const names = teamFlowScope(this.graph, scope)?.nodes ?? [];
         this.opened.push({
           key: base.key,
           nodeName: node.name,
-          question: teamFlowScriptApprovalQuestion(script, sha256),
+          question: teamFlowScriptApprovalQuestion(
+            script,
+            sha256,
+            node.inputs?.map((id) => names.find((other) => other.id === id)?.name ?? id),
+          ),
           script: {
             path: script.path,
             ...(script.args === undefined ? {} : { args: [...script.args] }),
+            ...(script.approval === undefined ? {} : { approval: script.approval }),
           },
           ...(sha256 === undefined ? {} : { sha256 }),
         });
@@ -722,26 +995,59 @@ class Run {
         Object.assign(base, {
           status: "running",
           startedAt: this.now,
-          input: clip(joined, TEXT_MAX),
+          input: inputs.ok ? this.handedOn(inputs.inputs) : "",
         });
         if (!this.push(base)) return undefined;
-        const inner = [...scope, `${node.id}#${attempt}`];
-        const innerScope = teamFlowScope(this.graph, inner);
-        const entry = innerScope?.nodes.find((candidate) => candidate.id === innerScope.entry);
-        if (entry === undefined) {
-          this.fail(`Subflow step "${node.name}" has no start step.`);
-          return undefined;
-        }
-        this.create(inner, entry);
+        this.enter(base, node);
         return base;
       }
     }
   }
 
-  subflowStepKey(scope: ReadonlyArray<string>) {
-    const last = scope.at(-1)!;
-    const [nodeId, attempt] = last.split("#");
-    return teamFlowStepKey(scope.slice(0, -1), nodeId!, Number(attempt));
+  /** Starts the inside of a subflow step that runs. */
+  enter(step: Step, node: TeamFlowNode) {
+    const inner = [...step.scope, `${step.nodeId}#${step.attempt}`];
+    const scope = teamFlowScope(this.graph, inner);
+    const entry = scope?.nodes.find((candidate) => candidate.id === scope.entry);
+    if (entry === undefined) return this.fail(`Subflow step "${node.name}" has no start step.`);
+    this.create(inner, entry);
+  }
+
+  /** Starts the side step `caller` waits for: an agent's turn, or a subflow whose steps count. */
+  call(
+    caller: Step,
+    target: TeamFlowNode,
+    asked: { readonly callKind?: Step["callKind"]; readonly input?: string | undefined },
+  ) {
+    const subflow = target.kind === "subflow";
+    if (!subflow && !this.countLaunch()) return;
+    const attempt = this.nextAttempt(caller.scope, target.id);
+    const side: Step = {
+      key: teamFlowStepKey(caller.scope, target.id, attempt),
+      nodeId: target.id,
+      kind: target.kind,
+      scope: [...caller.scope],
+      attempt,
+      status: subflow ? "running" : "pending",
+      current: true,
+      callerKey: caller.key,
+      ...(asked.callKind === undefined ? {} : { callKind: asked.callKind }),
+      ...(asked.input === undefined ? {} : { input: asked.input }),
+      ...(subflow ? { startedAt: this.now } : {}),
+    };
+    if (!this.push(side)) return;
+    caller.waitingOn = side.key;
+    if (subflow) this.enter(side, target);
+  }
+
+  /** Completes a step that only hands its result on; a call's result goes back to its caller. */
+  complete(step: Step, name: string, result: string) {
+    Object.assign(step, { status: "completed", result, completedAt: this.now });
+    const caller = step.callerKey === undefined ? undefined : this.step(step.callerKey);
+    if (caller?.current !== true || caller.waitingOn !== step.key) return;
+    delete caller.waitingOn;
+    caller.status = "pending";
+    caller.resume = headed(`${name} answered:`, result);
   }
 
   /** Nodes of `scope` whose predecessors have all settled, with at least one taken edge. */
@@ -759,18 +1065,15 @@ class Run {
       let waiting = false;
       for (const edge of inbound) {
         const source = this.current(scope, edge.from);
-        const from = graphScope.nodes.find((candidate) => candidate.id === edge.from);
         if (
           source === undefined ||
+          source.returningTo !== undefined ||
           (source.status !== "completed" && source.status !== "skipped")
         ) {
           waiting = true;
           break;
         }
-        if (
-          source.status === "completed" &&
-          (from?.kind !== "router" || sameLabel(edge.when, source.branch))
-        )
+        if (source.status === "completed" && edgeTaken(this.state, graphScope, edge, source))
           taken += 1;
       }
       if (!waiting) ready.push({ node, skip: taken === 0 });
@@ -792,7 +1095,7 @@ class Run {
     const busy = this.state.steps.some(
       (step) =>
         step.current &&
-        (ACTIVE.has(step.status) || HELD.has(step.status)) &&
+        (ACTIVE.has(step.status) || HELD.has(step.status) || step.returningTo !== undefined) &&
         (sameScope(step.scope, scope) || insideScope(step.scope, scope)),
     );
     return !busy && this.ready(scope).length === 0;
@@ -845,19 +1148,17 @@ class Run {
         if (outputs.length === 0) {
           this.hold(step, "failed", "The subflow ended without reaching an output step.");
         } else {
-          Object.assign(step, {
-            status: "completed",
-            completedAt: this.now,
-            result: clip(
-              this.joined(
-                outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
-              ),
-              TEXT_MAX,
+          this.complete(
+            step,
+            teamFlowNodeOf(this.graph, step)?.name ?? step.nodeId,
+            this.joined(
+              outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
             ),
-          });
+          );
         }
       }
-      if (!changed) break;
+      // Sent-back work starts over last, once the steps beside it can go no further.
+      if (!changed && !this.settleReturns()) break;
     }
     if (this.ended !== undefined || !this.settled([])) return;
     const outputs = this.outputs([]);
@@ -873,6 +1174,8 @@ class Run {
           name: names.get(output.nodeId) ?? output.nodeId,
           result: output.result ?? "",
         })),
+        // Each is within the limit already, and the answer leaves the run's state.
+        Number.POSITIVE_INFINITY,
       ),
     };
   }
@@ -906,32 +1209,139 @@ class Run {
         other.callerKey === step.key ||
         (inner !== undefined && (sameScope(other.scope, inner) || insideScope(other.scope, inner)))
       ) {
-        other.current = false;
-        this.cancel(other);
+        this.invalidate(other);
       }
     }
   }
 
-  /** Sends the work back to `edge.to` and reruns everything after it in the scope. */
-  rework(scope: ReadonlyArray<string>, target: string, feedback: string) {
-    const graphScope = teamFlowScope(this.graph, scope);
-    if (graphScope === undefined) return;
+  /** `target` and every step after it in the scope. */
+  region(scope: Scope, target: string): ReadonlySet<string> {
     const after = new Set([target]);
     const queue = [target];
     while (queue.length > 0) {
       const id = queue.pop()!;
-      for (const edge of graphScope.edges)
+      for (const edge of scope.edges)
         if (edge.kind === "next" && edge.from === id && !after.has(edge.to)) {
           after.add(edge.to);
           queue.push(edge.to);
         }
     }
-    for (const id of after) {
-      const step = this.current(scope, id);
+    return after;
+  }
+
+  /**
+   * Starts sent-back work again where nothing after it is still under way, once for every step
+   * that sent it back. Returns whether anything started.
+   */
+  settleReturns(): boolean {
+    if (this.state.status !== "running" || this.ended !== undefined) return false;
+    let settled = false;
+    for (const path of this.scopes()) {
+      const scope = teamFlowScope(this.graph, path);
+      if (scope === undefined) continue;
+      const current = scope.nodes.flatMap((node) => this.current(path, node.id) ?? []);
+      const returners = current.filter((step) => step.returningTo !== undefined);
+      if (returners.length === 0) continue;
+      const regions = new Map(
+        returners.map((step) => [step.returningTo!, this.region(scope, step.returningTo!)]),
+      );
+      const roots = [...regions.keys()].filter(
+        (id) => ![...regions].some(([other, region]) => other !== id && region.has(id)),
+      );
+      const done = new Set<string>();
+      for (const root of roots) {
+        if (done.has(root)) continue;
+        // Targets that share a returner start together: either one alone would replace its result.
+        const group = new Set([root]);
+        for (const id of group)
+          for (const other of roots)
+            if (
+              returners.some(
+                (step) => regions.get(id)!.has(step.nodeId) && regions.get(other)!.has(step.nodeId),
+              )
+            )
+              group.add(other);
+        for (const id of group) done.add(id);
+        const region = new Set([...group].flatMap((id) => [...regions.get(id)!]));
+        if (
+          current.some(
+            (step) => region.has(step.nodeId) && (ACTIVE.has(step.status) || HELD.has(step.status)),
+          )
+        )
+          continue;
+        this.rework(path, scope, [...group], region, returners);
+        settled = true;
+        if (this.ended !== undefined) return true;
+      }
+    }
+    return settled;
+  }
+
+  /** Reruns `targets` and everything after them with what the steps that sent work back said. */
+  rework(
+    path: ReadonlyArray<string>,
+    scope: Scope,
+    targets: ReadonlyArray<string>,
+    region: ReadonlySet<string>,
+    returners: ReadonlyArray<Step>,
+  ) {
+    const starts = targets.flatMap((id) => {
+      const node = scope.nodes.find((candidate) => candidate.id === id);
+      if (node === undefined) return [];
+      const reach = this.region(scope, id);
+      const heard = returners.filter((step) => reach.has(step.nodeId));
+      return [{ node, feedback: this.feedback(scope, heard) }];
+    });
+    for (const edge of this.innerReturns(scope, targets, returners))
+      this.edgeUse(path, edge).used = 0;
+    for (const id of region) {
+      const step = this.current(path, id);
       if (step !== undefined) this.invalidate(step);
     }
-    const node = graphScope.nodes.find((candidate) => candidate.id === target);
-    if (node !== undefined) this.create(scope, node, { feedback });
+    for (const { node, feedback } of starts) {
+      if (this.ended !== undefined) return;
+      this.create(path, node, { feedback });
+    }
+  }
+
+  /** What the steps that sent work back said, in graph order; the order they ended in is gone. */
+  feedback(scope: Scope, returners: ReadonlyArray<Step>) {
+    const nameOf = (id: string) => scope.nodes.find((node) => node.id === id)?.name ?? id;
+    const only = returners.length === 1 ? returners[0] : undefined;
+    if (only !== undefined)
+      return only.kind === "approval"
+        ? `The person declined "${nameOf(only.nodeId)}"${(only.result ?? "").replace(/^Declined/, "")}`
+        : headed(`${nameOf(only.nodeId)} sent the work back:`, only.result ?? "");
+    const split = new Set(returners.map((step) => step.returningTo)).size > 1;
+    const heading = `${returners.length} steps sent the work back:`;
+    const said = sections(
+      returners.map((step) => ({
+        title: `${nameOf(step.nodeId)}${split ? ` (sent back to "${nameOf(step.returningTo!)}")` : ""}`,
+        text: step.result ?? "",
+      })),
+      TEXT_MAX - heading.length - 2,
+    );
+    return `${heading}\n\n${said}`;
+  }
+
+  /**
+   * The return connections whose whole loop lies inside one that goes round again, so each lap of
+   * the outer loop gives them their full limit. Those that took part keep their count.
+   */
+  innerReturns(scope: Scope, targets: ReadonlyArray<string>, returners: ReadonlyArray<Step>) {
+    const after = (from: string, to: string) => from !== to && this.region(scope, from).has(to);
+    return scope.edges.filter(
+      (edge) =>
+        edge.kind === "return" &&
+        !returners.some((step) => step.nodeId === edge.from && step.returningTo === edge.to) &&
+        after(edge.to, edge.from) &&
+        returners.some(
+          (step) =>
+            targets.includes(step.returningTo!) &&
+            (edge.to === step.returningTo || after(step.returningTo!, edge.to)) &&
+            after(edge.from, step.nodeId),
+        ),
+    );
   }
 
   hold(step: Step, status: "failed" | "exhausted", error: string) {
@@ -948,6 +1358,29 @@ class Run {
       this.state.status = "running";
   }
 
+  /** Lets the run use one more budget, when it has used up what it was allowed. */
+  extendBudget() {
+    const tokens = this.graph.budget?.tokens;
+    const spent = tokensSpent(this.state);
+    if (tokens !== undefined && spent >= (this.state.budgetCeiling ?? tokens))
+      this.state.budgetCeiling = spent + tokens;
+  }
+
+  /** Pauses the run while work waits to start and its tokens are used up. */
+  checkBudget() {
+    const tokens = this.graph.budget?.tokens;
+    if (tokens === undefined || this.ended !== undefined || this.state.status !== "running") return;
+    if (!this.state.steps.some((step) => step.current && step.status === "pending")) return;
+    const ceiling = this.state.budgetCeiling ?? tokens;
+    const spent = tokensSpent(this.state);
+    if (spent < ceiling) return;
+    this.state.status = "paused";
+    this.budget = {
+      ceiling,
+      notice: `The team used ${inWords(spent)} tokens, which reaches its budget of ${inWords(ceiling)}, so it paused before starting more work. Resume lets it use ${inWords(tokens)} more. Models whose provider reports no usage are not counted.`,
+    };
+  }
+
   rerun(step: Step) {
     const scope = teamFlowScope(this.graph, step.scope);
     const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
@@ -955,22 +1388,7 @@ class Run {
     this.invalidate(step);
     if (step.callerKey !== undefined) {
       const caller = this.step(step.callerKey);
-      if (caller === undefined || !caller.current) return;
-      if (!this.countLaunch()) return;
-      const attempt = this.nextAttempt(step.scope, step.nodeId);
-      const call: Step = {
-        key: teamFlowStepKey(step.scope, step.nodeId, attempt),
-        nodeId: step.nodeId,
-        kind: step.kind,
-        scope: [...step.scope],
-        attempt,
-        status: "pending",
-        current: true,
-        callerKey: step.callerKey,
-        ...(step.callKind === undefined ? {} : { callKind: step.callKind }),
-        ...(step.input === undefined ? {} : { input: step.input }),
-      };
-      if (this.push(call)) caller.waitingOn = call.key;
+      if (caller?.current === true) this.call(caller, node, step);
       return;
     }
     this.create(step.scope, node, step.feedback === undefined ? {} : { feedback: step.feedback });
@@ -1005,7 +1423,7 @@ class Run {
     }
     if (outcome.tokens !== undefined)
       step.tokens = Math.min(Number.MAX_SAFE_INTEGER, (step.tokens ?? 0) + outcome.tokens);
-    const result = clip(outcome.result, TEXT_MAX);
+    const result = cut(outcome.result);
     // A compact handoff runs before the receiving thread exists. Keep the summary private
     // and record its usage before a pause or restart can separate it from the agent's turn.
     if (
@@ -1024,13 +1442,7 @@ class Run {
       return;
     }
     if (step.callerKey !== undefined) {
-      Object.assign(step, { status: "completed", result, completedAt: this.now });
-      const caller = this.step(step.callerKey);
-      if (caller?.current === true && caller.waitingOn === step.key) {
-        delete caller.waitingOn;
-        caller.status = "pending";
-        caller.resume = clip(`${node.name} answered:\n\n${result}`, TEXT_MAX);
-      }
+      this.complete(step, node.name, result);
       return;
     }
     if (outcome.call !== undefined && teamFlowStepExecution(this.graph, step) !== "thread") {
@@ -1057,23 +1469,17 @@ class Run {
         this.countLaunch();
         return;
       }
-      if (!this.countLaunch()) return;
       use.used += 1;
-      const attempt = this.nextAttempt(step.scope, target.id);
-      const side: Step = {
-        key: teamFlowStepKey(step.scope, target.id, attempt),
-        nodeId: target.id,
-        kind: target.kind,
-        scope: [...step.scope],
-        attempt,
-        status: "pending",
-        current: true,
-        callerKey: step.key,
+      this.call(step, target, {
         callKind: edge.kind === "delegate" ? "delegate" : "consult",
-        input: clip(call.question, TEXT_MAX),
-      };
-      if (this.push(side)) step.waitingOn = side.key;
+        input: cut(call.question),
+      });
       return;
+    }
+    if (node.fields !== undefined && node.fields.length > 0) {
+      const read = readFields(node.fields, outcome.fields);
+      if ("problem" in read) return this.hold(step, "failed", read.problem);
+      step.fields = read.fields;
     }
     if (node.kind === "router") {
       const label = routeLabels(scope, node.id).find((candidate) =>
@@ -1091,18 +1497,23 @@ class Run {
       // Resume after an exhausted send-back follows this branch without another model turn.
       step.branch = label;
     }
-    if (outcome.returnTo !== undefined) {
-      const edge = returnEdges(scope, node.id).find(
-        (candidate) =>
-          candidate.to === outcome.returnTo || sameLabel(candidate.when, outcome.returnTo),
+    const returns = returnEdges(scope, node.id);
+    const conditional = returns.filter((edge) => edge.match !== undefined);
+    const { returnTo } = outcome;
+    const asked = conditional.length === 0 && returnTo !== undefined;
+    const edge = asked
+      ? returns.find(
+          (candidate) => candidate.to === returnTo || sameLabel(candidate.when, returnTo),
+        )
+      : conditional.find((candidate) => matchHolds(this.state, candidate, step));
+    if (asked && edge === undefined) {
+      return this.hold(
+        step,
+        "failed",
+        `The step sent the work back to "${clip(returnTo, 40)}", which it has no return connection to.`,
       );
-      if (edge === undefined) {
-        return this.hold(
-          step,
-          "failed",
-          `The step sent the work back to "${clip(outcome.returnTo, 40)}", which it has no return connection to.`,
-        );
-      }
+    }
+    if (edge !== undefined) {
       const use = this.edgeUse(step.scope, edge);
       if (use.used >= (edge.limit ?? 0)) {
         Object.assign(step, { result });
@@ -1113,8 +1524,13 @@ class Run {
         );
       }
       use.used += 1;
-      Object.assign(step, { status: "completed", result, completedAt: this.now });
-      return this.rework(step.scope, edge.to, `${node.name} sent the work back:\n\n${result}`);
+      Object.assign(step, {
+        status: "completed",
+        result,
+        returningTo: edge.to,
+        completedAt: this.now,
+      });
+      return;
     }
     Object.assign(step, { status: "completed", result, completedAt: this.now });
   }
@@ -1124,12 +1540,12 @@ class Run {
     const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
     if (scope === undefined || node === undefined)
       return this.fail(`Step ${step.key} left the graph.`);
-    const said = note?.trim() ? `: ${clip(note.trim(), TEXT_MAX - 40)}` : "";
+    const said = note?.trim() ? `: ${cut(note, TEXT_MAX / 2)}` : "";
     if (step.kind === "script") {
       if (approve) {
-        // Approved for this attempt only: the runtime may now start it, once.
         this.closed.push({ key: step.key, outcome: "accepted" });
         step.status = "pending";
+        if (node.script?.approval === "run") step.approved = true;
         return;
       }
       this.closed.push({ key: step.key, outcome: "declined" });
@@ -1144,14 +1560,11 @@ class Run {
       this.closed.push({ key: step.key, outcome: "accepted" });
       // The approved work goes on to the steps after the gate, with what the person added.
       const inputs = teamFlowStepInputs(this.state, step);
-      const work = inputs.ok ? this.joined(inputs.inputs) : "";
       const note = said === "" ? "" : `Approved${said}`;
+      const work = inputs.ok ? this.handedOn(inputs.inputs, TEXT_MAX - note.length - 2) : "";
       Object.assign(step, {
         status: "completed",
-        result: clip(
-          [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
-          TEXT_MAX,
-        ),
+        result: [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
         completedAt: this.now,
       });
       return;
@@ -1177,8 +1590,12 @@ class Run {
       );
     }
     use.used += 1;
-    Object.assign(step, { status: "completed", result: `Declined${said}`, completedAt: this.now });
-    this.rework(step.scope, edge.to, `The person declined "${node.name}"${said}`);
+    Object.assign(step, {
+      status: "completed",
+      result: `Declined${said}`,
+      returningTo: edge.to,
+      completedAt: this.now,
+    });
   }
 
   /** Ends the run: active work stops and private text goes. */
@@ -1198,6 +1615,7 @@ class Run {
 }
 
 const finish = (run: Run): TeamFlowApplyResult => {
+  run.checkBudget();
   if (run.ended !== undefined) {
     run.end(
       run.ended.status === "completed"
@@ -1206,7 +1624,7 @@ const finish = (run: Run): TeamFlowApplyResult => {
           ? "failed"
           : "cancelled",
     );
-    if (run.ended.status !== "completed") run.state.failure = clip(run.ended.reason, TEXT_MAX);
+    if (run.ended.status !== "completed") run.state.failure = clip(run.ended.reason, REASON_MAX);
   }
   run.state.updatedAt = run.now;
   return {
@@ -1217,6 +1635,7 @@ const finish = (run: Run): TeamFlowApplyResult => {
     ),
     closed: run.closed,
     ended: run.ended,
+    ...(run.budget === undefined ? {} : { budget: run.budget }),
   };
 };
 
@@ -1238,6 +1657,7 @@ export function applyTeamFlowInput(
     state.graph = input.graph;
     state.request = input.request;
     state.agentThreads = [...input.agentThreads];
+    if (input.carriedThreads !== undefined) state.carriedThreads = input.carriedThreads;
     if (input.scriptDigests !== undefined) state.scriptDigests = input.scriptDigests;
     const run = new Run(state, input.graph, now);
     if (issues.length > 0) {
@@ -1361,10 +1781,16 @@ export function applyTeamFlowInput(
           if (step.status === "failed") run.rerun(step);
           else if (step.status === "exhausted") {
             if (step.kind === "approval") run.rerun(step);
-            else Object.assign(step, { status: "completed", completedAt: now });
+            else
+              Object.assign(step, {
+                status: "completed",
+                returnOverridden: true,
+                completedAt: now,
+              });
           }
         }
         state.status = "running";
+        run.extendBudget();
         run.schedule();
         return finish(run);
       }

@@ -130,6 +130,7 @@ const makeServerConfig = (
   agentTeams = false,
   teamFlows = false,
   teamFlowExecution = false,
+  teamFlowControl = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -142,6 +143,7 @@ const makeServerConfig = (
         agentTeamAdvisor: agentTeams,
         teamFlows,
         teamFlowExecution,
+        teamFlowControl,
         teamFlowMigration: teamFlows,
         teamFlowEditorChat: teamFlows,
       },
@@ -815,6 +817,8 @@ export function installFakeEnvironment(
         };
     /** Serves text-only agents, scripts and source steps in team graphs. */
     readonly teamFlowExecution?: boolean;
+    /** Keeps every field of team format 3. */
+    readonly teamFlowControl?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -827,6 +831,7 @@ export function installFakeEnvironment(
       options?.agentTeams,
       options?.teamFlows !== undefined && options.teamFlows !== false,
       options?.teamFlowExecution === true,
+      options?.teamFlowControl === true,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

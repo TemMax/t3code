@@ -13,6 +13,7 @@ import {
   PENDING_ATTACHMENT_THREAD_SEGMENT,
   planAttachmentClaim,
   resolveAttachmentPath,
+  toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -60,6 +61,53 @@ export const releaseClaimedAttachments = Effect.fn("AttachmentClaims.releaseClai
         discard: true,
       },
     ).pipe(Effect.uninterruptible);
+  },
+);
+
+/**
+ * Gives `threadId` its own copies of another thread's attachments, so deleting either thread
+ * leaves the other's files. A copy keeps its source's uuid: asking again finds the same files.
+ */
+export const copyAttachmentsToThread = Effect.fn("AttachmentClaims.copyAttachmentsToThread")(
+  function* (input: {
+    readonly threadId: string;
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+  }) {
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const segment = toSafeThreadAttachmentSegment(input.threadId);
+    return yield* Effect.forEach(input.attachments, (attachment) =>
+      Effect.gen(function* () {
+        const owner = parseThreadSegmentFromAttachmentId(attachment.id);
+        const copy: ChatAttachment | undefined =
+          owner === null || segment === null
+            ? undefined
+            : {
+                ...attachment,
+                id: ChatAttachmentId.make(`${segment}${attachment.id.slice(owner.length)}`),
+              };
+        const from = resolveAttachmentPath({ attachmentsDir, attachment });
+        const to =
+          copy === undefined ? null : resolveAttachmentPath({ attachmentsDir, attachment: copy });
+        if (copy === undefined || from === null || to === null)
+          return yield* new AttachmentClaimError({
+            message: `Attachment '${attachment.name}' cannot be passed on: invalid attachment id.`,
+          });
+        if (yield* fileSystem.exists(to).pipe(Effect.orElseSucceed(() => false))) return copy;
+        // The extracted text goes first: the file itself marks a finished copy.
+        yield* fileSystem.copyFile(`${from}.txt`, `${to}.txt`).pipe(Effect.ignore);
+        yield* fileSystem.copyFile(from, to).pipe(
+          Effect.mapError(
+            (cause) =>
+              new AttachmentClaimError({
+                message: `Attachment '${attachment.name}' cannot be passed on: its file is gone.`,
+                cause,
+              }),
+          ),
+        );
+        return copy;
+      }),
+    );
   },
 );
 

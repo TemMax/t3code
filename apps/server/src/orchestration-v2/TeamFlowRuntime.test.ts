@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  type ChatAttachment,
+  ChatAttachmentId,
   CommandId,
+  ComposerContextId,
   MessageId,
+  type OrchestrationMessageContext,
   type OrchestrationV2Run,
   OrchestrationV2RunJson,
   OrchestrationV2TeamFlowRunState,
@@ -29,9 +33,12 @@ import {
   teamFlowSourceStep,
   teamFlowStepExecution,
   teamFlowStepInputs,
+  teamFlowStepOutcome,
+  teamFlowStepOutputSchema,
   teamFlowStepsExecuting,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
+  teamFlowTextStepOutputSchema,
 } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -288,6 +295,35 @@ const stale: TeamFlow = {
   ],
 };
 
+/** A test step works where the isolated planner did. */
+const shared: TeamFlow = {
+  name: "Shared",
+  agents: agents.map((agent) =>
+    agent.id === "builder"
+      ? { ...agent, workspace: "isolated" as const, skills: ["planning"] }
+      : { ...agent, skills: ["general"] },
+  ),
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "plan", name: "Plan", kind: "agent", agentId: "builder" },
+    {
+      id: "test",
+      name: "Test",
+      kind: "agent",
+      agentId: "tester",
+      workspaceFrom: "plan",
+      skills: ["tdd"],
+    },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "plan", kind: "next" },
+    { from: "plan", to: "test", kind: "next" },
+    { from: "test", to: "out", kind: "next" },
+  ],
+};
+
 /** A text-only router may send the draft back once. */
 const judged: TeamFlow = {
   name: "Judged",
@@ -318,6 +354,58 @@ const judged: TeamFlow = {
   ],
 };
 
+/** One step reads the message, one only an earlier result, one is text-only. */
+const reading: TeamFlow = {
+  name: "Reading",
+  agents: [
+    ...agents,
+    { id: "writer", name: "Writer", modelSelection: reviewer, execution: "text" },
+  ],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "look", name: "Look", kind: "agent", agentId: "builder" },
+    {
+      id: "pick",
+      name: "Pick",
+      kind: "agent",
+      agentId: "tester",
+      context: "selected",
+      inputs: ["look"],
+    },
+    { id: "write", name: "Write", kind: "agent", agentId: "writer" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "look", kind: "next" },
+    { from: "look", to: "pick", kind: "next" },
+    { from: "pick", to: "write", kind: "next" },
+    { from: "write", to: "out", kind: "next" },
+  ],
+};
+
+/** A lead that keeps its conversation, with another agent's check between its two steps. */
+const talking: TeamFlow = {
+  name: "Talking",
+  agents: agents.map((agent) =>
+    agent.id === "builder" ? { ...agent, instructions: "Lead the work." } : agent,
+  ),
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "plan", name: "Plan", kind: "agent", agentId: "builder", context: "conversation" },
+    { id: "check", name: "Check", kind: "agent", agentId: "tester" },
+    { id: "close", name: "Close", kind: "agent", agentId: "builder", context: "conversation" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "plan", kind: "next" },
+    { from: "plan", to: "check", kind: "next" },
+    { from: "check", to: "close", kind: "next" },
+    { from: "close", to: "out", kind: "next" },
+  ],
+};
+
 const storedTeamFlowRun = OrchestrationV2RunJson.mapFields(({ teamFlowRun }) => ({ teamFlowRun }));
 const encodeStored = Schema.encodeSync(storedTeamFlowRun);
 const decodeStored = Schema.decodeSync(storedTeamFlowRun);
@@ -341,6 +429,10 @@ const flows: Record<string, TeamFlow> = {
   },
   stale,
   judged,
+  reading,
+  talking,
+  shared,
+  budgeted: { ...talking, name: "Budgeted", budget: { tokens: 10 } },
 };
 
 interface Started {
@@ -371,6 +463,10 @@ function makeScript() {
   // What each script file hashes to now; a path missing here is not a file in the project.
   const files = new Map<string, string>([["scripts/lint.sh", "1".repeat(64)]]);
   const pinned: Array<ReadonlyArray<string>> = [];
+  // Threads of earlier runs that can take no new message.
+  const gone = new Set<ThreadId>();
+  // Threads that work in a worktree of their own.
+  const worktrees = new Map<ThreadId, string>();
   let next = 0;
   const execution = TeamFlowExecution.of({
     textProblem: () => Effect.sync(() => textProblem.value),
@@ -396,8 +492,23 @@ function makeScript() {
       }).pipe(Effect.onInterrupt(() => Effect.sync(() => abandoned.push(request)))),
   });
   const service = TeamFlowSteps.of({
+    earlierSession: (threadId) =>
+      Effect.sync(() =>
+        gone.has(threadId)
+          ? undefined
+          : { runtimeMode: "full-access" as const, worktreePath: null },
+      ),
+    workspace: (threadId) =>
+      Effect.sync(() =>
+        gone.has(threadId)
+          ? undefined
+          : { worktreePath: worktrees.get(threadId) ?? null, branch: null },
+      ),
     lastTurn: (threadId) =>
-      Effect.sync(() => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId),
+      Effect.sync(() => {
+        const turn = started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId;
+        return turn === undefined ? undefined : { latest: turn, sent: turn };
+      }),
     start: (input) =>
       Effect.sync(() => {
         const existing = started.find((entry) => entry.input.key === input.key);
@@ -431,6 +542,8 @@ function makeScript() {
     textProblem,
     files,
     pinned,
+    gone,
+    worktrees,
   };
 }
 
@@ -487,7 +600,15 @@ const buildRuntime = (
     ),
   ).pipe(Effect.map((context) => Context.get(context, TeamFlowRuntime.TeamFlowRuntime)));
 
-const send = Effect.fn("test.send")(function* (name: string, flow: string, text: string) {
+const send = Effect.fn("test.send")(function* (
+  name: string,
+  flow: string,
+  text: string,
+  message: {
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly context?: OrchestrationMessageContext;
+  } = { attachments: [] },
+) {
   const published = yield* (yield* TeamFlowStore.TeamFlowStore)
     .publish({ graph: flows[flow]! }, { person: true })
     .pipe(Effect.orDie);
@@ -517,12 +638,37 @@ const send = Effect.fn("test.send")(function* (name: string, flow: string, text:
     threadId,
     messageId: MessageId.make(`message:flow:${name}`),
     text,
-    attachments: [],
+    ...message,
     dispatchMode: { type: "start_immediately" },
   });
   const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
   yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain().pipe(Effect.orDie);
   return { threadId, runId: run.id };
+});
+
+/** Sends another message to a thread `send` made; returns the run it became. */
+const sendAgain = Effect.fn("test.sendAgain")(function* (
+  threadId: ThreadId,
+  id: string,
+  text: string,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const messageId = MessageId.make(`message:${threadId}:${id}`);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make(`command:${threadId}:${id}`),
+    threadId,
+    messageId,
+    text,
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+  });
+  yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain().pipe(Effect.orDie);
+  return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+    (run) => run.userMessageId === messageId,
+  )!.id;
 });
 
 const readRun = (threadId: ThreadId, runId: RunId) =>
@@ -655,6 +801,101 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(wire.teamFlowRun, "clients never get the private state");
         assert.equal(wire.teamFlow?.status, "completed");
         assert.lengthOf(script.started, 5);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("hands the message's files to the steps that read the message", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const id = ChatAttachmentId.make("lead-00000000-0000-4000-8000-000000000001");
+        const contextId = ComposerContextId.make("image_shot");
+        const message = {
+          attachments: [
+            { type: "image", id, name: "shot.png", mimeType: "image/png", sizeBytes: 4 },
+          ],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "image",
+                contextId,
+                label: "shot.png",
+                attachmentId: id,
+                name: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 4,
+              },
+            ],
+          },
+        } as const;
+        const text = "Match ![shot.png](t3-context://v1/image/image_shot).";
+        const { threadId, runId } = yield* send("files", "reading", text, message);
+        yield* runtime.reconcile(threadId, runId);
+        const look = script.started[0]!;
+        assert.deepStrictEqual(look.input.message?.attachments, message.attachments);
+        assert.strictEqual(look.input.message?.context?.records[0]?.contextId, contextId);
+        yield* answer(look, { result: "Blue." });
+        yield* quiet.awaitIdle;
+        const pick = script.started[1]!;
+        assert.notInclude(pick.input.prompt, "shot.png");
+        assert.isUndefined(pick.input.message);
+        yield* answer(pick, { result: "Picked." });
+        yield* quiet.awaitIdle;
+        assert.include(
+          script.asked[0]!.request.prompt,
+          "The request came with files you cannot see: shot.png.",
+        );
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("keeps a conversation step's session across the thread's messages while it can", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("talk", "talking", "Add a flag.");
+        /** Answers each of the run's three steps; returns how they were started. */
+        const play = Effect.fn("test.play")(function* (run: RunId) {
+          const from = script.started.length;
+          yield* runtime.reconcile(threadId, run);
+          for (const said of ["Planned.", "Checked.", "Closed."]) {
+            yield* answer(script.started.at(-1)!, { result: said });
+            yield* quiet.awaitIdle;
+          }
+          assert.equal((yield* readRun(threadId, run)).teamFlow?.status, "completed");
+          return script.started.slice(from);
+        });
+
+        const [plan, check, close] = yield* play(runId);
+        assert.isUndefined(plan!.input.thread);
+        assert.include(plan!.input.prompt, "Add a flag.");
+        assert.equal(close!.input.thread, plan!.turn.threadId);
+        assert.notInclude(close!.input.prompt, "Add a flag.", "its session has the request");
+        assert.include(close!.input.prompt, "Checked.");
+
+        const second = yield* play(yield* sendAgain(threadId, "two", "Now rename it."));
+        assert.deepEqual(
+          second.map((entry) => entry.turn.threadId === plan!.turn.threadId),
+          [true, false, true],
+        );
+        assert.notEqual(second[1]!.turn.threadId, check!.turn.threadId);
+        assert.include(second[0]!.input.prompt, "Now rename it.");
+        assert.notInclude(second[0]!.input.prompt, "The conversation before it:");
+        assert.notInclude(second[2]!.input.prompt, "Now rename it.");
+
+        script.gone.add(plan!.turn.threadId);
+        const third = yield* play(yield* sendAgain(threadId, "three", "And document it."));
+        assert.isUndefined(third[0]!.input.thread, "a session that is gone starts a new one");
+        assert.include(third[0]!.input.prompt, "The conversation before it:");
+        assert.include(third[0]!.input.prompt, "Now rename it.");
+        assert.equal(third[2]!.input.thread, third[0]!.turn.threadId);
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
@@ -1393,6 +1634,68 @@ describe("TeamFlowRuntime", () => {
     ).pipe(Effect.provide(layerHarness)),
   );
 
+  it.effect("says in the thread why a run over its budget paused, and goes on with Resume", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("budget", "budgeted", "Plan.");
+        yield* runtime.reconcile(threadId, runId);
+        const first = script.started.slice();
+        for (const entry of first) yield* answer(entry, { result: "Done." });
+        yield* quiet.awaitIdle;
+        assert.lengthOf(script.started, first.length, "nothing more started");
+        assert.equal((yield* readRun(threadId, runId)).teamFlow?.status, "paused");
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        const notices = turnItems.filter((item) => item.type === "system_notice");
+        assert.lengthOf(notices, 1);
+        assert.include(notices[0]!.message, "budget of 10");
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect(
+    "works in another step's worktree with its own skills, and fails the run once it is gone",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const script = makeScript();
+          const quiet = makeController();
+          const runtime = yield* buildRuntime(script, quiet);
+          const { threadId, runId } = yield* send("shared", "shared", "Plan.");
+          yield* runtime.reconcile(threadId, runId);
+          const plan = script.started[0]!;
+          assert.equal(plan.input.workspace.type, "worktree");
+          assert.isTrue(plan.input.prompt.startsWith("$planning\n"));
+          script.worktrees.set(plan.turn.threadId, "/worktrees/plan");
+          yield* answer(plan, { result: "Planned." });
+          yield* quiet.awaitIdle;
+          const test = script.started[1]!;
+          assert.deepEqual(test.input.workspace, {
+            type: "existing_worktree",
+            worktreePath: "/worktrees/plan",
+          });
+          assert.include(test.input.prompt, 'the same worktree as "Plan"');
+          assert.isTrue(test.input.prompt.startsWith("$tdd\n"), "in place of the agent's own");
+
+          yield* answer(test, { result: "Tested." });
+          yield* quiet.awaitIdle;
+          const again = yield* sendAgain(threadId, "again", "Plan again.");
+          yield* runtime.reconcile(threadId, again);
+          const second = script.started[2];
+          assert.isDefined(second, "the next message started over");
+          script.gone.add(second!.turn.threadId);
+          yield* answer(second!, { result: "Planned." });
+          yield* quiet.awaitIdle;
+          assert.lengthOf(script.started, 3);
+          const failed = yield* readRun(threadId, again);
+          assert.include(failed.teamFlowRun?.failure ?? "", "which no longer exists");
+        }),
+      ).pipe(Effect.provide(layerHarness)),
+  );
+
   it.effect("answers a text-only router in strict form and never takes a call from it", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1946,6 +2249,77 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     assert.deepStrictEqual(teamFlowStepsToLaunch(resumed.state), []);
   });
 
+  it("asks once per run and subflow call for a script approved for the run", () => {
+    const script = { path: "scripts/lint.sh", approval: "run" as const };
+    const checks: TeamFlow = {
+      name: "Checks",
+      agents,
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+        { id: "lint", name: "Lint", kind: "script", script, inputs: ["build"] },
+        { id: "review", name: "Review", kind: "agent", agentId: "reviewer" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "lint", kind: "next" },
+        { from: "lint", to: "review", kind: "next" },
+        { from: "review", to: "out", kind: "next" },
+        { from: "review", to: "build", kind: "return", limit: 2 },
+      ],
+    };
+    const run = play(checks);
+    run.finish("build#1");
+    assert.include(run.last.opened[0]?.question ?? "", "covers every later run of this step");
+    assert.include(run.last.opened[0]?.question ?? "", 'can differ in each run: ["Build"]');
+    run.apply({ type: "decision", key: "lint#1", approve: true });
+    run.finish("lint#1");
+    run.finish("review#1", { returnTo: "build" });
+    run.finish("build#2");
+    assert.deepStrictEqual(run.last.opened, []);
+    assert.strictEqual(run.step("lint#2")?.status, "pending");
+    const shown = teamFlowProgress(run.state, "run:1").steps;
+    assert.isDefined(shown.find((entry) => entry.key === "lint#1")?.runtimeRequestId);
+    assert.isUndefined(shown.find((entry) => entry.key === "lint#2")?.runtimeRequestId);
+    // A failed attempt retries on the same approval.
+    run.start("lint#2");
+    run.apply({
+      type: "finished",
+      key: "lint#2",
+      turnId: run.step("lint#2")!.turnId!,
+      outcome: { ok: false, error: "Exit 1." },
+    });
+    run.apply({ type: "control", action: "retry", key: "lint#2" });
+    assert.strictEqual(run.step("lint#3")?.status, "pending");
+
+    const inside = play({
+      ...checks,
+      entry: "s",
+      nodes: [
+        { id: "s", name: "Start", kind: "start" },
+        { id: "part", name: "Part", kind: "subflow", subflowId: "checks" },
+        { id: "gate", name: "Gate", kind: "agent", agentId: "reviewer" },
+        { id: "o", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "s", to: "part", kind: "next" },
+        { from: "part", to: "gate", kind: "next" },
+        { from: "gate", to: "o", kind: "next" },
+        { from: "gate", to: "part", kind: "return", limit: 1 },
+      ],
+      subflows: [{ ...checks, id: "checks" }],
+    });
+    inside.finish("part#1/build#1");
+    inside.apply({ type: "decision", key: "part#1/lint#1", approve: true });
+    inside.finish("part#1/lint#1");
+    inside.finish("part#1/review#1");
+    inside.finish("gate#1", { returnTo: "part" });
+    inside.finish("part#2/build#1");
+    assert.strictEqual(inside.step("part#2/lint#1")?.status, "waiting-approval");
+  });
+
   it("holds a script a restart interrupted while the run was paused", () => {
     const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
     const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });
@@ -2369,6 +2743,320 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
   });
 });
 
+/** Plays one graph through the reducer: `finish` starts a step that waits and ends its turn. */
+const play = (graph: TeamFlow, request = "Ship it.") => {
+  type Applied = Extract<ReturnType<typeof applyTeamFlowInput>, { ok: true }>;
+  type Outcome = Extract<
+    Parameters<typeof applyTeamFlowInput>[1],
+    { readonly type: "finished" }
+  >["outcome"];
+  const now = "2026-12-15T00:00:00.000Z";
+  let last: Applied | undefined;
+  let turns = 0;
+  const apply = (input: Parameters<typeof applyTeamFlowInput>[1]) => {
+    const next = applyTeamFlowInput(
+      last?.state ?? teamFlowAccepted({ flowId: "play", version: 1, now }),
+      input,
+      now,
+    );
+    if (!next.ok) throw new Error(`Refused ${input.type}: ${next.reason}`);
+    last = next;
+    return next;
+  };
+  apply({ type: "begin", graph, request, agentThreads: [] });
+  const step = (key: string) => last!.state.steps.find((candidate) => candidate.key === key);
+  const start = (key: string) => {
+    turns += 1;
+    const threaded = teamFlowStepExecution(graph, step(key)!) === "thread";
+    return apply({
+      type: "launched",
+      key,
+      ...(threaded ? { threadId: step(key)?.threadId ?? ThreadId.make(`thread:${key}`) } : {}),
+      turnId: RunId.make(`turn:${turns}`),
+    });
+  };
+  return {
+    apply,
+    step,
+    start,
+    get last() {
+      return last!;
+    },
+    get state() {
+      return last!.state;
+    },
+    /** The steps that wait to start or still run. */
+    get busy() {
+      return last!.state.steps
+        .filter(
+          (candidate) =>
+            candidate.current && (candidate.status === "pending" || candidate.status === "running"),
+        )
+        .map((candidate) => candidate.key);
+    },
+    used: (from: string, to: string) =>
+      last!.state.edges.find((edge) => edge.from === from && edge.to === to)?.used ?? 0,
+    finish: (key: string, outcome: Partial<Extract<Outcome, { ok: true }>> = {}) => {
+      if (step(key)?.status === "pending") start(key);
+      return apply({
+        type: "finished",
+        key,
+        turnId: step(key)!.turnId!,
+        outcome: { ok: true, result: `${key} done`, ...outcome },
+      });
+    },
+  };
+};
+
+describe("applyTeamFlowInput texts between steps", () => {
+  it("shows where a long text was cut and shares the room of a join evenly", () => {
+    const long = (name: string) => `${name}-HEAD ${"x".repeat(60_000)} ${name}-TAIL`;
+    const run = play({
+      ...forkJoin,
+      nodes: forkJoin.nodes.map((node) =>
+        node.id === "review" ? { id: "review", name: "Gate", kind: "approval" as const } : node,
+      ),
+    });
+    run.finish("build#1", { result: long("BUILD") });
+    const kept = run.step("build#1")!.result!;
+    assert.isAtMost(kept.length, 32_000);
+    assert.match(
+      kept,
+      /^BUILD-HEAD .*\[… \d+ characters were cut here: .*32000 …\].* BUILD-TAIL$/s,
+    );
+    run.finish("test#1", { result: long("TEST") });
+    const { ended } = run.apply({
+      type: "decision",
+      key: "review#1",
+      approve: true,
+      note: "Go.",
+    });
+    const work = ended?.status === "completed" ? ended.output : "";
+    assert.isAtMost(work.length, 32_000);
+    for (const part of ["BUILD-HEAD", "BUILD-TAIL", "TEST-HEAD", "TEST-TAIL", "Approved: Go."])
+      assert.include(work, part);
+  });
+});
+
+/** Two reviewers check one build at the same time; each may send it back. */
+const reviewed: TeamFlow = {
+  name: "Reviewed",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+    { id: "left", name: "Left", kind: "agent", agentId: "reviewer" },
+    { id: "right", name: "Right", kind: "agent", agentId: "tester" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "left", kind: "next" },
+    { from: "build", to: "right", kind: "next" },
+    { from: "left", to: "out", kind: "next" },
+    { from: "right", to: "out", kind: "next" },
+    { from: "left", to: "build", kind: "return", limit: 2 },
+    { from: "right", to: "build", kind: "return", limit: 2 },
+  ],
+};
+
+describe("applyTeamFlowInput sending work back beside other work", () => {
+  it.each([
+    { name: "two returners", back: ["left", "right"] },
+    { name: "one returner and a clean sibling", back: ["left"] },
+  ])("waits for every parallel step, whatever order they finish in: $name", ({ back }) => {
+    const orders = [
+      ["left", "right"],
+      ["right", "left"],
+    ].map((order) => {
+      const run = play(reviewed);
+      run.finish("build#1");
+      for (const id of order) run.start(`${id}#1`);
+      for (const [index, id] of order.entries()) {
+        run.finish(`${id}#1`, {
+          result: `${id} findings`,
+          ...(back.includes(id) ? { returnTo: "build" } : {}),
+        });
+        if (index === 0) {
+          assert.deepStrictEqual(run.busy, [`${order[1]}#1`], "the other goes on undisturbed");
+          assert.isUndefined(run.state.pendingStops);
+        }
+      }
+      assert.deepStrictEqual(run.busy, ["build#2"]);
+      return {
+        feedback: run.step("build#2")!.feedback,
+        edges: [run.used("left", "build"), run.used("right", "build")],
+        launches: run.state.launches,
+      };
+    });
+    assert.deepStrictEqual(orders[0], orders[1]);
+    assert.deepStrictEqual(orders[0], {
+      feedback:
+        back.length === 1
+          ? "Left sent the work back:\n\nleft findings"
+          : "2 steps sent the work back:\n\n## Left\n\nleft findings\n\n## Right\n\nright findings",
+      edges: back.length === 1 ? [1, 0] : [1, 1],
+      launches: 4,
+    });
+  });
+
+  it("waits for a failed sibling until a person moves it on", () => {
+    const run = play(reviewed);
+    run.finish("build#1");
+    run.start("right#1");
+    run.finish("left#1", { result: "fix A", returnTo: "build" });
+    run.apply({
+      type: "finished",
+      key: "right#1",
+      turnId: run.step("right#1")!.turnId!,
+      outcome: { ok: false, error: "Died." },
+    });
+    assert.strictEqual(run.state.status, "paused");
+    assert.deepStrictEqual(run.busy, []);
+    run.apply({ type: "control", action: "retry", key: "right#1" });
+    assert.deepStrictEqual(run.busy, ["right#2"]);
+    run.finish("right#2", { result: "fix B", returnTo: "build" });
+    assert.include(run.step("build#2")!.feedback!, "fix A");
+    assert.include(run.step("build#2")!.feedback!, "fix B");
+  });
+
+  it("drops a late result of a replaced attempt", () => {
+    const run = play(reviewed);
+    run.finish("build#1");
+    run.start("right#1");
+    const turnId = run.step("right#1")!.turnId!;
+    run.finish("right#1", { returnTo: "build" });
+    run.finish("left#1");
+    const late = applyTeamFlowInput(
+      run.state,
+      { type: "finished", key: "right#1", turnId, outcome: { ok: true, result: "late" } },
+      "2026-12-15T00:00:09.000Z",
+    );
+    assert.isFalse(late.ok);
+  });
+
+  it("reworks the earliest target once and names where each result was sent", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        ...reviewed.nodes.slice(0, 2),
+        { id: "polish", name: "Polish", kind: "agent", agentId: "builder" },
+        ...reviewed.nodes.slice(2),
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "polish", kind: "next" },
+        { from: "polish", to: "left", kind: "next" },
+        { from: "polish", to: "right", kind: "next" },
+        { from: "left", to: "out", kind: "next" },
+        { from: "right", to: "out", kind: "next" },
+        { from: "left", to: "polish", kind: "return", limit: 1 },
+        { from: "right", to: "build", kind: "return", limit: 1 },
+      ],
+    });
+    run.finish("build#1");
+    run.finish("polish#1");
+    run.finish("left#1", { result: "typo", returnTo: "polish" });
+    run.finish("right#1", { result: "wrong API", returnTo: "build" });
+    assert.deepStrictEqual(run.busy, ["build#2"]);
+    const feedback = run.step("build#2")!.feedback!;
+    assert.include(feedback, '## Left (sent back to "Polish")\n\ntypo');
+    assert.include(feedback, '## Right (sent back to "Build")\n\nwrong API');
+  });
+
+  it("reworks unrelated branches apart, without waiting for each other", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        ...reviewed.nodes.slice(0, 1),
+        ...["a", "b"].flatMap((id) => [
+          { id, name: id, kind: "agent" as const, agentId: "builder" },
+          { id: `${id}check`, name: `${id}check`, kind: "agent" as const, agentId: "reviewer" },
+        ]),
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: ["a", "b"].flatMap((id) => [
+        { from: "start", to: id, kind: "next" as const },
+        { from: id, to: `${id}check`, kind: "next" as const },
+        { from: `${id}check`, to: "out", kind: "next" as const },
+        { from: `${id}check`, to: id, kind: "return" as const, limit: 1 },
+      ]),
+    });
+    run.finish("a#1");
+    run.finish("acheck#1", { returnTo: "a" });
+    assert.deepStrictEqual(run.busy, ["b#1", "a#2"]);
+  });
+
+  it("gives a loop its full limit again on each lap of the loop around it, not the reverse", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "plan", name: "Plan", kind: "agent", agentId: "builder" },
+        { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+        { id: "check", name: "Check", kind: "agent", agentId: "tester" },
+        { id: "judge", name: "Judge", kind: "agent", agentId: "reviewer" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "plan", kind: "next" },
+        { from: "plan", to: "build", kind: "next" },
+        { from: "build", to: "check", kind: "next" },
+        { from: "check", to: "judge", kind: "next" },
+        { from: "judge", to: "out", kind: "next" },
+        { from: "check", to: "build", kind: "return", limit: 1 },
+        { from: "judge", to: "plan", kind: "return", limit: 1 },
+        { from: "check", to: "plan", kind: "return", limit: 2 },
+      ],
+    });
+    run.finish("plan#1");
+    run.finish("build#1");
+    run.finish("check#1", { returnTo: "build" });
+    run.finish("build#2");
+    assert.strictEqual(run.used("check", "build"), 1);
+    run.finish("check#2");
+    run.finish("judge#1", { returnTo: "plan" });
+    assert.deepStrictEqual(
+      [run.used("check", "build"), run.used("judge", "plan")],
+      [0, 1],
+      "the inner loop starts over, the one that went round is counted",
+    );
+    run.finish("plan#2");
+    run.finish("build#3");
+    run.finish("check#3", { returnTo: "plan" });
+    assert.deepStrictEqual(
+      [run.used("check", "plan"), run.used("judge", "plan")],
+      [1, 1],
+      "a shorter loop does not reset the longer one around it",
+    );
+  });
+
+  it("tells the next steps when a person went on past an exhausted limit", () => {
+    const run = play({
+      ...forkJoin,
+      nodes: [...forkJoin.nodes, { id: "write", name: "Write", kind: "agent", agentId: "builder" }],
+      edges: [
+        ...forkJoin.edges.filter((edge) => edge.to !== "out"),
+        { from: "review", to: "write", kind: "next" },
+        { from: "write", to: "out", kind: "next" },
+      ],
+    });
+    run.finish("build#1");
+    run.finish("test#1");
+    run.finish("review#1", { returnTo: "build" });
+    run.finish("build#2");
+    run.finish("review#2", { result: "Still wrong.", returnTo: "build" });
+    assert.strictEqual(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    const inputs = teamFlowStepInputs(run.state, run.step("write#1")!);
+    assert.isTrue(inputs.ok);
+    if (!inputs.ok) return;
+    assert.strictEqual(inputs.inputs[0]!.result, "Still wrong.");
+    assert.include(inputs.inputs[0]!.note ?? "", "asked for another round");
+  });
+});
+
 /** What the WebSocket route does with a person's command, with `person` from their session. */
 const intakeFor = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -2408,4 +3096,298 @@ const intakeFor = Effect.gen(function* () {
           },
       { managesProviders: true, operatesTerminal, ...(person === undefined ? {} : { person }) },
     ).pipe(Effect.provideService(ThreadManagement.ThreadManagementService, threads));
+});
+
+/** Build says whether tests are needed; the review's verdict sends work back; a router reads both. */
+const verdicts: TeamFlow = {
+  name: "Verdicts",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    {
+      id: "build",
+      name: "Build",
+      kind: "agent",
+      agentId: "builder",
+      fields: [{ name: "needsTests", values: ["yes", "no"] }],
+    },
+    {
+      id: "review",
+      name: "Review",
+      kind: "agent",
+      agentId: "reviewer",
+      fields: [
+        { name: "verdict", values: ["pass", "fail"], description: "Fail what is broken." },
+        { name: "why" },
+      ],
+    },
+    { id: "test", name: "Test", kind: "agent", agentId: "tester" },
+    { id: "pick", name: "Pick", kind: "router" },
+    { id: "long", name: "Long", kind: "output" },
+    { id: "short", name: "Short", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "review", kind: "next" },
+    { from: "build", to: "test", kind: "next", match: { field: "needsTests", equals: "YES" } },
+    {
+      from: "review",
+      to: "build",
+      kind: "return",
+      limit: 1,
+      match: { field: "verdict", equals: "fail" },
+    },
+    { from: "review", to: "pick", kind: "next" },
+    { from: "test", to: "pick", kind: "next" },
+    {
+      from: "pick",
+      to: "long",
+      kind: "next",
+      when: "Tested",
+      match: { step: "build", field: "needsTests", equals: "yes" },
+    },
+    { from: "pick", to: "short", kind: "next", when: "Otherwise" },
+  ],
+};
+
+/** Build may hand a question to a subflow of two steps, or ask the expert inside it. */
+const calling: TeamFlow = {
+  name: "Calls",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+    { id: "study", name: "Study", kind: "subflow", subflowId: "research" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "out", kind: "next" },
+    { from: "build", to: "study", kind: "consult", limit: 2 },
+  ],
+  subflows: [
+    {
+      id: "research",
+      name: "Research",
+      entry: "s",
+      nodes: [
+        { id: "s", name: "Start", kind: "start" },
+        { id: "find", name: "Find", kind: "agent", agentId: "tester" },
+        { id: "ask", name: "Expert", kind: "agent", agentId: "reviewer" },
+        { id: "o", name: "Done", kind: "output" },
+      ],
+      edges: [
+        { from: "s", to: "find", kind: "next" },
+        { from: "find", to: "o", kind: "next" },
+        { from: "find", to: "ask", kind: "consult", limit: 1 },
+      ],
+    },
+  ],
+};
+
+describe("applyTeamFlowInput with a called subflow", () => {
+  const find = "study#1/find#1";
+  const ask = "study#1/ask#1";
+  const called = () => {
+    const run = play(calling);
+    run.finish("build#1", { call: { to: "study", question: "Which parser?" } });
+    return run;
+  };
+
+  it("runs the subflow on the question and hands its output back to the caller", () => {
+    const run = called();
+    assert.equal(run.step("build#1")?.waitingOn, "study#1");
+    assert.deepEqual(run.busy, ["build#1", "study#1", find]);
+    assert.deepEqual(teamFlowStepInputs(run.state, run.step(find)!), {
+      ok: true,
+      inputs: [{ name: "Build asks this", result: "Which parser?" }],
+    });
+    run.finish(find, { result: "The small one." });
+    assert.equal(run.step("study#1")?.status, "completed");
+    assert.include(run.step("build#1")?.resume ?? "", "Study answered:\n\nThe small one.");
+    assert.deepEqual(run.busy, ["build#1"]);
+    run.finish("build#1");
+    assert.equal(run.last.ended?.status, "completed");
+    assert.equal(run.used("build", "study"), 1);
+  });
+
+  it("pauses on a failure inside, and a retry there still answers the caller", () => {
+    const run = called();
+    run.start(find);
+    run.apply({
+      type: "finished",
+      key: find,
+      turnId: run.step(find)!.turnId!,
+      outcome: { ok: false, error: "Died." },
+    });
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "retry", key: find });
+    run.finish("study#1/find#2", { result: "Second try." });
+    assert.include(run.step("build#1")?.resume ?? "", "Second try.");
+  });
+
+  it("stops everything inside, calls included, when the caller is stopped", () => {
+    const run = called();
+    run.finish(find, { call: { to: "ask", question: "Sure?" } });
+    run.start(ask);
+    run.apply({ type: "settle" });
+    for (const key of ["build#1", "study#1", find, ask])
+      assert.equal(run.step(key)?.status, "cancelled", key);
+    assert.include(run.state.pendingStops ?? [], ask);
+  });
+});
+
+describe("applyTeamFlowInput with a token budget", () => {
+  it("pauses before more work once the tokens are used, and each Resume allows one more budget", () => {
+    const run = play({ ...forkJoin, budget: { tokens: 100 } });
+    run.start("test#1");
+    run.finish("build#1", { tokens: 110, usage: { inputTokens: 90, outputTokens: 20 } });
+    assert.equal(run.state.status, "running", "work under way goes on");
+    run.finish("test#1", { tokens: 10 });
+    assert.equal(run.state.status, "paused");
+    assert.equal(run.step("review#1")?.status, "pending");
+    assert.deepStrictEqual(teamFlowStepsToLaunch(run.state), []);
+    assert.include(run.last.budget?.notice ?? "", "used 120 tokens");
+    run.apply({ type: "control", action: "resume" });
+    assert.equal(run.state.status, "running");
+    assert.isUndefined(run.last.budget);
+    run.finish("review#1", { tokens: 99, returnTo: "build" });
+    assert.equal(run.state.status, "running", "219 of the 220 the Resume allowed");
+    run.finish("build#2", { tokens: 1 });
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    run.finish("review#2", { tokens: 500 });
+    assert.equal(run.last.ended?.status, "completed", "nothing is left to pause for");
+  });
+});
+
+describe("applyTeamFlowInput with fields and conditions", () => {
+  const pass = { fields: { verdict: "pass", why: "clean" } };
+
+  it("runs a conditional branch only when its field says so, and the join waits for what ran", () => {
+    const tested = play(verdicts);
+    tested.finish("build#1", { fields: { needsTests: " Yes " } });
+    assert.deepEqual(tested.step("build#1")?.fields, { needsTests: "yes" });
+    assert.deepEqual(tested.busy, ["review#1", "test#1"]);
+    const inputs = teamFlowStepInputs(tested.state, tested.step("review#1")!);
+    assert.deepEqual(inputs, {
+      ok: true,
+      inputs: [{ name: "Build", result: "build#1 done", fields: { needsTests: "yes" } }],
+    });
+    tested.finish("review#1", pass);
+    assert.isUndefined(tested.step("pick#1"));
+    const launches = tested.state.launches;
+    tested.finish("test#1");
+    assert.equal(tested.step("pick#1")?.branch, "Tested");
+    assert.equal(tested.state.launches, launches, "the router started no turn");
+    assert.equal(tested.step("short#1")?.status, "skipped");
+    const { ended } = tested.last;
+    assert.equal(ended?.status, "completed");
+    for (const part of ["review#1 done", "verdict: pass", "test#1 done"])
+      assert.include(ended?.status === "completed" ? ended.output : "", part);
+
+    const plain = play(verdicts);
+    plain.finish("build#1", { fields: { needsTests: "no" } });
+    assert.equal(plain.step("test#1")?.status, "skipped");
+    plain.finish("review#1", pass);
+    assert.equal(plain.step("pick#1")?.branch, "Otherwise");
+    assert.equal(plain.last.ended?.status, "completed");
+  });
+
+  it("sends work back by the field, waits for the branch beside it, and pauses at the limit", () => {
+    const run = play(verdicts);
+    run.finish("build#1", { fields: { needsTests: "yes" } });
+    run.finish("review#1", { fields: { verdict: "FAIL", why: "broken" } });
+    assert.equal(run.step("review#1")?.returningTo, "build");
+    assert.deepEqual(run.busy, ["test#1"]);
+    run.finish("test#1");
+    assert.deepEqual(run.busy, ["build#2"]);
+    assert.include(run.step("build#2")?.feedback ?? "", "review#1 done");
+    run.finish("build#2", { fields: { needsTests: "no" } });
+    run.finish("review#2", { fields: { verdict: "fail", why: "still" } });
+    assert.equal(run.step("review#2")?.status, "exhausted");
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    assert.isTrue(run.step("review#2")?.returnOverridden);
+    assert.equal(run.step("pick#1")?.branch, "Otherwise");
+    assert.equal(run.last.ended?.status, "completed");
+  });
+
+  it("holds a step whose fields are missing or not allowed, and shows where a value was cut", () => {
+    for (const fields of [undefined, {}, { needsTests: "" }, { needsTests: "maybe" }]) {
+      const run = play(verdicts);
+      run.finish("build#1", fields === undefined ? {} : { fields });
+      assert.equal(run.step("build#1")?.status, "failed");
+      assert.include(run.step("build#1")?.error ?? "", "needsTests");
+      assert.deepEqual(run.busy, []);
+      run.apply({ type: "control", action: "retry", key: "build#1" });
+      assert.deepEqual(run.busy, ["build#2"]);
+    }
+    const run = play(verdicts);
+    run.finish("build#1", { fields: { needsTests: "no" } });
+    run.start("review#1");
+    run.finish("review#1", { fields: { verdict: "pass", why: "w".repeat(500) } });
+    const why = run.last.state.steps.find((step) => step.key === "review#1")?.fields?.why ?? "";
+    assert.lengthOf(why, 200);
+    assert.isTrue(why.endsWith("…"));
+  });
+
+  it("asks for the fields as data, and for a send-back only when the agent decides it", () => {
+    const review = { scope: [], nodeId: "review" };
+    const schema = teamFlowStepOutputSchema(verdicts, review);
+    assert.deepEqual(schema.required, ["result", "fields"]);
+    assert.notProperty(schema.properties, "returnTo");
+    assert.deepInclude((schema.properties as Record<string, object>).fields, {
+      required: ["verdict", "why"],
+      additionalProperties: false,
+    });
+    assert.deepEqual(teamFlowTextStepOutputSchema(verdicts, review)?.required, [
+      "result",
+      "fields",
+    ]);
+    assert.deepEqual(
+      teamFlowStepOutcome({ result: "Ok", fields: { verdict: "pass", why: 3, deep: {} } }, ""),
+      { ok: true, result: "Ok", fields: { verdict: "pass", why: "3" } },
+    );
+  });
+
+  it("reads the user's message: a command is its whole first word", () => {
+    const routed = (request: "command" | "starts-with" | "contains", text: string): TeamFlow => ({
+      name: "Commands",
+      agents,
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "pick", name: "Pick", kind: "router" },
+        { id: "yes", name: "Yes", kind: "agent", agentId: "builder" },
+        { id: "no", name: "No", kind: "agent", agentId: "builder" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "pick", kind: "next" },
+        { from: "pick", to: "yes", kind: "next", when: "Yes", match: { request, text } },
+        { from: "pick", to: "no", kind: "next", when: "No" },
+        { from: "yes", to: "out", kind: "next" },
+        { from: "no", to: "out", kind: "next" },
+      ],
+    });
+    for (const [graph, request, taken] of [
+      [routed("command", "test"), "  TEST the parser", "yes#1"],
+      [routed("command", "test"), "testing the parser", "no#1"],
+      [routed("starts-with", "test"), "testing the parser", "yes#1"],
+      [routed("contains", "Parser"), "testing the parser", "yes#1"],
+      [routed("contains", "lexer"), "testing the parser", "no#1"],
+    ] as const) {
+      const run = play(graph, request);
+      assert.deepEqual(run.busy, [taken], request);
+      const read = teamFlowStepInputs(run.state, run.step(taken)!);
+      assert.deepEqual(
+        read,
+        { ok: true, inputs: [] },
+        "a router with nothing to hand on is silent",
+      );
+    }
+  });
 });

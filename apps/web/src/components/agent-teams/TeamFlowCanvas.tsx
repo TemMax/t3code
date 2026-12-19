@@ -3,6 +3,7 @@ import {
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowEdge,
+  type TeamFlowMatch,
   type TeamFlowNode,
   type TeamFlowPosition,
   type TeamFlowProgress,
@@ -179,18 +180,33 @@ function edgeShape(
   to: TeamFlowNode,
   positions: ReadonlyMap<string, TeamFlowPosition>,
   index: number,
+  nodes: ReadonlyArray<TeamFlowNode>,
 ): EdgeShape {
   const a = center(from, positions);
   const b = center(to, positions);
   const sa = nodeSize(from);
   const sb = nodeSize(to);
   if (edge.kind === "return") {
-    const out = Math.max(a.x + sa.width / 2, b.x + sb.width / 2) + 56 + (index % 3) * 14;
+    // Pass to the right of every step in between, which would hide the line and its label.
+    const passed = nodes.flatMap((node) => {
+      const { x, y } = center(node, positions);
+      return y >= Math.min(a.y, b.y) && y <= Math.max(a.y, b.y)
+        ? [x + nodeSize(node).width / 2]
+        : [];
+    });
+    const edgeOf = Math.max(a.x + sa.width / 2, b.x + sb.width / 2);
+    const wide = Math.max(...passed) > edgeOf;
+    // The curve reaches only three quarters of the way to its control points.
+    const out =
+      (wide ? edgeOf + ((Math.max(...passed) - edgeOf) * 4) / 3 : edgeOf) + 56 + (index % 3) * 14;
     const start = { x: a.x + sa.width / 2, y: a.y };
     const end = { x: b.x + sb.width / 2, y: b.y };
     return {
       path: `M${start.x} ${start.y} C${out} ${start.y},${out} ${end.y},${end.x + 4} ${end.y}`,
-      labelAt: { x: out - 14, y: (start.y + end.y) / 2 },
+      labelAt: {
+        x: wide ? Math.max(...passed) + 64 : out - 14,
+        y: (start.y + end.y) / 2,
+      },
     };
   }
   if (edge.kind === "consult" || edge.kind === "delegate") {
@@ -209,7 +225,9 @@ function edgeShape(
     const mid = (start.y + end.y) / 2;
     return {
       path: `M${start.x} ${start.y} C${start.x} ${mid},${end.x} ${mid},${end.x} ${end.y}`,
-      labelAt: { x: (start.x + end.x) / 2, y: mid },
+      // Past other layers, the middle may lie under a step; the gap above the target never does.
+      labelAt:
+        end.y - start.y > 160 ? { x: end.x, y: end.y - 34 } : { x: (start.x + end.x) / 2, y: mid },
     };
   }
   // A step placed above the one before it: loop around beside both.
@@ -258,6 +276,25 @@ export function useTeamFlowStepStatusText() {
         return gt({ context: "team step status" })`Skipped`;
       case "pending":
         return gt({ context: "team step status" })`Not yet`;
+    }
+  };
+}
+
+/** A connection's condition in one line, such as `verdict = fail`. */
+export function useTeamFlowMatchText() {
+  const gt = useGT();
+  return (match: TeamFlowMatch, nodes: ReadonlyArray<TeamFlowNode>) => {
+    if ("field" in match) {
+      const step = nodes.find((node) => node.id === match.step)?.name ?? match.step;
+      return `${step === undefined ? "" : `${step}: `}${match.field} = ${match.equals}`;
+    }
+    switch (match.request) {
+      case "command":
+        return gt`message is ${{ text: match.text }}`;
+      case "starts-with":
+        return gt`message starts with ${{ text: match.text }}`;
+      case "contains":
+        return gt`message contains ${{ text: match.text }}`;
     }
   };
 }
@@ -349,6 +386,12 @@ export function TeamFlowCanvas({
       maxX = Math.max(maxX, at.x + width / 2 + (hasReturnFrom(node.id) ? 80 : 0));
       minY = Math.min(minY, at.y - height / 2);
       maxY = Math.max(maxY, at.y + height / 2);
+    }
+    for (const [index, edge] of (scope?.edges ?? []).entries()) {
+      const from = nodes.find((node) => node.id === edge.from);
+      const to = nodes.find((node) => node.id === edge.to);
+      if (edge.kind !== "return" || from === undefined || to === undefined) continue;
+      maxX = Math.max(maxX, edgeShape(edge, from, to, positions, index, nodes).labelAt.x + 60);
     }
     if (!Number.isFinite(minX)) return { minX: -100, minY: -50, maxX: 100, maxY: 50 };
     return { minX, minY, maxX, maxY };
@@ -492,6 +535,7 @@ export function TeamFlowCanvas({
     }
   };
   const statusText = useTeamFlowStepStatusText();
+  const matchText = useTeamFlowMatchText();
 
   const markText = (mark: NodeMark) =>
     mark === "added"
@@ -518,7 +562,10 @@ export function TeamFlowCanvas({
       case "output":
         return gt`Result`;
       case "script":
+        if (node.script?.approval === "run") return gt`${{ file: node.script.path }} · asks once`;
         return node.script?.path ?? gt`No file chosen`;
+      case "router":
+        return gt`Chosen by conditions`;
       default:
         return gt`No agent`;
     }
@@ -616,7 +663,7 @@ export function TeamFlowCanvas({
             const from = nodeById.get(edge.from);
             const to = nodeById.get(edge.to);
             if (from === undefined || to === undefined) return null;
-            const shape = edgeShape(edge, from, to, livePositions, index);
+            const shape = edgeShape(edge, from, to, livePositions, index, nodes);
             const mark = marks?.edges.get(edgeKey(edge));
             const used = usesByEdge.get(edgeKey(edge)) ?? 0;
             const ran =
@@ -684,14 +731,20 @@ export function TeamFlowCanvas({
           const from = nodeById.get(edge.from);
           const to = nodeById.get(edge.to);
           if (from === undefined || to === undefined) return null;
-          const shape = edgeShape(edge, from, to, livePositions, index);
+          const shape = edgeShape(edge, from, to, livePositions, index, nodes);
           const used = usesByEdge.get(edgeKey(edge));
+          const condition = [
+            edge.when,
+            edge.match === undefined ? undefined : matchText(edge.match, nodes),
+          ]
+            .filter((part) => part !== undefined)
+            .join(" · ");
           const text =
             edge.kind === "return"
-              ? `${edge.when === undefined ? "" : `${edge.when} `}×${used === undefined ? "" : `${used}/`}${edge.limit ?? 1}`
+              ? `${condition === "" ? "" : `${condition} `}×${used === undefined ? "" : `${used}/`}${edge.limit ?? 1}`
               : edge.kind === "consult" || edge.kind === "delegate"
                 ? `×${used === undefined ? "" : `${used}/`}${edge.limit ?? 1}`
-                : (edge.when ?? "");
+                : condition;
           const name = gt`Connection from ${{ from: from.name }} to ${{ to: to.name }}`;
           const Icon =
             edge.kind === "return"
@@ -722,7 +775,7 @@ export function TeamFlowCanvas({
               onClick={() => onSelectEdge?.(index)}
             >
               {Icon === null ? null : <Icon aria-hidden className="size-3" />}
-              {text === "" ? null : <span>{text}</span>}
+              {text === "" ? null : <span className="max-w-52 truncate">{text}</span>}
             </button>
           );
         })}

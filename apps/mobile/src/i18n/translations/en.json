@@ -3932,6 +3932,7 @@
   "00c7d74fcc606d43": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
   "92c2bd8b839ab9ac": "Decline",
   "6f3ea8e2e3a2a640": "Approve",
+  "9cc79076d0f60a9e": "Allow for this team run",
   "08ec300a9553a6a1": "Run script once",
   "47e42d183b693f86": "Allow once",
   "24f078c46b1fd531": "Allow session",
@@ -3950,6 +3951,7 @@
     ],
     " The text ends with:"
   ],
+  "019c241d98bbbbca": "Approving runs this executable on the machine that runs T3 Code, now and each later time this step runs in this team run, with exactly the arguments above and only while its file still has the SHA-256 above. It does not ask again.",
   "65efc6d52bbea830": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
   "376041b0c1b9e1b4": "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
   "8c7cf7c903cf8f2d": "Note for the team (optional)",

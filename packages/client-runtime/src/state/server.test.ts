@@ -12,7 +12,7 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerLifecycleWelcomePayload,
   type ServerSelfUpdateOutcome,
-  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   type TeamFlowGetInput,
   type TeamFlowEditorSyncInput,
   type TeamFlowPublishInput,
@@ -1758,7 +1758,7 @@ describe("team flow format", () => {
         expect(sent).toEqual([
           [
             WS_METHODS.teamFlowsGet,
-            { id: "team", version: 1, formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION },
+            { id: "team", version: 1, formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION },
           ],
           [
             WS_METHODS.teamFlowsPublish,
@@ -1766,14 +1766,14 @@ describe("team flow format", () => {
               graph,
               id: "team",
               expectedVersion: 1,
-              formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
             },
           ],
           [
             WS_METHODS.teamFlowsEditorSync,
             {
               threadId: "editor-chat",
-              context: { graph, formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION },
+              context: { graph, formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION },
             },
           ],
         ]);

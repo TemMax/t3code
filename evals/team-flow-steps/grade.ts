@@ -19,6 +19,7 @@ import {
 } from "@t3tools/shared/teamFlowRuntime";
 import {
   teamFlowCompactPrompt,
+  teamFlowPromptHasRequest,
   teamFlowStepPrompt,
 } from "../../apps/server/src/orchestration-v2/teamFlowStepPrompt.ts";
 
@@ -29,6 +30,8 @@ export interface Expectation {
   readonly returnTo?: string;
   /** The branch a router must take. */
   readonly route?: string;
+  /** The values the step must submit for its declared fields. */
+  readonly fields?: Readonly<Record<string, string>>;
   /** A step with nothing to choose: its plain reply must be the answer and contain this. */
   readonly reply?: string;
   readonly exactReply?: string;
@@ -112,6 +115,7 @@ export function stepView(entry: StepCase) {
       node,
       transcript: undefined,
       resumes: !textOnly && step.resume !== undefined,
+      hasRequest: teamFlowPromptHasRequest(entry.graph, state, step, node, step.threadId),
       answer: schema === undefined ? "reply" : "submit",
       textOnly,
       handoff:
@@ -148,8 +152,13 @@ export function promptProblem(entry: StepCase): string | undefined {
     return `${step.key}: a text-only prompt offers a call it cannot make`;
   const properties = (schema?.properties ?? {}) as Record<
     string,
-    { enum?: unknown[]; properties?: { to?: { enum?: unknown[] } } }
+    { enum?: unknown[]; properties?: Record<string, { enum?: unknown[] }> }
   >;
+  for (const [name, field] of Object.entries(properties.fields?.properties ?? {})) {
+    const missing = (field.enum ?? []).find((value) => !prompt.includes(`"${String(value)}"`));
+    if (!prompt.includes(`\`${name}\``) || missing !== undefined)
+      return `${step.key}: the prompt does not explain the field "${name}"`;
+  }
   // A strict schema adds `null` for "none"; only node ids need naming.
   const ids = [
     ...(properties.consult?.properties?.to?.enum ?? []),
@@ -195,6 +204,12 @@ export const gradeSample = (
       pass: false,
       reason: `took route ${outcome.route ?? "none"}, wanted ${expected.route}`,
     };
+  for (const [name, value] of Object.entries(expected.fields ?? {}))
+    if (outcome.fields?.[name] !== value)
+      return {
+        pass: false,
+        reason: `field ${name} is ${outcome.fields?.[name] ?? "missing"}, wanted ${value}`,
+      };
   const called = outcome.call?.to ?? "none";
   const returned = outcome.returnTo ?? "none";
   if (expected.consult !== undefined && called !== expected.consult)

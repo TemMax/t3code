@@ -164,7 +164,14 @@ const scriptAuthority = ({
 }: TeamFlowNode) => JSON.stringify(rest);
 
 const edgeText = (edge: TeamFlowEdge) =>
-  JSON.stringify([edge.kind, edge.from, edge.to, edge.when ?? null, edge.limit ?? null]);
+  JSON.stringify([
+    edge.kind,
+    edge.from,
+    edge.to,
+    edge.when ?? null,
+    edge.limit ?? null,
+    edge.match ?? null,
+  ]);
 
 const scriptEdges = (scope: ExecutionScope, nodeId: string) =>
   scope.edges
