@@ -1215,8 +1215,13 @@ function teamFlowRunFormat(state: OrchestrationV2TeamFlowRunState) {
         (text) => text !== undefined && text.length > EARLIER_TEXT_MAX_CHARS,
       ),
   );
-  if (beyondEarlier) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
-  if (state.graph !== undefined) return teamFlowFormatVersion(state.graph);
+  const graphFormat =
+    state.graph === undefined ? TEAM_FLOW_FILE_FORMAT_VERSION : teamFlowFormatVersion(state.graph);
+  if (beyondEarlier)
+    return graphFormat === TEAM_FLOW_FILE_LEAN_FORMAT_VERSION
+      ? graphFormat
+      : TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
+  if (state.graph !== undefined) return graphFormat;
   return state.steps.some((step) => step.kind === "script")
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
     : TEAM_FLOW_FILE_FORMAT_VERSION;

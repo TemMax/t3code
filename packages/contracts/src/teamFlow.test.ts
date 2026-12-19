@@ -1382,6 +1382,19 @@ describe("readers of the first format", () => {
     expect(decodeOldRun(raw).teamFlowRun).toMatchObject({ status: "paused", steps: [], edges: [] });
     expect(decodeOldRun(raw).teamFlowRun).not.toHaveProperty("pendingStops");
     expect(decodeStored(raw).teamFlowRun).toEqual(state);
+
+    // A long step text alone needs format 3, but a lean agent in the graph still needs format 4.
+    const lean: OrchestrationV2TeamFlowRunState = {
+      ...state,
+      graph: {
+        ...starter(),
+        agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
+      },
+      steps: [{ ...state.steps[0]!, nodeId: "build", kind: "agent", result: "x".repeat(9_000) }],
+    };
+    const leanRaw = JSON.parse(JSON.stringify(encodeStored({ teamFlowRun: lean })));
+    expect(leanRaw.teamFlowRun.executionRun.format).toBe(TEAM_FLOW_FILE_LEAN_FORMAT_VERSION);
+    expect(decodeStored(leanRaw).teamFlowRun).toEqual(lean);
   });
 
   it("lets a client name its format to new servers and still reach older ones", () => {
