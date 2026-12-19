@@ -117,6 +117,7 @@ For each agent step, write its task and choose the context it receives.
 - **Only chosen results** gives the step the results you select. Choose steps that always finish before this one. For example, after parallel tests and review you can use both results. If a router can skip the tests, the editor asks you to remove that input before publishing.
 - **Compact** starts a fresh session from a summary of one earlier step's work. Pick that step under **Source step**. Any agent may have run it. The receiving model first summarizes the request, the source step's task and its inputs and result. This extra request runs without tools, the session history or the agents' private instructions.
 - **Continue from step** goes on in the session of an earlier step that the same full agent ran. Choose the most recent step in that session. For example, if Review continues Draft, then Publish should continue Review. Two branches of a router can both choose Draft because only one branch runs. If someone else uses the session before the step starts, the run stops and explains why.
+- A step that goes on in a session it already worked in isn't sent the request, its files or unchanged earlier results again. It is told what changed, such as the feedback of a send-back. Choose **A fresh session** when it should read everything anew.
 
 The source step must finish on every route before this one, like a chosen result.
 

@@ -13,6 +13,7 @@ import {
   teamFlowFieldsText,
   teamFlowNodeOf,
   teamFlowScope,
+  teamFlowStepInputKeys,
   teamFlowStepInputs,
 } from "@t3tools/shared/teamFlowRuntime";
 
@@ -153,7 +154,7 @@ const readsRequest = (step: OrchestrationV2TeamFlowStep, node: TeamFlowNode) =>
 
 /**
  * Whether the prompt of a step's turn in `thread`, a new one when undefined, carries the user's
- * message. A `conversation` session that got it from an earlier step of this run does not again.
+ * message. A session that got it from an earlier step of this run does not again.
  */
 export const teamFlowPromptHasRequest = (
   graph: TeamFlow,
@@ -165,14 +166,29 @@ export const teamFlowPromptHasRequest = (
   if (!readsRequest(step, node)) return false;
   if (thread === undefined) return true;
   if (step.threadId === thread && step.resume !== undefined) return false;
-  return !(
-    node.context === "conversation" &&
-    state.steps.some((other) => {
-      const before = other.threadId === thread ? teamFlowNodeOf(graph, other) : undefined;
-      return other.key !== step.key && before !== undefined && readsRequest(other, before);
-    })
-  );
+  return !state.steps.some((other) => {
+    const before = other.threadId === thread ? teamFlowNodeOf(graph, other) : undefined;
+    return other.key !== step.key && before !== undefined && readsRequest(other, before);
+  });
 };
+
+/** The step's completed earlier attempt in the thread this turn goes on in. */
+export const teamFlowEarlierAttempt = (
+  state: OrchestrationV2TeamFlowRunState,
+  step: OrchestrationV2TeamFlowStep,
+  thread: ThreadId | undefined,
+): OrchestrationV2TeamFlowStep | undefined =>
+  thread === undefined || step.callerKey !== undefined
+    ? undefined
+    : state.steps.findLast(
+        (other) =>
+          other.nodeId === step.nodeId &&
+          other.scope.join("/") === step.scope.join("/") &&
+          other.callerKey === undefined &&
+          other.key !== step.key &&
+          other.status === "completed" &&
+          other.threadId === thread,
+      );
 
 /** What a step's agent is told. Its instructions reach it apart from this, as private context. */
 export function teamFlowStepPrompt(input: {
@@ -199,6 +215,8 @@ export function teamFlowStepPrompt(input: {
   readonly unseenFiles?: ReadonlyArray<string>;
   /** A compact step's summary of the earlier step it goes on from, in place of its session. */
   readonly handoff?: { readonly from: string; readonly summary: string } | undefined;
+  /** The step's completed earlier attempt in the thread this turn goes on in. */
+  readonly earlier?: OrchestrationV2TeamFlowStep | undefined;
 }): string {
   const { graph, state, step, agent, node } = input;
   const textOnly = input.textOnly === true;
@@ -232,8 +250,9 @@ export function teamFlowStepPrompt(input: {
     );
     return lines.join("\n");
   }
+  const earlier = textOnly ? undefined : input.earlier;
   lines.push(
-    `You are "${agent.name}", doing the step "${node.name}" of the team flow "${graph.name}".`,
+    `You are "${agent.name}", doing the step "${node.name}" of the team flow "${graph.name}"${earlier === undefined ? "." : " again, in the session where you did it before."}`,
   );
   if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
   const owner = teamFlowScope(graph, step.scope)?.nodes.find(({ id }) => id === node.workspaceFrom);
@@ -259,13 +278,45 @@ export function teamFlowStepPrompt(input: {
     lines.push(input.handoff.summary);
   }
   const inputs = teamFlowStepInputs(state, step);
-  if (inputs.ok && inputs.inputs.length > 0) {
-    lines.push("", "Results of the steps before yours:");
-    for (const earlier of inputs.inputs) {
-      lines.push("", `## ${earlier.name}`, "", earlier.result);
-      if (earlier.fields !== undefined) lines.push("", teamFlowFieldsText(earlier.fields));
-      if (earlier.note !== undefined) lines.push("", `(${earlier.note})`);
+  if (inputs.ok) {
+    // Steps are only appended, and one starts after what it reads has settled: an attempt that
+    // stands before `earlier` gave it the same result.
+    const before = new Set(
+      earlier === undefined
+        ? []
+        : state.steps
+            .slice(
+              0,
+              state.steps.findIndex((other) => other.key === earlier.key),
+            )
+            .map((other) => other.key),
+    );
+    const keys = teamFlowStepInputKeys(state, step);
+    const changed: Array<(typeof inputs.inputs)[number]> = [];
+    const unchanged: string[] = [];
+    inputs.inputs.forEach((result, index) => {
+      const key = keys[index];
+      if (key !== undefined && before.has(key)) unchanged.push(`"${result.name}"`);
+      else changed.push(result);
+    });
+    if (changed.length > 0) {
+      lines.push(
+        "",
+        earlier === undefined
+          ? "Results of the steps before yours:"
+          : "Results of the steps before yours that changed since then:",
+      );
+      for (const result of changed) {
+        lines.push("", `## ${result.name}`, "", result.result);
+        if (result.fields !== undefined) lines.push("", teamFlowFieldsText(result.fields));
+        if (result.note !== undefined) lines.push("", `(${result.note})`);
+      }
     }
+    if (unchanged.length > 0)
+      lines.push(
+        "",
+        `Unchanged since then, as you were given them earlier in this session: the results of ${unchanged.join(", ")}.`,
+      );
   }
   if (step.feedback !== undefined) {
     lines.push("", "This step runs again because:", step.feedback);

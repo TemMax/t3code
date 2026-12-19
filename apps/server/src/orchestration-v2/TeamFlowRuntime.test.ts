@@ -32,6 +32,7 @@ import {
   teamFlowProgress,
   teamFlowSourceStep,
   teamFlowStepExecution,
+  teamFlowStepInputKeys,
   teamFlowStepInputs,
   teamFlowStepOutcome,
   teamFlowStepOutputSchema,
@@ -132,6 +133,27 @@ const forkJoin: TeamFlow = {
     { from: "start", to: "test", kind: "next" },
     { from: "build", to: "review", kind: "next" },
     { from: "test", to: "review", kind: "next" },
+    { from: "review", to: "out", kind: "next" },
+    { from: "review", to: "build", kind: "return", limit: 1 },
+  ],
+};
+
+/** A plan, a build and a review that may send the build back once. */
+const reworked: TeamFlow = {
+  name: "Rework",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "plan", name: "Plan", kind: "agent", agentId: "tester" },
+    { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+    { id: "review", name: "Review", kind: "agent", agentId: "reviewer" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "plan", kind: "next" },
+    { from: "plan", to: "build", kind: "next" },
+    { from: "build", to: "review", kind: "next" },
     { from: "review", to: "out", kind: "next" },
     { from: "review", to: "build", kind: "return", limit: 1 },
   ],
@@ -415,6 +437,19 @@ const readOld = Schema.decodeUnknownSync(OrchestrationV2TeamFlowRunState);
 
 const flows: Record<string, TeamFlow> = {
   ship: forkJoin,
+  reworked,
+  reworkedFresh: {
+    ...reworked,
+    nodes: reworked.nodes.map((node) =>
+      node.id === "build" ? { ...node, context: "fresh" } : node,
+    ),
+  },
+  shipContinued: {
+    ...forkJoin,
+    nodes: forkJoin.nodes.map((node) =>
+      node.id === "review" ? { ...node, context: "continue" } : node,
+    ),
+  },
   gated,
   consult: consulting,
   nested,
@@ -758,6 +793,8 @@ describe("TeamFlowRuntime", () => {
           "the rework goes on in its thread",
         );
         assert.include(rebuild.input.prompt, "Rename the flag.");
+        assert.notInclude(rebuild.input.prompt, "Ship v2.");
+        assert.include(rebuild.input.prompt, "again, in the session where you did it before.");
         assert.deepEqual(stepStatus(yield* readRun(threadId, runId)), {
           "start#1": "completed",
           "build#1": "completed",
@@ -801,6 +838,109 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(wire.teamFlowRun, "clients never get the private state");
         assert.equal(wire.teamFlow?.status, "completed");
         assert.lengthOf(script.started, 5);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("tells a reworked step only what changed in its session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const attachment: ChatAttachment = {
+          type: "image",
+          id: ChatAttachmentId.make("lead-00000000-0000-4000-8000-000000000002"),
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+        };
+        const { threadId, runId } = yield* send("delta", "reworked", "Ship v2.", {
+          attachments: [attachment],
+        });
+        yield* runtime.reconcile(threadId, runId);
+        yield* answer(script.started[0]!, { result: "Plan: three steps." });
+        yield* quiet.awaitIdle;
+        const build = script.started[1]!;
+        assert.include(build.input.prompt, "Ship v2.");
+        assert.include(build.input.prompt, "Plan: three steps.");
+        assert.deepStrictEqual(build.input.message?.attachments, [attachment]);
+        yield* answer(build, { result: "Built v2." });
+        yield* quiet.awaitIdle;
+        yield* answer(script.started[2]!, { result: "Rename the flag.", returnTo: "build" });
+        yield* quiet.awaitIdle;
+
+        const rebuild = script.started[3]!;
+        const { prompt } = rebuild.input;
+        assert.equal(rebuild.input.thread, build.turn.threadId);
+        assert.include(prompt, "Rename the flag.");
+        assert.include(prompt, "again, in the session where you did it before.");
+        assert.include(prompt, "The request is the one you were given earlier in this session.");
+        assert.notInclude(prompt, "Ship v2.");
+        assert.notInclude(prompt, "Plan: three steps.");
+        assert.include(
+          prompt,
+          'Unchanged since then, as you were given them earlier in this session: the results of "Plan".',
+        );
+        assert.notInclude(prompt, "Results of the steps before yours");
+        assert.isUndefined(rebuild.input.message);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("gives a continued step the redone result and names the untouched one", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("continued", "shipContinued", "Ship v2.");
+        yield* runtime.reconcile(threadId, runId);
+        const [build, test] = script.started;
+        yield* answer(build!, { result: "Built v2." });
+        yield* answer(test!, { result: "Tests pass." });
+        yield* quiet.awaitIdle;
+        const review = script.started[2]!;
+        yield* answer(review, { result: "Rename the flag.", returnTo: "build" });
+        yield* quiet.awaitIdle;
+        yield* answer(script.started[3]!, { result: "Built v2 with the new flag." });
+        yield* quiet.awaitIdle;
+
+        const rereview = script.started[4]!;
+        const { prompt } = rereview.input;
+        assert.equal(rereview.input.thread, review.turn.threadId);
+        assert.include(
+          prompt,
+          "Results of the steps before yours that changed since then:\n\n## Build\n\nBuilt v2 with the new flag.",
+        );
+        assert.notInclude(prompt, "Tests pass.");
+        assert.include(prompt, 'the results of "Test".');
+        assert.notInclude(prompt, "Ship v2.");
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("gives a fresh rework the full prompt again", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("anew", "reworkedFresh", "Ship v2.");
+        yield* runtime.reconcile(threadId, runId);
+        yield* answer(script.started[0]!, { result: "Plan: three steps." });
+        yield* quiet.awaitIdle;
+        yield* answer(script.started[1]!, { result: "Built v2." });
+        yield* quiet.awaitIdle;
+        yield* answer(script.started[2]!, { result: "Rename the flag.", returnTo: "build" });
+        yield* quiet.awaitIdle;
+
+        const rebuild = script.started[3]!;
+        assert.isUndefined(rebuild.input.thread);
+        assert.include(rebuild.input.prompt, "Ship v2.");
+        assert.include(rebuild.input.prompt, "Plan: three steps.");
+        assert.include(rebuild.input.prompt, "Rename the flag.");
+        assert.notInclude(rebuild.input.prompt, "in the session where you did it before");
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
@@ -2132,6 +2272,59 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
       },
     };
     assert.deepStrictEqual(teamFlowStepInputs(unchecked, lint), { ok: true, inputs: [] });
+  });
+
+  it("writes a result in full when its connection depends on another step", () => {
+    const run = toScript();
+    const state = {
+      ...run.state,
+      graph: {
+        ...reworked,
+        edges: [
+          { from: "plan", to: "review", kind: "next" as const },
+          {
+            from: "build",
+            to: "review",
+            kind: "next" as const,
+            match: { step: "start", field: "verdict", equals: "go" },
+          },
+        ],
+      },
+      steps: ["start", "plan", "build"].map((nodeId) => ({
+        ...step(run, "draft#1")!,
+        key: `${nodeId}#1`,
+        nodeId,
+        current: true,
+        result: nodeId,
+        fields: { verdict: "go" },
+      })),
+    };
+    const review = { scope: [], nodeId: "review" };
+    const inputs = teamFlowStepInputs(state, review);
+    assert.deepStrictEqual(inputs.ok && inputs.inputs.map((input) => input.name), [
+      "Plan",
+      "Build",
+    ]);
+    assert.deepStrictEqual(teamFlowStepInputKeys(state, review), ["plan#1", undefined]);
+    for (const graph of Object.values(flows)) {
+      const completed = {
+        ...run.state,
+        graph,
+        steps: graph.nodes.map((node) => ({
+          ...step(run, "draft#1")!,
+          key: `${node.id}#1`,
+          nodeId: node.id,
+          current: true,
+        })),
+      };
+      for (const candidate of completed.steps) {
+        const found = teamFlowStepInputs(completed, candidate);
+        assert.lengthOf(
+          teamFlowStepInputKeys(completed, candidate),
+          found.ok ? found.inputs.length : 0,
+        );
+      }
+    }
   });
 
   it("cancels the run when the person refuses the script", () => {
