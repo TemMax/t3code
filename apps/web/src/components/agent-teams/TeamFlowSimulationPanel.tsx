@@ -16,6 +16,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { issueStepName } from "./TeamFlowInspector";
 import { edgeKey } from "./teamFlowEditor.logic";
 import {
   EMPTY_SCENARIO,
@@ -28,6 +29,7 @@ import {
   type SimulationEvent,
   type SimulationScenario,
 } from "./teamFlowSimulation.logic";
+import { useIssueExplanation } from "./useIssueExplanation";
 
 const STEP_MS = 1200;
 
@@ -102,6 +104,7 @@ export function TeamFlowSimulationPanel({
   onExit,
 }: TeamFlowSimulationPanelProps) {
   const gt = useGT();
+  const explainIssue = useIssueExplanation();
   const {
     scenario,
     setScenario,
@@ -125,6 +128,16 @@ export function TeamFlowSimulationPanel({
     switch (entry.kind) {
       case "start":
         return gt`The message arrives.`;
+      case "ignored":
+        return gt`A message that starts with / is a provider command, so it doesn't start the team.`;
+      case "invalid": {
+        if (entry.issue === undefined) return "";
+        const problem = explainIssue(entry.issue);
+        const step = issueStepName(graph, entry.issue);
+        return step === undefined
+          ? gt`This team can't run yet. ${{ problem }}`
+          : gt`This team can't run yet. ${{ step }}: ${{ problem }}`;
+      }
       case "run":
         return entry.nodeIds.length > 1
           ? gt`${{ steps: names(entry.nodeIds) }} start in parallel.`
@@ -489,6 +502,8 @@ export function TeamFlowSimulationPanel({
                     position === index && "bg-info/8",
                     (entry.kind === "exhausted" ||
                       entry.kind === "stuck" ||
+                      entry.kind === "ignored" ||
+                      entry.kind === "invalid" ||
                       entry.kind === "rejected") &&
                       "text-warning-foreground",
                   )}

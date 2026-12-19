@@ -2016,7 +2016,7 @@ function ConditionField({
           onValueChange={(value) => {
             if (value === kind) return;
             if (value === "none") onChange(undefined);
-            else if (value === "request") onChange({ request: "command", text: "/quick" });
+            else if (value === "request") onChange({ request: "command", text: "quick" });
             else if (value === "field" && choices[0] !== undefined) pick(choices[0]);
           }}
         >

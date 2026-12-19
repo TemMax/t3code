@@ -1689,6 +1689,19 @@ describe("Team studio", () => {
       await expect.element(studio().getByText("Not saved:", { exact: false })).toBeVisible();
       expect(script()).not.toHaveProperty("script");
 
+      await studio().getByRole("button", { name: "Simulate" }).click();
+      await studio().getByRole("button", { name: "Start simulation" }).click();
+      await expect
+        .element(
+          studio().getByText(
+            "This team can't run yet. Run script: This script step has no project file to run. Choose one.",
+          ),
+        )
+        .toBeVisible();
+      await studio().getByRole("button", { name: "Close the simulation" }).click();
+      await step("Run script").click();
+      await studio().getByRole("button", { name: "Settings", exact: true }).click();
+
       await file.fill("scripts/check.sh");
       await userEvent.keyboard("{Enter}");
       await studio().getByRole("button", { name: "Add argument" }).click();

@@ -261,6 +261,14 @@ describe("team simulation", () => {
       ],
     };
     expect(validateTeamFlow(scripted)).toEqual([]);
+    const fileless = {
+      ...scripted,
+      nodes: scripted.nodes.map(({ script: _script, ...node }) => node),
+    };
+    expect(simulateTeamFlow(fileless, EMPTY_SCENARIO, {}, now)).toMatchObject([
+      { kind: "start" },
+      { kind: "invalid", issue: { code: "agent", path: "nodes.lint.script" } },
+    ]);
     const waiting = simulateTeamFlow(scripted, EMPTY_SCENARIO, {}, now);
     expect(waiting.at(-1)).toMatchObject({ kind: "approval", decisionKey: "lint#1" });
     expect(waiting.at(-1)?.progress.status).toBe("waiting-approval");
@@ -323,7 +331,7 @@ describe("team simulation", () => {
           from: "size",
           to: "end",
           when: "quick",
-          match: { request: "command", text: "/quick" },
+          match: { request: "command", text: "quick" },
         },
         { kind: "next", from: "size", to: "build", when: "full" },
         { kind: "next", from: "build", to: "review" },
@@ -348,12 +356,14 @@ describe("team simulation", () => {
       ["docs", OTHER_FIELD_VALUE],
     ]);
 
-    const quick = simulateTeamFlow(team, { ...EMPTY_SCENARIO, request: "/Quick fix" }, {}, now);
+    const quick = simulateTeamFlow(team, { ...EMPTY_SCENARIO, request: "Quick fix" }, {}, now);
     expect(quick.map((event) => [event.kind, event.branch])).toEqual([
       ["start", undefined],
       ["route", "quick"],
       ["completed", undefined],
     ]);
+    const slash = simulateTeamFlow(team, { ...EMPTY_SCENARIO, request: "/quick fix" }, {}, now);
+    expect(slash.map((event) => event.kind)).toEqual(["ignored"]);
 
     const returning = (times: number) =>
       simulateTeamFlow(

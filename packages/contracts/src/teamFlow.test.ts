@@ -449,7 +449,7 @@ Arguments (0): []`);
     });
     const { script: _script, ...bare } = inner.nodes.find((node) => node.id === "run")!;
     expect(validateTeamFlow(withRun(() => bare))).toContainEqual(
-      expect.objectContaining({ code: "agent", path: "subflows.checks.nodes.run" }),
+      expect.objectContaining({ code: "agent", path: "subflows.checks.nodes.run.script" }),
     );
   });
 });
@@ -1079,9 +1079,15 @@ describe("fields and conditions", () => {
     ],
     [
       "a router without an agent and no fallback",
-      changeEdge(7, { match: { request: "command", text: "/x" } }),
+      changeEdge(7, { match: { request: "command", text: "x" } }),
       "agent",
-      "nodes.pick",
+      "nodes.pick.agentId",
+    ],
+    [
+      "a first word that is a provider command",
+      changeEdge(6, { match: { request: "command", text: "/ship" } }),
+      "route",
+      "nodes.pick.match",
     ],
     [
       "a condition beside a router's agent",
@@ -1150,7 +1156,7 @@ describe("the control format", () => {
         node.id === "route" ? { id: "route", name: "Triage", kind: "router" } : node,
       ),
       edges: starter().edges.map((edge) =>
-        edge.when === "Question" ? { ...edge, match: { request: "command", text: "/ask" } } : edge,
+        edge.when === "Question" ? { ...edge, match: { request: "command", text: "ask" } } : edge,
       ),
     },
     "a consulted subflow": {

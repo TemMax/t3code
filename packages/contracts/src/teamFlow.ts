@@ -274,7 +274,7 @@ export type TeamFlowNode = typeof TeamFlowNode.Type;
 /**
  * When a connection is taken: a field of `step` (the edge's source when absent) has this value, or
  * the user's message does. Both compare trimmed and case-insensitively; `command` compares the
- * message's first word.
+ * message's first word. A message that starts with `/` is a provider command and starts no team.
  */
 export const TeamFlowMatch = Schema.Union([
   Schema.Struct({
@@ -616,7 +616,7 @@ function validateScope(
       issue("missing-reference", path, `No agent "${node.agentId}".`);
     if (node.kind === "script") {
       if (node.script === undefined)
-        issue("agent", path, "Choose the project file this script step runs.");
+        issue("agent", `${path}.script`, "Choose the project file this script step runs.");
     } else if (node.script !== undefined) {
       issue("agent", path, "Only a script step runs a script.");
     }
@@ -728,6 +728,12 @@ function validateScope(
             path,
             `"${source.name}" does not finish on every route before "${from.name}", so its field may be missing.`,
           );
+      } else if (match.request !== "contains" && match.text.trim().startsWith("/")) {
+        issue(
+          "route",
+          `nodes.${from.id}.match`,
+          `The condition on "${to.name}" looks for "${match.text}", but a message that starts with "/" is a provider command and never starts a team. Use a plain first word, such as "ship".`,
+        );
       }
     }
     if (from.kind === "output" && edge.kind !== "consult" && edge.kind !== "delegate")
@@ -791,8 +797,8 @@ function validateScope(
     if (node.agentId === undefined && conditional(branches) !== branches.length - 1)
       issue(
         "agent",
-        `nodes.${node.id}`,
-        "Choose an agent for this router, or give every branch but exactly one a condition.",
+        `nodes.${node.id}.agentId`,
+        "A router without an agent needs a condition on every branch but exactly one. Add the conditions, or choose an agent.",
       );
     if (branches.length < 2)
       issue("route", `nodes.${node.id}`, "A router chooses between at least two branches.");

@@ -1,13 +1,16 @@
 import {
   RunId,
   ThreadId,
+  validateTeamFlow,
   type OrchestrationV2TeamFlowInput,
   type OrchestrationV2TeamFlowStep,
   type TeamFlow,
   type TeamFlowEdge,
+  type TeamFlowIssue,
   type TeamFlowNode,
   type TeamFlowProgress,
 } from "@t3tools/contracts";
+import { opensWithSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   applyTeamFlowInput,
   teamFlowAccepted,
@@ -49,6 +52,8 @@ export type SimulationDecision = "approve" | "reject";
 
 export type SimulationEventKind =
   | "start"
+  | "ignored"
+  | "invalid"
   | "run"
   | "finish"
   | "route"
@@ -72,6 +77,8 @@ export interface SimulationEvent {
   readonly used?: number;
   readonly branch?: string;
   readonly decisionKey?: string;
+  /** For `invalid`: the first problem that keeps the team from running. */
+  readonly issue?: TeamFlowIssue;
   readonly progress: TeamFlowProgress;
 }
 
@@ -188,7 +195,7 @@ export function simulateTeamFlow(
   const emit = (
     kind: SimulationEventKind,
     nodeIds: ReadonlyArray<string>,
-    detail: Pick<SimulationEvent, "edge" | "used" | "branch" | "decisionKey"> = {},
+    detail: Pick<SimulationEvent, "edge" | "used" | "branch" | "decisionKey" | "issue"> = {},
   ) => {
     events.push({
       seq: events.length,
@@ -229,6 +236,10 @@ export function simulateTeamFlow(
       });
   };
 
+  if (opensWithSlashCommand(scenario.request)) {
+    emit("ignored", []);
+    return events;
+  }
   apply({ type: "begin", graph, request: scenario.request, agentThreads: [] });
   emit("start", [graph.entry]);
   routed();
@@ -343,6 +354,10 @@ export function simulateTeamFlow(
         )
         .map(idOf),
     );
-  else if (events.at(-1)?.kind !== "exhausted" && state.status !== "cancelled") emit("stuck", []);
+  else if (events.at(-1)?.kind !== "exhausted" && state.status !== "cancelled") {
+    const issue = validateTeamFlow(graph)[0];
+    if (issue === undefined) emit("stuck", []);
+    else emit("invalid", [], { issue });
+  }
   return events;
 }

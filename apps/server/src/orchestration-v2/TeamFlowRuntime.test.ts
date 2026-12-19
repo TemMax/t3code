@@ -3374,11 +3374,11 @@ describe("applyTeamFlowInput with fields and conditions", () => {
       ],
     });
     for (const [graph, request, taken] of [
-      [routed("command", "/test"), "  /TEST the parser", "yes#1"],
-      [routed("command", "/test"), "/testing the parser", "no#1"],
-      [routed("starts-with", "/test"), "/testing the parser", "yes#1"],
-      [routed("contains", "Parser"), "/testing the parser", "yes#1"],
-      [routed("contains", "lexer"), "/testing the parser", "no#1"],
+      [routed("command", "test"), "  TEST the parser", "yes#1"],
+      [routed("command", "test"), "testing the parser", "no#1"],
+      [routed("starts-with", "test"), "testing the parser", "yes#1"],
+      [routed("contains", "Parser"), "testing the parser", "yes#1"],
+      [routed("contains", "lexer"), "testing the parser", "no#1"],
     ] as const) {
       const run = play(graph, request);
       assert.deepEqual(run.busy, [taken], request);

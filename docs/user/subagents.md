@@ -144,7 +144,7 @@ A field is a short value an agent must submit with its result, such as `verdict`
 1. Select the agent's step and choose **Add field**. Give it a name and, if you can, its allowed values. Say what it means so the agent knows what to submit.
 2. Select a connection and choose **When a field has a value**. The field can come from this step or from one that always runs before it.
 
-A connection can also depend on your message: on its first word, how it starts, or what it contains. For example, start a message with `hotfix` to skip the planning step.
+A connection can also depend on your message: on its first word, how it starts, or what it contains. For example, start a message with `hotfix` to skip the planning step. Use a plain word: a message that starts with a slash command, such as `/hotfix`, never starts a team.
 
 - A **Next** connection with a condition runs only when the condition holds. Each step still needs one way on without a condition.
 - A **Send back** with a condition sends the work back on its own when the condition holds, up to its limit. The agent doesn't choose it.
