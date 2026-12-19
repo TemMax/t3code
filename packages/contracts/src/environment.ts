@@ -270,6 +270,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * each attempt's usage. Where absent, refuse to save or import a graph that uses them.
    */
   teamFlowExecution: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Keeps and runs every field of team format 3. Where absent, refuse to save or import a graph
+   * that needs it.
+   */
+  teamFlowControl: Schema.optionalKey(Schema.Boolean),
   teamFlowMigration: Schema.optionalKey(Schema.Boolean),
   /** Serves `teamFlows.editor*`: the team editor's chat is a thread. Where absent, it has no chat. */
   teamFlowEditorChat: Schema.optionalKey(Schema.Boolean),

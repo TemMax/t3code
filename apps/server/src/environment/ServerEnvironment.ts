@@ -328,6 +328,7 @@ export const make = Effect.gen(function* () {
       agentTeamAdvisor: true,
       teamFlows: true,
       teamFlowExecution: true,
+      teamFlowControl: true,
       teamFlowMigration: true,
       teamFlowEditorChat: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,

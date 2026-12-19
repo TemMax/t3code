@@ -6,6 +6,7 @@ import { ForwardCompatibleOptional } from "./baseSchemas.ts";
 import { OrchestrationV2RunJson, OrchestrationV2TeamFlowRunState } from "./orchestrationV2.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT,
   TEAM_FLOW_FILE_FORMAT_VERSION,
@@ -870,7 +871,7 @@ describe("portable files", () => {
       ok: false,
       missingAgentIds: ["lead", "dev", "adv", "rev"],
     });
-    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 3 }))).toThrow();
+    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 4 }))).toThrow();
     expect(() => decodeFile(JSON.stringify({ ...file, format: "other" }))).toThrow();
   });
 });
@@ -941,6 +942,39 @@ describe("portable files with execution choices", () => {
       imported.ok && imported.graph.agents.every((agent) => agent.execution === undefined),
     ).toBe(true);
   });
+});
+
+describe("the control format", () => {
+  const chosen = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+  /** A change to the starter team or the execution team that needs format 3. */
+  const uses: Record<string, TeamFlow> = {
+    subagents: {
+      ...starter(),
+      agents: starter().agents.map((agent) => ({ ...agent, subagents: true as const })),
+    },
+  };
+
+  it.each(Object.entries(uses))(
+    "carries %s through a file, and an older reader refuses it",
+    (_, graph) => {
+      expect(validateTeamFlow(graph)).toEqual([]);
+      expect(teamFlowReadableAt(graph, TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION)).toBe(false);
+      const file = decodeFile(encodeFile(exportTeamFlowFile(graph)));
+      expect(file.formatVersion).toBe(TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION);
+      const imported = importTeamFlowFile(
+        file,
+        Object.fromEntries(graph.agents.map((agent) => [agent.id, chosen])),
+      );
+      expect(imported).toEqual({
+        ok: true,
+        graph: {
+          ...graph,
+          agents: graph.agents.map((agent) => ({ ...agent, modelSelection: chosen })),
+        },
+        issues: [],
+      });
+    },
+  );
 });
 
 describe("readers of the first format", () => {

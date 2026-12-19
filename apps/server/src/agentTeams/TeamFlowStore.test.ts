@@ -262,7 +262,7 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
         const known = yield* fs.readFileString(path.join(folder(plain.summary.id), "v000002.json"));
         yield* fs.writeFileString(
           path.join(folder(plain.summary.id), "v000003.json"),
-          known.replace('"format":1', '"format":3').replace('"version":2', '"version":3'),
+          known.replace('"format":1', '"format":4').replace('"version":2', '"version":3'),
         );
         yield* Effect.gen(function* () {
           const flows = yield* store;

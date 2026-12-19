@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
   type ProviderInstanceId,
   SERVER_SETTINGS_DEFAULTS_DIGEST,
-  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   type ServerConfig,
   type TeamFlowEditorEvent,
   type TeamFlowSummary,
@@ -284,7 +284,7 @@ let teamFlowEditorLosses = 0;
 // Servers refuse a client that names no team format any team it would not keep whole.
 const withTeamFlowFormat = <Input extends object>(input: Input) => ({
   ...input,
-  formatVersion: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
 });
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };

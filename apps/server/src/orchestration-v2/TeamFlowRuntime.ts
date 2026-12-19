@@ -414,12 +414,12 @@ const make = Effect.gen(function* () {
         ok: false as const,
         reason: `Step "${node.name}" goes on in the session of "${sourceName}", which no longer exists.`,
       };
-    if (!own.has(latest.value))
+    if (!own.has(latest.value.sent))
       return {
         ok: false as const,
         reason: `Step "${node.name}" goes on in the session of "${sourceName}", which has done other work since, so it is not the session this step goes on from. Change the step's context, then send the message again.`,
       };
-    return { ok: true as const, threadId, expectedLatestRunId: latest.value };
+    return { ok: true as const, threadId, expectedLatestRunId: latest.value.latest };
   });
 
   const workspaceFor = (
@@ -451,9 +451,13 @@ const make = Effect.gen(function* () {
     watched.add(id);
     // The schema the turn was started with: a step without a choice gave none.
     const decides = teamFlowStepDecides(graph, step);
+    const agentId = teamFlowNodeOf(graph, step)?.agentId;
+    const subagents = graph.agents.some(
+      (agent) => agent.id === agentId && agent.subagents === true,
+    );
     yield* FiberSet.run(
       watchers,
-      quiescence.waiting(steps.result({ threadId, turnId })).pipe(
+      quiescence.waiting(steps.result({ threadId, turnId, subagents })).pipe(
         Effect.map((result): Outcome => {
           const usage = result.usage === undefined ? {} : { usage: result.usage };
           if (result.ending === "failed")
@@ -786,6 +790,7 @@ const make = Effect.gen(function* () {
           thread.runtimeMode,
         ),
         workspace: workspaceFor(thread, agent),
+        subagents: agent.subagents === true,
       })
       .pipe(Effect.result);
     if (started._tag === "Failure") {

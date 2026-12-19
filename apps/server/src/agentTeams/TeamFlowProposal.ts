@@ -418,7 +418,7 @@ export function checkTeamFlowProposalReply(
       ok: false,
       error: fail(
         "unsupported",
-        "The assistant proposed text-only agents, scripts or source steps, which this version of T3 Code would drop. Update T3 Code to use them.",
+        "The assistant proposed settings which this version of T3 Code would drop. Update T3 Code to use them.",
       ),
     };
   return { ok: true, proposal: { explanation, graph } };

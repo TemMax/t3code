@@ -432,7 +432,10 @@ function makeScript() {
   });
   const service = TeamFlowSteps.of({
     lastTurn: (threadId) =>
-      Effect.sync(() => started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId),
+      Effect.sync(() => {
+        const turn = started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId;
+        return turn === undefined ? undefined : { latest: turn, sent: turn };
+      }),
     start: (input) =>
       Effect.sync(() => {
         const existing = started.find((entry) => entry.input.key === input.key);

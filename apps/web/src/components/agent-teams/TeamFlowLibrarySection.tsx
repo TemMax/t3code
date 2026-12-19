@@ -4,6 +4,8 @@ import {
   importTeamFlowFile,
   isTextOnlyTeamFlowAgent,
   MAX_TEAM_FLOW_JSON_BYTES,
+  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  teamFlowReadableAt,
   teamFlowUsesExecution,
   type AgentTeam,
   type EnvironmentId,
@@ -64,7 +66,7 @@ import { useOpenTeamGraph } from "./useOpenTeamGraph";
 import { useIssueExplanation } from "./useIssueExplanation";
 import {
   TEAM_FLOW_EDITOR_DRIVERS,
-  useTeamFlowExecutionSupported,
+  useTeamFlowFormat,
   useTeamFlowModels,
 } from "./useTeamFlowModels";
 
@@ -523,7 +525,7 @@ function TeamFlowImportDialog({
 }) {
   const gt = useGT();
   const models = useTeamFlowModels(environmentId);
-  const executionSupported = useTeamFlowExecutionSupported(environmentId);
+  const supportedFormat = useTeamFlowFormat(environmentId);
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<TeamFlowFileType | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -550,9 +552,18 @@ function TeamFlowImportDialog({
       return;
     }
     // Saving it here would drop them and turn a text-only agent into a full one.
-    if (!executionSupported && teamFlowUsesExecution(decoded.value.flow)) {
+    if (
+      supportedFormat < TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION &&
+      teamFlowUsesExecution(decoded.value.flow)
+    ) {
       setProblem(
         gt`This team uses text-only agents, scripts or source steps, which T3 Code on this environment can't keep yet. Update it first.`,
+      );
+      return;
+    }
+    if (!teamFlowReadableAt(decoded.value.flow, supportedFormat)) {
+      setProblem(
+        gt`This team uses settings that T3 Code on this environment can't keep yet. Update it first.`,
       );
       return;
     }

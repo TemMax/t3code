@@ -75,7 +75,9 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+  TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlow,
   TeamFlowEdgeUse,
   TeamFlowId,
@@ -88,7 +90,7 @@ import {
   TeamFlowStepProgress,
   TeamFlowStepStatus,
   TeamFlowUsage,
-  teamFlowUsesExecution,
+  teamFlowFormatVersion,
 } from "./teamFlow.ts";
 import {
   PullRequestChecksState,
@@ -1174,21 +1176,37 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
 });
 export type OrchestrationV2TeamFlowRunState = typeof OrchestrationV2TeamFlowRunState.Type;
 
-const TeamFlowRunStateInExecutionFormat = Schema.Struct({
-  format: Schema.Literal(TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION),
+const TeamFlowRunStateInLaterFormat = Schema.Struct({
+  format: Schema.Literals([
+    TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+    TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  ]),
   state: OrchestrationV2TeamFlowRunState,
 });
-const readExecutionFormat = Schema.decodeUnknownOption(TeamFlowRunStateInExecutionFormat);
-const writeExecutionFormat = Schema.encodeSync(TeamFlowRunStateInExecutionFormat);
+const readLaterFormat = Schema.decodeUnknownOption(TeamFlowRunStateInLaterFormat);
+const writeLaterFormat = Schema.encodeSync(TeamFlowRunStateInLaterFormat);
 
-const teamFlowRunNeedsExecutionFormat = (state: OrchestrationV2TeamFlowRunState) =>
-  state.graph === undefined
-    ? state.steps.some((step) => step.kind === "script")
-    : teamFlowUsesExecution(state.graph);
+/** The most servers before the control format read back from a step's text. */
+const EARLIER_TEXT_MAX_CHARS = 8_000;
+/** The oldest format whose servers read this run as it is. */
+function teamFlowRunFormat(state: OrchestrationV2TeamFlowRunState) {
+  const beyondEarlier = state.steps.some(
+    (step) =>
+      step.returningTo !== undefined ||
+      [step.result, step.input, step.feedback, step.resume].some(
+        (text) => text !== undefined && text.length > EARLIER_TEXT_MAX_CHARS,
+      ),
+  );
+  if (beyondEarlier) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
+  if (state.graph !== undefined) return teamFlowFormatVersion(state.graph);
+  return state.steps.some((step) => step.kind === "script")
+    ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
+    : TEAM_FLOW_FILE_FORMAT_VERSION;
+}
 
 /**
- * Older servers run a text-only agent as a full one and drop a script run to provider recovery.
- * Such a run is stored as a paused flow with nothing to launch, stop or resume, real state once in
+ * Older servers run a text-only agent as a full one, drop a script run to provider recovery and
+ * lose what a later format adds. Such a run is stored as a paused flow with nothing to launch, stop or resume, real state once in
  * `executionRun`. An ended run keeps its status unless stops are pending, so recovery reads it.
  */
 const StoredTeamFlowRunState = Schema.Struct({
@@ -1199,11 +1217,12 @@ const StoredTeamFlowRunState = Schema.Struct({
     Schema.toType(OrchestrationV2TeamFlowRunState),
     SchemaTransformation.transform({
       decode: ({ executionRun, ...state }) => {
-        const real = executionRun === undefined ? Option.none() : readExecutionFormat(executionRun);
+        const real = executionRun === undefined ? Option.none() : readLaterFormat(executionRun);
         return Option.isSome(real) ? real.value.state : state;
       },
       encode: (state) => {
-        if (!teamFlowRunNeedsExecutionFormat(state)) return state;
+        const format = teamFlowRunFormat(state);
+        if (format === TEAM_FLOW_FILE_FORMAT_VERSION) return state;
         const { graph: _graph, request: _request, pendingStops, ...kept } = state;
         const ended =
           state.status === "completed" || state.status === "failed" || state.status === "cancelled";
@@ -1213,10 +1232,7 @@ const StoredTeamFlowRunState = Schema.Struct({
           steps: [],
           edges: [],
           agentThreads: [],
-          executionRun: writeExecutionFormat({
-            format: TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
-            state,
-          }),
+          executionRun: writeLaterFormat({ format, state }),
         };
       },
     }),

@@ -74,6 +74,14 @@ export interface TeamFlowStepStart {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly workspace: OrchestrationV2ThreadLaunchWorkspaceStrategy;
+  /** The step's agent may start subagents and other threads. */
+  readonly subagents: boolean;
+}
+
+/** A thread's latest turn, and the latest one sent to it: its own subagents can wake it again. */
+export interface TeamFlowLastTurn {
+  readonly latest: RunId;
+  readonly sent: RunId;
 }
 
 export interface TeamFlowStepResult {
@@ -129,11 +137,11 @@ export class TeamFlowSteps extends Context.Service<
     readonly start: (
       input: TeamFlowStepStart,
     ) => Effect.Effect<TeamFlowStepTurn, TeamFlowStepError>;
-    /** Waits for the turn to end. */
+    /** Waits for the turn to end and, with `subagents`, for the work it started and its answer. */
     readonly result: (
-      turn: TeamFlowStepTurn,
+      turn: TeamFlowStepTurn & { readonly subagents: boolean },
     ) => Effect.Effect<TeamFlowStepResult, TeamFlowStepError>;
-    /** Stops the turn if it still runs. */
+    /** Stops the turn if it still runs, and every task its thread delegated. */
     readonly interrupt: (
       turn: TeamFlowStepTurn & { readonly reason: string },
     ) => Effect.Effect<void, TeamFlowStepError>;
@@ -141,7 +149,7 @@ export class TeamFlowSteps extends Context.Service<
     readonly lastTurn: (
       threadId: ThreadId,
       launchKey: string,
-    ) => Effect.Effect<RunId | undefined, TeamFlowStepError>;
+    ) => Effect.Effect<TeamFlowLastTurn | undefined, TeamFlowStepError>;
   }
 >()("t3/orchestration-v2/TeamFlowSteps") {}
 
@@ -244,7 +252,7 @@ const make = Effect.gen(function* () {
           runtimeMode: input.runtimeMode,
           interactionMode: "default",
           // A step does its own part; the graph, not the agent, decides who works next.
-          agentTeamId: AGENT_TEAM_SOLO,
+          ...(input.subagents ? {} : { agentTeamId: AGENT_TEAM_SOLO }),
           workspaceStrategy: input.workspace,
           initialMessage: {
             messageId,
@@ -276,11 +284,24 @@ const make = Effect.gen(function* () {
             threadId: turn.threadId,
             runId: turn.turnId,
             timeoutMs: Duration.toMillis(WAIT_SLICE),
+            ...(turn.subagents ? { untilDelegatedWorkSettled: true } : {}),
           })
           .pipe(Effect.mapError(failed("Could not wait for the step's turn")));
-        const run = waited.run;
-        if (waited.timedOut || run === null) continue;
-        const attempts = run.activeAttemptId === null ? [] : [run.activeAttemptId];
+        const asked = waited.run;
+        if (waited.timedOut || asked === null) continue;
+        // Its own subagents woke the agent again: the last of those turns has the answer, while a
+        // submitted result stays with the turn that was asked for it.
+        const run = waited.resultRun ?? asked;
+        const worked =
+          run.id === asked.id
+            ? [run]
+            : (yield* threads
+                .getThreadRecords(turn.threadId, ["runs"])
+                .pipe(Effect.mapError(failed("Could not read the step's turns")))).runs.filter(
+                (candidate) =>
+                  candidate.ordinal >= asked.ordinal && candidate.ordinal <= run.ordinal,
+              );
+        const attempts = worked.flatMap((candidate) => candidate.activeAttemptId ?? []);
         if (run.status !== "completed") {
           const { providerTurns } = yield* threads
             .getThreadRecords(turn.threadId, ["providerTurns"], {
@@ -318,7 +339,7 @@ const make = Effect.gen(function* () {
         return {
           ending: "completed",
           reply: subagentResultForRun(records, run).text,
-          ...(run.output === undefined ? {} : { output: run.output.value }),
+          ...(asked.output === undefined ? {} : { output: asked.output.value }),
           ...(tokens > 0 ? { tokens } : {}),
           ...(usage === undefined ? {} : { usage }),
         };
@@ -329,7 +350,8 @@ const make = Effect.gen(function* () {
         const shell = yield* threads.getThreadShell(threadId);
         if (shell === null || shell.deletedAt !== null) return undefined;
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
-        let latest: (typeof runs)[number] | undefined;
+        type Run = (typeof runs)[number];
+        let latest: Run | undefined;
         // A crash can leave this send committed before its flow records the turn. Let dispatch
         // replay that receipt. Without a receipt the locked latest-turn check still rejects it.
         const messageId = yield* idOf(launchKey);
@@ -337,7 +359,23 @@ const make = Effect.gen(function* () {
           if (run.userMessageId === messageId) continue;
           if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
         }
-        return latest?.id;
+        if (latest === undefined) return undefined;
+        const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+          messageRoles: ["user"],
+        });
+        const woken = new Set(
+          messages.flatMap((message) =>
+            message.delegatedCompletion === undefined && message.notification === undefined
+              ? []
+              : [message.id],
+          ),
+        );
+        let sent: Run = latest;
+        for (const run of runs) {
+          if (run.userMessageId === messageId || woken.has(run.userMessageId)) continue;
+          if (woken.has(sent.userMessageId) || run.ordinal > sent.ordinal) sent = run;
+        }
+        return { latest: latest.id, sent: sent.id };
       },
       Effect.mapError(failed("Could not read the step's thread")),
     ),
@@ -356,6 +394,13 @@ const make = Effect.gen(function* () {
           reason: turn.reason,
         })
         .pipe(Effect.mapError(failed("Could not stop the step's turn")));
+      yield* threads
+        .stopDelegatedTasks({
+          threadId: turn.threadId,
+          commandId: CommandId.make(`team-flow:stop-tasks:${turn.threadId}:${turn.turnId}`),
+          reason: turn.reason,
+        })
+        .pipe(Effect.mapError(failed("Could not stop the step's subagents")));
     }),
   });
 });

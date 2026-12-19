@@ -201,6 +201,8 @@ export const TeamFlowAgent = Schema.Struct({
   workspace: Schema.optionalKey(TeamFlowWorkspace),
   origin: Schema.optionalKey(TeamFlowAgentOrigin),
   execution: Schema.optionalKey(TeamFlowAgentExecution),
+  /** Its steps may start subagents and other threads, within the step thread's own mode. */
+  subagents: Schema.optionalKey(Schema.Literal(true)),
 });
 export type TeamFlowAgent = typeof TeamFlowAgent.Type;
 
@@ -760,6 +762,12 @@ export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> 
           path: `agents.${agent.id}`,
           message: "A text-only agent works in no workspace, so it cannot have its own worktree.",
         });
+      if (agent.subagents === true)
+        issues.push({
+          code: "agent",
+          path: `agents.${agent.id}`,
+          message: "A text-only agent has no tools, so it cannot start subagents.",
+        });
     }
   }
   const subflows = graph.subflows ?? [];
@@ -833,6 +841,8 @@ export const TEAM_FLOW_FILE_FORMAT_VERSION = 1;
  * refuse it instead of dropping those fields, which would turn a text-only agent into a full one.
  */
 export const TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION = 2;
+/** The version of a file that uses any field added since: an older reader would drop it. */
+export const TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION = 3;
 
 const PortableOptionValue = Schema.Union([
   Schema.Boolean,
@@ -862,6 +872,7 @@ export const TeamFlowPortableAgent = Schema.Struct({
   skills: TeamFlowAgent.fields.skills,
   workspace: Schema.optionalKey(TeamFlowWorkspace),
   execution: Schema.optionalKey(TeamFlowAgentExecution),
+  subagents: TeamFlowAgent.fields.subagents,
 });
 export type TeamFlowPortableAgent = typeof TeamFlowPortableAgent.Type;
 
@@ -870,6 +881,7 @@ export const TeamFlowFile = Schema.Struct({
   formatVersion: Schema.Literals([
     TEAM_FLOW_FILE_FORMAT_VERSION,
     TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
+    TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   ]),
   flow: Schema.Struct({
     ...TeamFlow.fields,
@@ -948,10 +960,18 @@ export function teamFlowUsesExecution(
   );
 }
 
-/** The format a graph needs: the execution format when it uses what only that format carries. */
-export function teamFlowFormatVersion(
-  graph: Parameters<typeof teamFlowUsesExecution>[0],
-): typeof TEAM_FLOW_FILE_FORMAT_VERSION | typeof TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION {
+type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows"> & {
+  readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution" | "subagents">>;
+};
+
+/** Whether a graph uses a field of the control format, which `teamFlowControl` servers keep. */
+function teamFlowUsesControl(graph: FormatGraph): boolean {
+  return graph.agents.some((agent) => agent.subagents !== undefined);
+}
+
+/** The oldest format that carries everything the graph uses. */
+export function teamFlowFormatVersion(graph: FormatGraph): TeamFlowFile["formatVersion"] {
+  if (teamFlowUsesControl(graph)) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
   return teamFlowUsesExecution(graph)
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
     : TEAM_FLOW_FILE_FORMAT_VERSION;
@@ -962,10 +982,7 @@ export function teamFlowFormatVersion(
  * that names none predates the execution format: decoding would drop a text-only agent's
  * `execution` and the next publication would give it full tools.
  */
-export function teamFlowReadableAt(
-  graph: Parameters<typeof teamFlowUsesExecution>[0],
-  formatVersion: number | undefined,
-): boolean {
+export function teamFlowReadableAt(graph: FormatGraph, formatVersion: number | undefined): boolean {
   return teamFlowFormatVersion(graph) <= (formatVersion ?? TEAM_FLOW_FILE_FORMAT_VERSION);
 }
 
@@ -1010,6 +1027,7 @@ export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
           ...(agent.skills === undefined ? {} : { skills: [...agent.skills] }),
           ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
           ...(agent.execution === undefined ? {} : { execution: agent.execution }),
+          ...(agent.subagents === undefined ? {} : { subagents: agent.subagents }),
         };
       }),
       ...pickSteps(graph),
@@ -1048,6 +1066,7 @@ export function importTeamFlowFile(
       ...(agent.skills === undefined ? {} : { skills: [...agent.skills] }),
       ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
       ...(agent.execution === undefined ? {} : { execution: agent.execution }),
+      ...(agent.subagents === undefined ? {} : { subagents: agent.subagents }),
     })),
   };
   return { ok: true, graph, issues: validateTeamFlow(graph) };
@@ -1190,8 +1209,8 @@ export const TeamFlowHistoryResult = Schema.Struct({
 export type TeamFlowHistoryResult = typeof TeamFlowHistoryResult.Type;
 
 /**
- * The newest team format the client keeps whole (`TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION` for
- * one that knows text-only agents, scripts and source steps). Older clients send none, so the
+ * The newest team format the client keeps whole (`TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION` for one
+ * that knows every field here). Older clients send none, so the
  * server refuses them a team that needs a later format (`forbidden`) instead of letting them drop
  * fields; servers that predate this field ignore it.
  */
