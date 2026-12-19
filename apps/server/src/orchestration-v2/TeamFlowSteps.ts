@@ -4,7 +4,9 @@ import {
   AGENT_TEAM_SOLO,
   CommandId,
   MessageId,
+  type ChatAttachment,
   type ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2WorkflowOrigin,
   type ProjectId,
@@ -18,15 +20,19 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { copyAttachmentsToThread } from "./AttachmentClaims.ts";
 import { SESSION_CHANGED_BEFORE_DISPATCH } from "./Orchestrator.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -56,6 +62,13 @@ export interface TeamFlowStepStart {
   readonly expectedLatestRunId?: RunId;
   readonly title: string;
   readonly prompt: string;
+  /** The files and references of the user's message, when the prompt carries its text. */
+  readonly message?:
+    | {
+        readonly attachments: ReadonlyArray<ChatAttachment>;
+        readonly context: OrchestrationMessageContext | undefined;
+      }
+    | undefined;
   /** Absent for a step with nothing to choose: its plain reply is its result. */
   readonly outputSchema: Readonly<Record<string, Schema.Json>> | undefined;
   readonly modelSelection: ModelSelection;
@@ -144,6 +157,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const digest = yield* Digest.Digest;
+  const files = yield* Effect.context<FileSystem.FileSystem | ServerConfig.ServerConfig>();
   const environmentId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -167,6 +181,20 @@ const make = Effect.gen(function* () {
     return shell.projectId;
   });
 
+  /** The user's files as the step's thread keeps them, with the references to them. */
+  const messageFor = Effect.fn("TeamFlowSteps.messageFor")(function* (
+    threadId: ThreadId,
+    message: TeamFlowStepStart["message"],
+  ) {
+    const attachments = message?.attachments ?? [];
+    const copies = yield* copyAttachmentsToThread({ threadId, attachments }).pipe(
+      Effect.provide(files),
+      Effect.mapError((cause) => new TeamFlowStepError({ reason: cause.message })),
+    );
+    const context = remapComposerContextAttachments(message?.context, attachments, copies);
+    return { attachments: copies, ...(context === undefined ? {} : { context }) };
+  });
+
   return TeamFlowSteps.of({
     start: Effect.fn("TeamFlowSteps.start")(function* (input) {
       const id = yield* idOf(input.key);
@@ -180,7 +208,7 @@ const make = Effect.gen(function* () {
             threadId: input.thread,
             messageId,
             text: input.prompt,
-            attachments: [],
+            ...(yield* messageFor(input.thread, input.message)),
             modelSelection: input.modelSelection,
             mode: "queue",
             ...(input.expectedLatestRunId === undefined
@@ -204,10 +232,11 @@ const make = Effect.gen(function* () {
           );
         return { threadId: input.thread, turnId: sent.run.id };
       }
+      const newThreadId = ThreadId.make(id);
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(id),
+          threadId: newThreadId,
           projectId: input.projectId,
           title: input.title,
           titleRenamed: true,
@@ -220,7 +249,7 @@ const make = Effect.gen(function* () {
           initialMessage: {
             messageId,
             text: input.prompt,
-            attachments: [],
+            ...(yield* messageFor(newThreadId, input.message)),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           },
           createdBy: "system",

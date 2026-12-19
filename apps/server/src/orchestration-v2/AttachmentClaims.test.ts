@@ -14,7 +14,11 @@ import {
   parseThreadSegmentFromAttachmentId,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { attachmentIsPendingUpload, claimPendingAttachments } from "./AttachmentClaims.ts";
+import {
+  attachmentIsPendingUpload,
+  claimPendingAttachments,
+  copyAttachmentsToThread,
+} from "./AttachmentClaims.ts";
 
 const layerTest = Layer.mergeAll(NodeServices.layer).pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-attachment-claims-" })),
@@ -67,6 +71,32 @@ describe("AttachmentClaims", () => {
         entry.startsWith("pending-"),
       );
       expect(pendingFiles).toHaveLength(1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("gives another thread its own copy once, and says when the file is gone", () =>
+    Effect.gen(function* () {
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const { attachments } = yield* claimPendingAttachments({
+        threadId: "thread-lead",
+        attachments: [
+          yield* stagePendingUpload({
+            name: "screenshot.png",
+            bytes: new Uint8Array([1, 2, 3, 4]),
+            mimeType: "image/png",
+          }),
+        ],
+      });
+      const copy = copyAttachmentsToThread({ threadId: "thread-step", attachments });
+      const copies = yield* copy;
+      expect(parseThreadSegmentFromAttachmentId(copies[0]!.id)).toBe("thread-step");
+      expect(yield* copy).toEqual(copies);
+      NodeFS.rmSync(NodePath.join(attachmentsDir, `${attachments[0]!.id}.png`));
+      expect(NodeFS.existsSync(NodePath.join(attachmentsDir, `${copies[0]!.id}.png`))).toBe(true);
+      const gone = yield* copyAttachmentsToThread({ threadId: "thread-new", attachments }).pipe(
+        Effect.flip,
+      );
+      expect(gone.message).toContain("its file is gone");
     }).pipe(Effect.provide(layerTest)),
   );
 

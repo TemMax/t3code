@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  type ChatAttachment,
+  ChatAttachmentId,
   CommandId,
+  ComposerContextId,
   MessageId,
+  type OrchestrationMessageContext,
   type OrchestrationV2Run,
   OrchestrationV2RunJson,
   OrchestrationV2TeamFlowRunState,
@@ -318,6 +322,36 @@ const judged: TeamFlow = {
   ],
 };
 
+/** One step reads the message, one only an earlier result, one is text-only. */
+const reading: TeamFlow = {
+  name: "Reading",
+  agents: [
+    ...agents,
+    { id: "writer", name: "Writer", modelSelection: reviewer, execution: "text" },
+  ],
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "look", name: "Look", kind: "agent", agentId: "builder" },
+    {
+      id: "pick",
+      name: "Pick",
+      kind: "agent",
+      agentId: "tester",
+      context: "selected",
+      inputs: ["look"],
+    },
+    { id: "write", name: "Write", kind: "agent", agentId: "writer" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "look", kind: "next" },
+    { from: "look", to: "pick", kind: "next" },
+    { from: "pick", to: "write", kind: "next" },
+    { from: "write", to: "out", kind: "next" },
+  ],
+};
+
 const storedTeamFlowRun = OrchestrationV2RunJson.mapFields(({ teamFlowRun }) => ({ teamFlowRun }));
 const encodeStored = Schema.encodeSync(storedTeamFlowRun);
 const decodeStored = Schema.decodeSync(storedTeamFlowRun);
@@ -341,6 +375,7 @@ const flows: Record<string, TeamFlow> = {
   },
   stale,
   judged,
+  reading,
 };
 
 interface Started {
@@ -487,7 +522,15 @@ const buildRuntime = (
     ),
   ).pipe(Effect.map((context) => Context.get(context, TeamFlowRuntime.TeamFlowRuntime)));
 
-const send = Effect.fn("test.send")(function* (name: string, flow: string, text: string) {
+const send = Effect.fn("test.send")(function* (
+  name: string,
+  flow: string,
+  text: string,
+  message: {
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly context?: OrchestrationMessageContext;
+  } = { attachments: [] },
+) {
   const published = yield* (yield* TeamFlowStore.TeamFlowStore)
     .publish({ graph: flows[flow]! }, { person: true })
     .pipe(Effect.orDie);
@@ -517,7 +560,7 @@ const send = Effect.fn("test.send")(function* (name: string, flow: string, text:
     threadId,
     messageId: MessageId.make(`message:flow:${name}`),
     text,
-    attachments: [],
+    ...message,
     dispatchMode: { type: "start_immediately" },
   });
   const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
@@ -655,6 +698,55 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(wire.teamFlowRun, "clients never get the private state");
         assert.equal(wire.teamFlow?.status, "completed");
         assert.lengthOf(script.started, 5);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("hands the message's files to the steps that read the message", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const id = ChatAttachmentId.make("lead-00000000-0000-4000-8000-000000000001");
+        const contextId = ComposerContextId.make("image_shot");
+        const message = {
+          attachments: [
+            { type: "image", id, name: "shot.png", mimeType: "image/png", sizeBytes: 4 },
+          ],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "image",
+                contextId,
+                label: "shot.png",
+                attachmentId: id,
+                name: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 4,
+              },
+            ],
+          },
+        } as const;
+        const text = "Match ![shot.png](t3-context://v1/image/image_shot).";
+        const { threadId, runId } = yield* send("files", "reading", text, message);
+        yield* runtime.reconcile(threadId, runId);
+        const look = script.started[0]!;
+        assert.deepStrictEqual(look.input.message?.attachments, message.attachments);
+        assert.strictEqual(look.input.message?.context?.records[0]?.contextId, contextId);
+        yield* answer(look, { result: "Blue." });
+        yield* quiet.awaitIdle;
+        const pick = script.started[1]!;
+        assert.notInclude(pick.input.prompt, "shot.png");
+        assert.isUndefined(pick.input.message);
+        yield* answer(pick, { result: "Picked." });
+        yield* quiet.awaitIdle;
+        assert.include(
+          script.asked[0]!.request.prompt,
+          "The request came with files you cannot see: shot.png.",
+        );
       }),
     ).pipe(Effect.provide(layerHarness)),
   );

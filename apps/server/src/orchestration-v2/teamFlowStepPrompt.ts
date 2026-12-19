@@ -108,6 +108,16 @@ function teamFlowStepRoutes(
   ];
 }
 
+/** Whether the turn's prompt carries the user's message, and so needs what that message names. */
+export const teamFlowPromptHasRequest = (
+  step: OrchestrationV2TeamFlowStep,
+  node: TeamFlowNode,
+  resumes: boolean,
+) =>
+  step.callerKey === undefined &&
+  node.context !== "selected" &&
+  !(resumes && step.resume !== undefined);
+
 /** What a step's agent is told. Its instructions reach it apart from this, as private context. */
 export function teamFlowStepPrompt(input: {
   readonly graph: TeamFlow;
@@ -125,6 +135,10 @@ export function teamFlowStepPrompt(input: {
    * part of this prompt.
    */
   readonly textOnly?: boolean;
+  /** The user's message as this agent reads it; absent, the text the run keeps. */
+  readonly request?: string | undefined;
+  /** Files of the user's message that a text-only agent does not get. */
+  readonly unseenFiles?: ReadonlyArray<string>;
   /** A compact step's summary of the earlier step it goes on from, in place of its session. */
   readonly handoff?: { readonly from: string; readonly summary: string } | undefined;
 }): string {
@@ -160,8 +174,14 @@ export function teamFlowStepPrompt(input: {
   );
   if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
   if (node.kind === "router") lines.push("", "Decide which branch the work takes next.");
-  if (state.request !== undefined && node.context !== "selected") {
-    lines.push("", "The request:", state.request);
+  const request = input.request ?? state.request;
+  if (request !== undefined && teamFlowPromptHasRequest(step, node, input.resumes)) {
+    lines.push("", "The request:", request);
+    if (input.unseenFiles !== undefined && input.unseenFiles.length > 0)
+      lines.push(
+        "",
+        `The request came with files you cannot see: ${input.unseenFiles.join(", ")}. Say so if your answer depends on them.`,
+      );
   }
   if (input.transcript !== undefined && input.transcript !== "") {
     lines.push("", "The conversation before it:", input.transcript);

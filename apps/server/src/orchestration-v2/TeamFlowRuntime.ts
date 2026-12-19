@@ -25,6 +25,7 @@ import {
   isTextOnlyTeamFlowAgent,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
+import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
@@ -64,7 +65,11 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { TeamFlowSteps } from "./TeamFlowSteps.ts";
 import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "./teamFlowRuns.ts";
-import { teamFlowCompactPrompt, teamFlowStepPrompt } from "./teamFlowStepPrompt.ts";
+import {
+  teamFlowCompactPrompt,
+  teamFlowPromptHasRequest,
+  teamFlowStepPrompt,
+} from "./teamFlowStepPrompt.ts";
 
 export class TeamFlowRuntime extends Context.Service<
   TeamFlowRuntime,
@@ -212,6 +217,17 @@ const make = Effect.gen(function* () {
   const fail = (run: OrchestrationV2Run, state: OrchestrationV2TeamFlowRunState, reason: string) =>
     apply(run, `team-flow:${run.id}:fail:${state.updatedAt}`, { type: "fail", reason });
 
+  /** The message the run answers. It stays on the thread: the run's state keeps only its text. */
+  const messageOf = (run: OrchestrationV2Run) =>
+    projections
+      .getThreadRecords(run.threadId, ["messages"], { messageIds: [run.userMessageId] })
+      .pipe(
+        Effect.orDie,
+        Effect.map(({ messages }) =>
+          messages.find((candidate) => candidate.id === run.userMessageId),
+        ),
+      );
+
   /** The graph's pinned version, or why the run cannot begin. */
   const prepareBegin = Effect.fn("TeamFlowRuntime.prepareBegin")(function* (
     run: OrchestrationV2Run,
@@ -226,10 +242,7 @@ const make = Effect.gen(function* () {
           "Agent teams are turned off, so this team flow did not run. Turn them on in Settings and send the message again.",
       };
     }
-    const { messages } = yield* projections
-      .getThreadRecords(run.threadId, ["messages"], { messageIds: [run.userMessageId] })
-      .pipe(Effect.orDie);
-    const message = messages.find((candidate) => candidate.id === run.userMessageId);
+    const message = yield* messageOf(run);
     if (message === undefined) {
       return { ok: false as const, reason: "The message this team flow answers was not found." };
     }
@@ -595,6 +608,7 @@ const make = Effect.gen(function* () {
     const schema = teamFlowTextStepOutputSchema(graph, step) as
       | Readonly<Record<string, Schema.Json>>
       | undefined;
+    const message = yield* messageOf(run);
     const promptFor = (handoff: { readonly from: string; readonly summary: string } | undefined) =>
       teamFlowStepPrompt({
         graph,
@@ -606,6 +620,14 @@ const make = Effect.gen(function* () {
         resumes: false,
         answer: schema === undefined ? "reply" : "submit",
         textOnly: true,
+        request:
+          state.request === undefined || message?.context === undefined
+            ? undefined
+            : projectComposerContextForProvider({
+                text: state.request,
+                records: message.context.records,
+              }),
+        unseenFiles: message?.attachments.map((attachment) => attachment.name) ?? [],
         handoff,
       });
     const turnId = yield* recordLaunch(run, step);
@@ -723,6 +745,10 @@ const make = Effect.gen(function* () {
         ? yield* transcriptOf(run)
         : undefined;
     const decides = teamFlowStepDecides(graph, step);
+    const resumes = continueIn !== undefined && continueIn === step.threadId;
+    const message = teamFlowPromptHasRequest(step, node, resumes)
+      ? yield* messageOf(run)
+      : undefined;
     const started = yield* steps
       .start({
         key: launchKey,
@@ -742,10 +768,14 @@ const make = Effect.gen(function* () {
           agent,
           node,
           transcript,
-          resumes: continueIn !== undefined && continueIn === step.threadId,
+          resumes,
           answer: decides ? "submit" : "reply",
           handoff,
         }),
+        message:
+          message === undefined
+            ? undefined
+            : { attachments: message.attachments, context: message.context },
         // A step with nothing to choose submits nothing: its reply is its result.
         outputSchema: decides
           ? (teamFlowStepOutputSchema(graph, step) as Readonly<Record<string, Schema.Json>>)
