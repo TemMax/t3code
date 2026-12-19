@@ -113,6 +113,7 @@ For each agent step, write its task and choose the context it receives.
 - **The thread** includes recent messages from completed turns in this chat.
 - **A fresh session** starts with only the request and earlier results. Use it for an independent review.
 - **Its last session in this run** continues where the same agent last worked.
+- **Its session across messages** goes on where this agent stopped, also at an earlier message of the thread. Use it for an agent that should remember what it did for your previous message.
 - **Only chosen results** gives the step the results you select. Choose steps that always finish before this one. For example, after parallel tests and review you can use both results. If a router can skip the tests, the editor asks you to remove that input before publishing.
 - **Compact** starts a fresh session from a summary of one earlier step's work. Pick that step under **Source step**. Any agent may have run it. The receiving model first summarizes the request, the source step's task and its inputs and result. This extra request runs without tools, the session history or the agents' private instructions.
 - **Continue from step** goes on in the session of an earlier step that the same full agent ran. Choose the most recent step in that session. For example, if Review continues Draft, then Publish should continue Review. Two branches of a router can both choose Draft because only one branch runs. If someone else uses the session before the step starts, the run stops and explains why.
@@ -124,11 +125,32 @@ The source step must finish on every route before this one, like a chosen result
 Select an agent's step and choose under **How it works** in the side panel.
 
 - **Full agent** (default) works in the project with its tools and skills, within its permissions.
-- **Text only** works from the information passed to the step, without access to the project, tools, skills or thread history. It requires a Claude or Codex model on the server. Switching an agent to text only removes its skills, and it stops working in its own worktree. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
+- **Text only** works from the information passed to the step, without access to the project, tools, skills or thread history. It requires a Claude or Codex model on the server. Switching an agent to text only removes its skills, and it stops working in a worktree and starting subagents. It cannot consult or delegate, and it has no session to go on in, so use a fresh session, chosen results or **Compact**. It can still be a router, send work back, or be consulted. T3 Code never runs a text-only agent as a full agent instead. If its model can't answer without tools here, the run stops before any step starts.
 
 Text-only calls and **Compact** summaries run in an empty folder. Claude skips your personal `CLAUDE.md` and style settings. Codex can still include the global `AGENTS.md` or `AGENTS.override.md` from its sign-in folder. Those instructions can affect the answer and count toward input tokens.
 
-A step with no decision to make can finish with its reply. It doesn't need an extra tool call to submit the result. A router must still select a valid branch. A reply that only describes the branch fails the step.
+Select **May start subagents and other threads** to let a full agent hand out work on its own, for example to run a skill that uses subagents. They work within the agent's permissions. What they use doesn't count toward the team's limits or token budget.
+
+A step uses its agent's skills. To load others for one step, choose **Only for this step** under its skills. An empty list means no skills.
+
+A step can also work in the worktree of an earlier step. Choose that step under where this one works, for example to let a reviewer run the tests on the builder's uncommitted changes. Both steps see and change the same files. If that worktree is gone when the step starts, the run stops and names the step.
+
+A step with no decision to make can finish with its reply. It doesn't need an extra tool call to submit the result. A router with an agent must still select a valid branch. A reply that only describes the branch fails the step.
+
+### Let the run decide from fields
+
+A field is a short value an agent must submit with its result, such as `verdict` with the allowed values `pass` and `fail`. Connections can then depend on it, so T3 Code decides where the work goes instead of the agent.
+
+1. Select the agent's step and choose **Add field**. Give it a name and, if you can, its allowed values. Say what it means so the agent knows what to submit.
+2. Select a connection and choose **When a field has a value**. The field can come from this step or from one that always runs before it.
+
+A connection can also depend on your message: on its first word, how it starts, or what it contains. For example, start a message with `hotfix` to skip the planning step.
+
+- A **Next** connection with a condition runs only when the condition holds. Each step still needs one way on without a condition.
+- A **Send back** with a condition sends the work back on its own when the condition holds, up to its limit. The agent doesn't choose it.
+- A router can work without an agent. It takes the first branch whose condition holds, or else the one branch without a condition, and no model runs.
+
+**Simulate** asks for the message and the field values, so you can check each path before publishing.
 
 ### Run a project script
 
@@ -166,21 +188,21 @@ process.stdin.on("end", () => {
 
 Before the first step, T3 Code records the SHA-256 of each script file in the thread's worktree or project folder. Use a readable file of at most 16 MiB that already exists when the run starts. You can use an uncommitted file.
 
-Each attempt shows the path, SHA-256 and arguments. Only approve a file and dependencies you trust. T3 Code checks the file again before starting it. If the contents have changed, even during an earlier step, the script won't run. Restore the original contents and retry, or send the message again to approve a new version. The check covers only the entry file. Its interpreter, imports and other programs can change independently.
+The request shows the path, SHA-256 and arguments. Only approve a file and dependencies you trust. T3 Code checks the file again before starting it. If the contents have changed, even during an earlier step, the script won't run. Restore the original contents and retry, or send the message again to approve a new version. The check covers only the entry file. Its interpreter, imports and other programs can change independently.
 
-A retry or a send-back that reaches it again asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
+A retry or a send-back that reaches the script again asks again. To be asked only once, choose **Once for each team run** under **When to ask you**. The script can then run again in the same run without asking, with exactly the approved file and arguments. The results it reads can differ each time, so choose this only for a script that is safe with any of them. The next message asks again. Declining cancels the run. Simulating or importing a team never runs a script, and the editor's chat can't add a script or change its file or arguments.
 
 Only a person signed in to T3 Code with permission to run commands on this machine (`terminal:operate`) can approve a script. Scripts don't run in a thread started through a link that can't run commands here, or when your organization limits threads below Full access or turns project commands off.
 
-If T3 Code stops or restarts while a script runs, the step fails and the script isn't run again on its own. Retry it to be asked again.
+If T3 Code stops or restarts while a script runs, the step fails and the script isn't run again on its own. Retry it to run it again.
 
 Select a step and open one of its **Connections** to change the destination. Choose **Add a connection** to keep the current route and add another.
 
 - **Next** hands the result on. Several from one step run in parallel, and a step waits for all that ran.
 - A **Router** step picks exactly one branch by its label.
-- **Send back** returns the work to an earlier step, up to its limit per run. Everything after that step runs again.
+- **Send back** returns the work to an earlier step, up to its limit per run. Everything after that step runs again. When steps run in parallel, the others finish first, so the earlier step gets all their feedback at once.
 - **Consult** lets a step ask another agent for advice, up to its limit, and then carry on itself.
-- **Delegate** hands part of the task to another agent and returns its result to the step that asked.
+- **Delegate** hands part of the task to another agent and returns its result to the step that asked. Both **Consult** and **Delegate** can also call a subflow.
 - An **Approval** step waits for your decision.
 - Use **Subflow** to run the same set of steps in several places. The parent step waits for the subflow to finish.
 
@@ -197,7 +219,7 @@ When the agent proposes changes, choose **Before** for the current draft or **Af
 Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the agent works, its proposal is dropped: ask again.
 
 - The chat doesn't appear among your threads. It is deleted when you discard the draft, end the chat, or close the editor with nothing left unsaved. A draft you keep keeps its chat while this window stays open.
-- A proposal can add skills to an agent, and shows each one before you apply it. It can't give an agent more access, move an agent out of its own worktree, link to another team, or add or change a script. Make those changes yourself.
+- A proposal can add skills to an agent, and shows each one before you apply it. It can't give an agent more access to your files and commands, move an agent out of its own worktree, link to another team, or add or change a script. Make those changes yourself.
 - Applying a proposal never publishes it.
 - The chat is unavailable when your organization manages agent teams.
 
@@ -223,6 +245,7 @@ Open the thread details to follow the run on its pinned graph. Select a step to 
 
 - **Pause** finishes the steps already running and starts no new ones. **Resume** goes on.
 - A failed step pauses the run. Retry it, or stop the run.
+- A team can have a **Token budget**. Once its steps used that many tokens, the run pauses before it starts more work. Work already running finishes, so a run can go over. Each **Resume** allows as many tokens again. Input tokens include cache reads. Subagents and providers that report no usage count as nothing.
 - When a send-back limit is used up, the run pauses. Resuming goes on without sending the work back again.
 - **Stop** ends the run and its steps. A stopped run can't be resumed. Send a new message to start again.
 - At an approval step, choose **Approve** to continue or **Decline** to stop. If the step has a send-back connection, declining sends the work back up to its limit. Where a note field is available, your note goes with the decision.
@@ -245,4 +268,4 @@ On web or desktop, choose **Review in the editor** on a finished run to ask the 
 - A run allows up to 128 agent turns and script attempts combined, including retries. It can recover from five server restarts during active work. Restarts while paused or waiting only for your decision don’t count.
 - People watching through a guest link see the final answer. The step journal and agent instructions stay private. A guest's message can't start a team graph.
 - On phones you can pick and update a version, follow steps, approve or decline, pause, resume, retry and stop. Create and edit graphs on web or desktop.
-- Text-only agents, scripts, **Compact** and **Continue from step** need an updated T3 Code on the environment. An older one can't save or run such a team, and an exported file with them doesn't open in an older version.
+- Text-only agents, scripts, **Compact**, **Continue from step**, fields, conditions, a token budget and the other newer settings need an updated T3 Code on the environment. An older one can't save or run such a team, and an exported file with them doesn't open in an older version.
