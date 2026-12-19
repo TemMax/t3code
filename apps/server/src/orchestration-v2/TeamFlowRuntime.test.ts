@@ -18,6 +18,7 @@ import {
   type TeamFlow,
   ThreadAgentTeamId,
   ThreadId,
+  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   teamFlowApprovalRequestId,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
@@ -468,6 +469,13 @@ const flows: Record<string, TeamFlow> = {
   talking,
   shared,
   budgeted: { ...talking, name: "Budgeted", budget: { tokens: 10 } },
+  lean: {
+    ...talking,
+    name: "Lean",
+    agents: agents.map((agent) =>
+      agent.id === "builder" ? { ...agent, lean: "tools", skills: ["review"] } : agent,
+    ),
+  },
 };
 
 interface Started {
@@ -1036,6 +1044,77 @@ describe("TeamFlowRuntime", () => {
         assert.include(third[0]!.input.prompt, "The conversation before it:");
         assert.include(third[0]!.input.prompt, "Now rename it.");
         assert.equal(third[2]!.input.thread, third[0]!.turn.threadId);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("starts a lean agent's step with its lean session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const lean = yield* send("lean", "lean", "Add a flag.");
+        yield* runtime.reconcile(lean.threadId, lean.runId);
+        assert.deepEqual(script.started[0]!.input.leanSession, {
+          level: "tools",
+          skills: ["review"],
+        });
+        const plain = yield* send("plain-lean", "talking", "Add a flag.");
+        yield* runtime.reconcile(plain.threadId, plain.runId);
+        assert.isUndefined(script.started[1]!.input.leanSession);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("starts a new conversation thread when the agent's lean session changed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("lean-change", "talking", "Add a flag.");
+        const play = Effect.fn("test.play")(function* (run: RunId) {
+          const from = script.started.length;
+          yield* runtime.reconcile(threadId, run);
+          for (const said of ["Planned.", "Checked.", "Closed."]) {
+            yield* answer(script.started.at(-1)!, { result: said });
+            yield* quiet.awaitIdle;
+          }
+          return script.started.slice(from);
+        });
+        const first = yield* play(runId);
+
+        const store = yield* TeamFlowStore.TeamFlowStore;
+        const flowId = (yield* store.list.pipe(Effect.orDie)).find(
+          (flow) => flow.name === "Talking",
+        )!.id;
+        const next = yield* store
+          .publish(
+            {
+              id: flowId,
+              expectedVersion: 1,
+              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+              graph: {
+                ...talking,
+                agents: agents.map((agent) =>
+                  agent.id === "builder" ? { ...agent, lean: "tools" } : agent,
+                ),
+              },
+            },
+            { person: true },
+          )
+          .pipe(Effect.orDie);
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:flow:lean-change:choose"),
+          threadId,
+          agentTeamId: teamFlowPick(flowId, next.version.version),
+        });
+        const second = yield* play(yield* sendAgain(threadId, "two", "Now rename it."));
+        assert.isUndefined(second[0]!.input.thread, "the lean change starts a new session");
+        assert.notEqual(second[0]!.turn.threadId, first[0]!.turn.threadId);
+        assert.deepEqual(second[0]!.input.leanSession, { level: "tools", skills: [] });
       }),
     ).pipe(Effect.provide(layerHarness)),
   );

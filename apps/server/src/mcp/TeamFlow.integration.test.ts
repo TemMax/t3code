@@ -508,6 +508,7 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
                     interactionMode: "default",
                     branch: null,
                     worktreePath: workspace,
+                    ...(input.leanSession === undefined ? {} : { leanSession: input.leanSession }),
                     workflowRun: {
                       environmentId: EnvironmentId.make(`environment:${name}`),
                       ...input.origin,
@@ -1667,6 +1668,27 @@ describe("team flows", () => {
         assert.lengthOf(told, 2);
         for (const prompt of told) assert.include(prompt, SECRET);
         assert.include(told[1], "Now rename it.");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a lean agent's step thread carries the lean session", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* flowHarness("team-flow-lean", { execution: "real" });
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const version = yield* h.publish({
+          ...resumed,
+          agents: [{ ...agents[0]!, lean: "project" }, ...agents.slice(1)],
+        });
+        yield* h.choose(teamFlowPick(version.id, version.version));
+        const runId = yield* h.send("Draft the release.");
+        yield* h.settle(runId);
+        const { input, turn } = h.steps.started[0]!;
+        const expected = { level: "project" as const, skills: [] };
+        assert.deepEqual(input.leanSession, expected);
+        const { thread } = yield* h.orchestrator.getThreadProjection(turn.threadId);
+        assert.deepEqual(thread.leanSession, expected);
       }).pipe(Effect.provide(layer));
     }),
   );
