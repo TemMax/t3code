@@ -210,11 +210,29 @@ export type TeamFlowAgent = typeof TeamFlowAgent.Type;
 export const TeamFlowPosition = Schema.Struct({ x: Coordinate, y: Coordinate });
 export type TeamFlowPosition = typeof TeamFlowPosition.Type;
 
+export const MAX_TEAM_FLOW_FIELDS = 8;
+/** The most a field without a list of `values` keeps. */
+export const TEAM_FLOW_FIELD_VALUE_MAX_CHARS = 200;
+const FieldValue = TrimmedNonEmptyString.check(Schema.isMaxLength(TEAM_FLOW_FIELD_VALUE_MAX_CHARS));
+
+/** A short value a step's agent must submit with its result; `values` lists the allowed ones. */
+export const TeamFlowField = Schema.Struct({
+  name: TeamFlowKey,
+  values: Schema.optionalKey(
+    Schema.Array(Label).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+  ),
+  description: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(SUMMARY_MAX_CHARS))),
+});
+export type TeamFlowField = typeof TeamFlowField.Type;
+
 export const TeamFlowNode = Schema.Struct({
   id: TeamFlowKey,
   name: Name,
   kind: TeamFlowNodeKind,
-  /** Required for `agent` and `router`; optional for `output`; absent elsewhere. */
+  /**
+   * Required for `agent`, optional for `output`, absent elsewhere. A `router` without one takes
+   * the first branch whose `match` holds.
+   */
   agentId: Schema.optionalKey(TeamFlowKey),
   /** The step's job; for `approval`, the question put to the person. */
   task: Schema.optionalKey(Text),
@@ -227,11 +245,33 @@ export const TeamFlowNode = Schema.Struct({
   sourceStepId: Schema.optionalKey(TeamFlowKey),
   /** For `script`: the project executable it runs. */
   script: Schema.optionalKey(TeamFlowScript),
+  /** For `agent` and `router` steps with an agent: what it submits besides its result. */
+  fields: Schema.optionalKey(
+    Schema.Array(TeamFlowField).check(Schema.isMaxLength(MAX_TEAM_FLOW_FIELDS)),
+  ),
   position: Schema.optionalKey(TeamFlowPosition),
   icon: Schema.optionalKey(Label),
   tone: Schema.optionalKey(TeamFlowTone),
 });
 export type TeamFlowNode = typeof TeamFlowNode.Type;
+
+/**
+ * When a connection is taken: a field of `step` (the edge's source when absent) has this value, or
+ * the user's message does. Both compare trimmed and case-insensitively; `command` compares the
+ * message's first word.
+ */
+export const TeamFlowMatch = Schema.Union([
+  Schema.Struct({
+    field: TeamFlowKey,
+    equals: FieldValue,
+    step: Schema.optionalKey(TeamFlowKey),
+  }),
+  Schema.Struct({
+    request: Schema.Literals(["command", "starts-with", "contains"]),
+    text: FieldValue,
+  }),
+]);
+export type TeamFlowMatch = typeof TeamFlowMatch.Type;
 
 export const TeamFlowEdge = Schema.Struct({
   from: TeamFlowKey,
@@ -241,6 +281,8 @@ export const TeamFlowEdge = Schema.Struct({
   when: Schema.optionalKey(Label),
   /** Required for `return`, `consult` and `delegate`: how often it may be taken in one run. */
   limit: Schema.optionalKey(EdgeLimit),
+  /** The runtime takes a `next` or `return` with it only when it holds; no agent decides. */
+  match: Schema.optionalKey(TeamFlowMatch),
 });
 export type TeamFlowEdge = typeof TeamFlowEdge.Type;
 
@@ -420,18 +462,27 @@ function teamFlowMayRunTogether(
   b: string,
 ): boolean {
   if (ancestors.get(a)?.has(b) === true || ancestors.get(b)?.has(a) === true) return false;
-  return teamFlowRoutes(scope, a).together.has(b) || teamFlowRoutes(scope, b).together.has(a);
+  return (
+    teamFlowRoutes(scope, a, "may").together.has(b) ||
+    teamFlowRoutes(scope, b, "may").together.has(a)
+  );
 }
 
-function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: string) {
+/** `conditional` says whether a `next` with a `match` counts: as one that `must` run, or `may`. */
+function teamFlowRoutes(
+  scope: Pick<GraphScope, "nodes" | "edges">,
+  nodeId: string,
+  conditional: "must" | "may" = "must",
+) {
   const kinds = new Map(scope.nodes.map((node) => [node.id, node.kind]));
-  const after = new Map<string, string[]>();
+  const sure = new Map<string, string[]>();
   const before = new Map<string, string[]>();
   for (const edge of scope.edges) {
     if (edge.kind !== "next" || edge.from === edge.to) continue;
     if (!kinds.has(edge.from) || !kinds.has(edge.to)) continue;
-    after.set(edge.from, [...(after.get(edge.from) ?? []), edge.to]);
     before.set(edge.to, [...(before.get(edge.to) ?? []), edge.from]);
+    if (conditional === "may" || edge.match === undefined || kinds.get(edge.from) === "router")
+      sure.set(edge.from, [...(sure.get(edge.from) ?? []), edge.to]);
   }
   const intersect = (sets: ReadonlyArray<ReadonlySet<string>>): Set<string> =>
     sets.length === 0
@@ -445,7 +496,7 @@ function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: stri
     if (known !== undefined) return known;
     // A loop in a draft: assume nothing more until the walk returns.
     forward.set(id, new Set([id]));
-    const targets = (after.get(id) ?? []).map(runsAfter);
+    const targets = (sure.get(id) ?? []).map(runsAfter);
     const result = new Set([id]);
     const implied =
       kinds.get(id) === "router" ? intersect(targets) : targets.flatMap((s) => [...s]);
@@ -479,6 +530,9 @@ function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: stri
 }
 
 const AGENT_KINDS: ReadonlySet<TeamFlowNodeKind> = new Set(["agent", "router"]);
+const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const hasRepeats = (texts: ReadonlyArray<string>) =>
+  texts.some((text, index) => texts.slice(0, index).some((other) => sameText(text, other)));
 const BOUNDED_KINDS: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult", "delegate"]);
 
 /** Whether `agent` runs only as a tool-free text answer. */
@@ -522,8 +576,16 @@ function validateScope(
 
   for (const node of scope.nodes) {
     const path = `nodes.${node.id}`;
-    if (AGENT_KINDS.has(node.kind) && node.agentId === undefined)
+    if (node.kind === "agent" && node.agentId === undefined)
       issue("agent", path, "This step needs an agent.");
+    const fields = node.fields ?? [];
+    if (fields.length > 0 && (!AGENT_KINDS.has(node.kind) || node.agentId === undefined))
+      issue("agent", path, "Only an agent or router step with an agent submits fields.");
+    if (hasRepeats(fields.map((field) => field.name)))
+      issue("duplicate-id", path, "Give each field of this step its own name.");
+    for (const field of fields)
+      if (hasRepeats(field.values ?? []))
+        issue("duplicate-id", path, `Field "${field.name}" lists a value twice.`);
     if (node.agentId !== undefined && node.kind !== "output" && !AGENT_KINDS.has(node.kind))
       issue("agent", path, `A ${node.kind} step has no agent.`);
     if (node.agentId !== undefined && !agents.has(node.agentId))
@@ -590,6 +652,48 @@ function validateScope(
       issue("limit", path, "Only return, consult and delegate connections have a limit.");
     if (from === undefined || to === undefined) return;
     if (to.kind === "start") issue("edge", path, "Nothing leads into the start step.");
+    const match = edge.match;
+    if (match !== undefined) {
+      if (edge.kind !== "next" && edge.kind !== "return")
+        issue("edge", path, `A ${edge.kind} connection has no condition: its agent decides.`);
+      else if (edge.kind === "next" && from.kind === "router" && from.agentId !== undefined)
+        issue(
+          "route",
+          path,
+          "This router's agent chooses the branch. Remove the condition, or the agent.",
+        );
+      if ("field" in match) {
+        const source = match.step === undefined ? from : nodes.get(match.step);
+        const field = source?.fields?.find((candidate) => candidate.name === match.field);
+        if (source === undefined)
+          issue("missing-reference", path, `No step "${match.step}" whose field this reads.`);
+        else if (field === undefined)
+          issue(
+            "missing-reference",
+            path,
+            `"${source.name}" has no field "${match.field}".${match.step === undefined && from.kind === "router" ? " Name the step that has it." : ""}`,
+          );
+        else if (
+          field.values !== undefined &&
+          !field.values.some((value) => sameText(value, match.equals))
+        )
+          issue(
+            "route",
+            path,
+            `"${match.equals}" is not one of the values of "${match.field}": ${field.values.join(", ")}.`,
+          );
+        if (
+          source !== undefined &&
+          source.id !== from.id &&
+          !teamFlowReliableInputs(scope, from.id).has(source.id)
+        )
+          issue(
+            "context",
+            path,
+            `"${source.name}" does not finish on every route before "${from.name}", so its field may be missing.`,
+          );
+      }
+    }
     if (from.kind === "output" && edge.kind !== "consult" && edge.kind !== "delegate")
       issue("edge", path, "An output step ends the graph.");
     if (edge.kind === "next") {
@@ -602,6 +706,14 @@ function validateScope(
     }
     if (edge.kind === "return" && from.kind === "script")
       issue("edge", path, "A script hands its output on; it cannot send work back.");
+    if (edge.kind === "return" && from.kind === "router" && from.agentId === undefined)
+      issue(
+        "edge",
+        path,
+        "A router without an agent only chooses a branch; it cannot send work back.",
+      );
+    if (edge.kind === "return" && match !== undefined && !AGENT_KINDS.has(from.kind))
+      issue("edge", path, `A ${from.kind} step's return has no condition.`);
     if (edge.kind === "consult" || edge.kind === "delegate") {
       if (from.agentId === undefined)
         issue("edge", path, `Only a step with an agent can ${edge.kind}.`);
@@ -618,8 +730,33 @@ function validateScope(
   });
 
   for (const node of scope.nodes) {
-    if (node.kind !== "router") continue;
-    const branches = scope.edges.filter((edge) => edge.kind === "next" && edge.from === node.id);
+    const from = (kind: TeamFlowEdgeKind) =>
+      scope.edges.filter((edge) => edge.kind === kind && edge.from === node.id);
+    const conditional = (edges: ReadonlyArray<TeamFlowEdge>) =>
+      edges.filter((edge) => edge.match !== undefined).length;
+    const returns = from("return");
+    if (conditional(returns) > 0 && conditional(returns) < returns.length)
+      issue(
+        "edge",
+        `nodes.${node.id}`,
+        "Give every return of this step a condition, or none, so it is clear who decides.",
+      );
+    const branches = from("next");
+    if (node.kind !== "router") {
+      if (branches.length > 0 && conditional(branches) === branches.length)
+        issue(
+          "route",
+          `nodes.${node.id}`,
+          "Give this step one next connection without a condition, so the work always goes on.",
+        );
+      continue;
+    }
+    if (node.agentId === undefined && conditional(branches) !== branches.length - 1)
+      issue(
+        "agent",
+        `nodes.${node.id}`,
+        "Choose an agent for this router, or give every branch but exactly one a condition.",
+      );
     if (branches.length < 2)
       issue("route", `nodes.${node.id}`, "A router chooses between at least two branches.");
     const labels = branches.flatMap((edge) => (edge.when === undefined ? [] : [edge.when]));
@@ -628,6 +765,8 @@ function validateScope(
   }
 
   for (const target of sideTargets) {
+    if ((nodes.get(target)?.fields?.length ?? 0) > 0)
+      issue("agent", `nodes.${target}`, "A consulted step only answers; it submits no fields.");
     if (next.has(target) || incomingNext.has(target))
       issue(
         "edge",
@@ -708,7 +847,7 @@ function validateScope(
               step.id !== node.id &&
               step.context === "from-step" &&
               step.sourceStepId === sourceId &&
-              routes?.together.has(step.id),
+              teamFlowRoutes(scope, node.id, "may").together.has(step.id),
           );
           if (other)
             issue(
@@ -969,6 +1108,15 @@ const pickNode = (node: TeamFlowNode): TeamFlowNode => ({
           ...(node.script.args === undefined ? {} : { args: [...node.script.args] }),
         },
       }),
+  ...(node.fields === undefined
+    ? {}
+    : {
+        fields: node.fields.map((field) => ({
+          name: field.name,
+          ...(field.values === undefined ? {} : { values: [...field.values] }),
+          ...(field.description === undefined ? {} : { description: field.description }),
+        })),
+      }),
   ...(node.position === undefined ? {} : { position: { x: node.position.x, y: node.position.y } }),
   ...(node.icon === undefined ? {} : { icon: node.icon }),
   ...(node.tone === undefined ? {} : { tone: node.tone }),
@@ -980,6 +1128,7 @@ const pickEdge = (edge: TeamFlowEdge): TeamFlowEdge => ({
   kind: edge.kind,
   ...(edge.when === undefined ? {} : { when: edge.when }),
   ...(edge.limit === undefined ? {} : { limit: edge.limit }),
+  ...(edge.match === undefined ? {} : { match: { ...edge.match } }),
 });
 
 const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows">) => ({
@@ -1028,8 +1177,15 @@ type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows"> & {
 /** Whether a graph uses a field of the control format, which `teamFlowControl` servers keep. */
 function teamFlowUsesControl(graph: FormatGraph): boolean {
   if (graph.agents.some((agent) => agent.subagents !== undefined)) return true;
-  return [graph, ...(graph.subflows ?? [])].some(({ nodes }) =>
-    nodes.some((node) => node.context === "conversation"),
+  return [graph, ...(graph.subflows ?? [])].some(
+    ({ nodes, edges }) =>
+      edges.some((edge) => edge.match !== undefined) ||
+      nodes.some(
+        (node) =>
+          node.context === "conversation" ||
+          node.fields !== undefined ||
+          (node.kind === "router" && node.agentId === undefined),
+      ),
   );
 }
 

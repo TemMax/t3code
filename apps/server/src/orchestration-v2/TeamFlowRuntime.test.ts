@@ -33,9 +33,12 @@ import {
   teamFlowSourceStep,
   teamFlowStepExecution,
   teamFlowStepInputs,
+  teamFlowStepOutcome,
+  teamFlowStepOutputSchema,
   teamFlowStepsExecuting,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
+  teamFlowTextStepOutputSchema,
 } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -2920,4 +2923,186 @@ const intakeFor = Effect.gen(function* () {
           },
       { managesProviders: true, operatesTerminal, ...(person === undefined ? {} : { person }) },
     ).pipe(Effect.provideService(ThreadManagement.ThreadManagementService, threads));
+});
+
+/** Build says whether tests are needed; the review's verdict sends work back; a router reads both. */
+const verdicts: TeamFlow = {
+  name: "Verdicts",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    {
+      id: "build",
+      name: "Build",
+      kind: "agent",
+      agentId: "builder",
+      fields: [{ name: "needsTests", values: ["yes", "no"] }],
+    },
+    {
+      id: "review",
+      name: "Review",
+      kind: "agent",
+      agentId: "reviewer",
+      fields: [
+        { name: "verdict", values: ["pass", "fail"], description: "Fail what is broken." },
+        { name: "why" },
+      ],
+    },
+    { id: "test", name: "Test", kind: "agent", agentId: "tester" },
+    { id: "pick", name: "Pick", kind: "router" },
+    { id: "long", name: "Long", kind: "output" },
+    { id: "short", name: "Short", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "review", kind: "next" },
+    { from: "build", to: "test", kind: "next", match: { field: "needsTests", equals: "YES" } },
+    {
+      from: "review",
+      to: "build",
+      kind: "return",
+      limit: 1,
+      match: { field: "verdict", equals: "fail" },
+    },
+    { from: "review", to: "pick", kind: "next" },
+    { from: "test", to: "pick", kind: "next" },
+    {
+      from: "pick",
+      to: "long",
+      kind: "next",
+      when: "Tested",
+      match: { step: "build", field: "needsTests", equals: "yes" },
+    },
+    { from: "pick", to: "short", kind: "next", when: "Otherwise" },
+  ],
+};
+
+describe("applyTeamFlowInput with fields and conditions", () => {
+  const pass = { fields: { verdict: "pass", why: "clean" } };
+
+  it("runs a conditional branch only when its field says so, and the join waits for what ran", () => {
+    const tested = play(verdicts);
+    tested.finish("build#1", { fields: { needsTests: " Yes " } });
+    assert.deepEqual(tested.step("build#1")?.fields, { needsTests: "yes" });
+    assert.deepEqual(tested.busy, ["review#1", "test#1"]);
+    const inputs = teamFlowStepInputs(tested.state, tested.step("review#1")!);
+    assert.deepEqual(inputs, {
+      ok: true,
+      inputs: [{ name: "Build", result: "build#1 done", fields: { needsTests: "yes" } }],
+    });
+    tested.finish("review#1", pass);
+    assert.isUndefined(tested.step("pick#1"));
+    const launches = tested.state.launches;
+    tested.finish("test#1");
+    assert.equal(tested.step("pick#1")?.branch, "Tested");
+    assert.equal(tested.state.launches, launches, "the router started no turn");
+    assert.equal(tested.step("short#1")?.status, "skipped");
+    const { ended } = tested.last;
+    assert.equal(ended?.status, "completed");
+    for (const part of ["review#1 done", "verdict: pass", "test#1 done"])
+      assert.include(ended?.status === "completed" ? ended.output : "", part);
+
+    const plain = play(verdicts);
+    plain.finish("build#1", { fields: { needsTests: "no" } });
+    assert.equal(plain.step("test#1")?.status, "skipped");
+    plain.finish("review#1", pass);
+    assert.equal(plain.step("pick#1")?.branch, "Otherwise");
+    assert.equal(plain.last.ended?.status, "completed");
+  });
+
+  it("sends work back by the field, waits for the branch beside it, and pauses at the limit", () => {
+    const run = play(verdicts);
+    run.finish("build#1", { fields: { needsTests: "yes" } });
+    run.finish("review#1", { fields: { verdict: "FAIL", why: "broken" } });
+    assert.equal(run.step("review#1")?.returningTo, "build");
+    assert.deepEqual(run.busy, ["test#1"]);
+    run.finish("test#1");
+    assert.deepEqual(run.busy, ["build#2"]);
+    assert.include(run.step("build#2")?.feedback ?? "", "review#1 done");
+    run.finish("build#2", { fields: { needsTests: "no" } });
+    run.finish("review#2", { fields: { verdict: "fail", why: "still" } });
+    assert.equal(run.step("review#2")?.status, "exhausted");
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    assert.isTrue(run.step("review#2")?.returnOverridden);
+    assert.equal(run.step("pick#1")?.branch, "Otherwise");
+    assert.equal(run.last.ended?.status, "completed");
+  });
+
+  it("holds a step whose fields are missing or not allowed, and shows where a value was cut", () => {
+    for (const fields of [undefined, {}, { needsTests: "" }, { needsTests: "maybe" }]) {
+      const run = play(verdicts);
+      run.finish("build#1", fields === undefined ? {} : { fields });
+      assert.equal(run.step("build#1")?.status, "failed");
+      assert.include(run.step("build#1")?.error ?? "", "needsTests");
+      assert.deepEqual(run.busy, []);
+      run.apply({ type: "control", action: "retry", key: "build#1" });
+      assert.deepEqual(run.busy, ["build#2"]);
+    }
+    const run = play(verdicts);
+    run.finish("build#1", { fields: { needsTests: "no" } });
+    run.start("review#1");
+    run.finish("review#1", { fields: { verdict: "pass", why: "w".repeat(500) } });
+    const why = run.last.state.steps.find((step) => step.key === "review#1")?.fields?.why ?? "";
+    assert.lengthOf(why, 200);
+    assert.isTrue(why.endsWith("…"));
+  });
+
+  it("asks for the fields as data, and for a send-back only when the agent decides it", () => {
+    const review = { scope: [], nodeId: "review" };
+    const schema = teamFlowStepOutputSchema(verdicts, review);
+    assert.deepEqual(schema.required, ["result", "fields"]);
+    assert.notProperty(schema.properties, "returnTo");
+    assert.deepInclude((schema.properties as Record<string, object>).fields, {
+      required: ["verdict", "why"],
+      additionalProperties: false,
+    });
+    assert.deepEqual(teamFlowTextStepOutputSchema(verdicts, review)?.required, [
+      "result",
+      "fields",
+    ]);
+    assert.deepEqual(
+      teamFlowStepOutcome({ result: "Ok", fields: { verdict: "pass", why: 3, deep: {} } }, ""),
+      { ok: true, result: "Ok", fields: { verdict: "pass", why: "3" } },
+    );
+  });
+
+  it("reads the user's message: a command is its whole first word", () => {
+    const routed = (request: "command" | "starts-with" | "contains", text: string): TeamFlow => ({
+      name: "Commands",
+      agents,
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "pick", name: "Pick", kind: "router" },
+        { id: "yes", name: "Yes", kind: "agent", agentId: "builder" },
+        { id: "no", name: "No", kind: "agent", agentId: "builder" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "pick", kind: "next" },
+        { from: "pick", to: "yes", kind: "next", when: "Yes", match: { request, text } },
+        { from: "pick", to: "no", kind: "next", when: "No" },
+        { from: "yes", to: "out", kind: "next" },
+        { from: "no", to: "out", kind: "next" },
+      ],
+    });
+    for (const [graph, request, taken] of [
+      [routed("command", "/test"), "  /TEST the parser", "yes#1"],
+      [routed("command", "/test"), "/testing the parser", "no#1"],
+      [routed("starts-with", "/test"), "/testing the parser", "yes#1"],
+      [routed("contains", "Parser"), "/testing the parser", "yes#1"],
+      [routed("contains", "lexer"), "/testing the parser", "no#1"],
+    ] as const) {
+      const run = play(graph, request);
+      assert.deepEqual(run.busy, [taken], request);
+      const read = teamFlowStepInputs(run.state, run.step(taken)!);
+      assert.deepEqual(
+        read,
+        { ok: true, inputs: [] },
+        "a router with nothing to hand on is silent",
+      );
+    }
+  });
 });

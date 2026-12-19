@@ -8,7 +8,13 @@ import {
   type TeamFlowEdge,
   type TeamFlowNode,
 } from "@t3tools/contracts";
-import { teamFlowNodeOf, teamFlowScope, teamFlowStepInputs } from "@t3tools/shared/teamFlowRuntime";
+import {
+  TEAM_FLOW_OVERRIDDEN,
+  teamFlowFieldsText,
+  teamFlowNodeOf,
+  teamFlowScope,
+  teamFlowStepInputs,
+} from "@t3tools/shared/teamFlowRuntime";
 
 const PURPOSE_MAX = 200;
 
@@ -91,7 +97,7 @@ function teamFlowStepRoutes(
     }
   }
   for (const edge of scope.edges) {
-    if (edge.from !== node.id || edge.kind !== "return") continue;
+    if (edge.from !== node.id || edge.kind !== "return" || edge.match !== undefined) continue;
     const { name, purpose } = describe(edge);
     lines.push(
       `- Send the work back to ${name} to be redone: set \`returnTo\` to "${edge.to}" and say in \`result\` what to fix.${purpose} ${left(edge)}`,
@@ -106,6 +112,38 @@ function teamFlowStepRoutes(
         ]
       : []),
     ...lines,
+  ];
+}
+
+/** The fields the step submits beside its result, and what the run does with their values. */
+function teamFlowStepFields(
+  graph: TeamFlow,
+  step: OrchestrationV2TeamFlowStep,
+  node: TeamFlowNode,
+): string[] {
+  const fields = node.fields ?? [];
+  const scope = teamFlowScope(graph, step.scope);
+  if (fields.length === 0 || step.callerKey !== undefined || scope === undefined) return [];
+  const nameOf = (id: string) => scope.nodes.find((candidate) => candidate.id === id)?.name ?? id;
+  return [
+    "Set every one of these in `fields`, beside `result`. The run acts on them and the steps after yours read them:",
+    ...fields.map(({ name, values, description }) => {
+      const about = description?.trim();
+      const effects = scope.edges.flatMap(({ from, to, kind, match }) =>
+        from === node.id &&
+        match !== undefined &&
+        "field" in match &&
+        match.field === name &&
+        (match.step === undefined || match.step === node.id)
+          ? [
+              kind === "return"
+                ? ` "${match.equals}" sends the work back to "${nameOf(to)}" with your \`result\`, so say there what to fix.`
+                : ` "${match.equals}" also starts "${nameOf(to)}".`,
+            ]
+          : [],
+      );
+      return `- \`${name}\`: ${values === undefined ? "a short text of your own" : values.map((value) => `"${value}"`).join(" or ")}.${about ? ` ${oneLine(about, PURPOSE_MAX)}` : ""}${effects.join("")}`;
+    }),
   ];
 }
 
@@ -168,7 +206,8 @@ export function teamFlowStepPrompt(input: {
     ? TEXT_FINISH[input.answer]
     : `${agent.subagents === true ? "" : `${ALONE} `}${FINISH[input.answer]}`;
   const routes = teamFlowStepRoutes(graph, state, step, node);
-  const withRoutes = routes.length === 0 ? [] : ["", ...routes];
+  const fields = teamFlowStepFields(graph, step, node);
+  const withRoutes = [fields, routes].flatMap((part) => (part.length === 0 ? [] : ["", ...part]));
   if (!textOnly && input.resumes && step.resume !== undefined)
     return [step.resume, ...withRoutes, "", finish].join("\n");
   const skills = textOnly ? "" : (agent.skills ?? []).map((skill) => `$${skill}`).join(" ");
@@ -219,6 +258,7 @@ export function teamFlowStepPrompt(input: {
     lines.push("", "Results of the steps before yours:");
     for (const earlier of inputs.inputs) {
       lines.push("", `## ${earlier.name}`, "", earlier.result);
+      if (earlier.fields !== undefined) lines.push("", teamFlowFieldsText(earlier.fields));
       if (earlier.note !== undefined) lines.push("", `(${earlier.note})`);
     }
   }
@@ -258,9 +298,17 @@ export function teamFlowCompactPrompt(input: {
   if (inputs.ok && inputs.inputs.length > 0) {
     lines.push("", `Background inputs to "${name}" from earlier steps:`);
     for (const earlier of inputs.inputs)
-      lines.push("", `## ${earlier.name}`, "", clipEnd(earlier.result, SUMMARY_BACKGROUND_MAX));
+      lines.push(
+        "",
+        `## ${earlier.name}`,
+        "",
+        clipEnd(earlier.result, SUMMARY_BACKGROUND_MAX),
+        ...(earlier.fields === undefined ? [] : ["", teamFlowFieldsText(earlier.fields)]),
+      );
   }
   lines.push("", `Final result of "${name}":`, source.result ?? "");
+  if (source.fields !== undefined) lines.push("", teamFlowFieldsText(source.fields));
+  if (source.returnOverridden === true) lines.push("", `(${TEAM_FLOW_OVERRIDDEN})`);
   lines.push("", "Reply with the summary as plain text, and nothing else.");
   return lines.join("\n");
 }

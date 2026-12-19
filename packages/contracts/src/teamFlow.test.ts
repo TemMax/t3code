@@ -987,10 +987,172 @@ describe("conversation context", () => {
   });
 });
 
+describe("fields and conditions", () => {
+  const yesNo = { name: "needsTests", values: ["yes", "no"] };
+  const branch = { from: "pick", kind: "next" } as const;
+  /** Build says whether tests are needed; a router without an agent reads it later. */
+  const decided = (change: (graph: TeamFlow) => TeamFlow = (graph) => graph): TeamFlow =>
+    change({
+      name: "Decided",
+      agents: starter().agents.filter((agent) => agent.id === "dev" || agent.id === "rev"),
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "build", name: "Build", kind: "agent", agentId: "dev", fields: [yesNo] },
+        { id: "test", name: "Test", kind: "agent", agentId: "rev" },
+        {
+          id: "review",
+          name: "Review",
+          kind: "agent",
+          agentId: "rev",
+          fields: [{ name: "verdict", values: ["pass", "fail"] }, { name: "note" }],
+        },
+        { id: "pick", name: "Pick", kind: "router" },
+        { id: "long", name: "Long", kind: "output" },
+        { id: "short", name: "Short", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "review", kind: "next" },
+        { from: "build", to: "test", kind: "next", match: { field: "needsTests", equals: "Yes" } },
+        {
+          from: "review",
+          to: "build",
+          kind: "return",
+          limit: 2,
+          match: { field: "verdict", equals: "fail" },
+        },
+        { from: "review", to: "pick", kind: "next" },
+        { from: "test", to: "pick", kind: "next" },
+        {
+          ...branch,
+          to: "long",
+          when: "Tested",
+          match: { step: "build", field: "needsTests", equals: "yes" },
+        },
+        { ...branch, to: "short", when: "Otherwise" },
+      ],
+    });
+  const changeEdge = (at: number, patch: Partial<TeamFlowEdge>) => (graph: TeamFlow) => ({
+    ...graph,
+    edges: graph.edges.map((edge, index) => (index === at ? { ...edge, ...patch } : edge)),
+  });
+  const at = (graph: TeamFlow) => validateTeamFlow(graph).map(({ code, path }) => [code, path]);
+
+  it("takes conditional branches, returns and a router without an agent", () => {
+    expect(validateTeamFlow(decided())).toEqual([]);
+    // The tester can be skipped, so no later step may count on its result.
+    expect([...teamFlowReliableInputs(decided(), "pick")].sort()).toEqual([
+      "build",
+      "review",
+      "start",
+    ]);
+  });
+
+  it.each([
+    [
+      "an unknown field",
+      changeEdge(2, { match: { field: "tests", equals: "yes" } }),
+      "missing-reference",
+      "edges.2",
+    ],
+    [
+      "a value the field lacks",
+      changeEdge(2, { match: { field: "needsTests", equals: "maybe" } }),
+      "route",
+      "edges.2",
+    ],
+    [
+      "a field of a step that may be skipped",
+      (graph: TeamFlow) =>
+        changeEdge(6, { match: { step: "test", field: "ok", equals: "yes" } })(
+          changeNode(graph, "test", (node) => ({ ...node, fields: [{ name: "ok" }] })),
+        ),
+      "context",
+      "edges.6",
+    ],
+    [
+      "no unconditional next",
+      changeEdge(1, { match: { request: "contains", text: "x" } }),
+      "route",
+      "nodes.build",
+    ],
+    [
+      "a router without an agent and no fallback",
+      changeEdge(7, { match: { request: "command", text: "/x" } }),
+      "agent",
+      "nodes.pick",
+    ],
+    [
+      "a condition beside a router's agent",
+      (graph: TeamFlow) => changeNode(graph, "pick", (node) => ({ ...node, agentId: "rev" })),
+      "route",
+      "edges.6",
+    ],
+    [
+      "fields on a step without an agent",
+      (graph: TeamFlow) => changeNode(graph, "short", (node) => ({ ...node, fields: [yesNo] })),
+      "agent",
+      "nodes.short",
+    ],
+    [
+      "a field listed twice",
+      (graph: TeamFlow) =>
+        changeNode(graph, "build", (node) => ({ ...node, fields: [yesNo, yesNo] })),
+      "duplicate-id",
+      "nodes.build",
+    ],
+    [
+      "a return the agent decides beside one it does not",
+      (graph: TeamFlow) => ({
+        ...graph,
+        nodes: [
+          ...graph.nodes,
+          { id: "plan", name: "Plan", kind: "agent" as const, agentId: "dev" },
+        ],
+        edges: [
+          { from: "start", to: "plan", kind: "next" as const },
+          { from: "plan", to: "build", kind: "next" as const },
+          ...graph.edges.slice(1),
+          { from: "review", to: "plan", kind: "return" as const, limit: 1 },
+        ],
+      }),
+      "edge",
+      "nodes.review",
+    ],
+  ] as ReadonlyArray<readonly [string, (graph: TeamFlow) => TeamFlow, string, string]>)(
+    "refuses %s",
+    (_, change, code, path) => {
+      expect(at(decided(change))).toContainEqual([code, path]);
+    },
+  );
+});
+
 describe("the control format", () => {
   const chosen = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
   /** A change to the starter team or the execution team that needs format 3. */
   const uses: Record<string, TeamFlow> = {
+    fields: changeNode(starter(), "review", (node) => ({
+      ...node,
+      fields: [{ name: "verdict", values: ["pass", "fail"], description: "Your judgement." }],
+    })),
+    conditions: {
+      ...starter(),
+      edges: starter().edges.map((edge) =>
+        edge.kind === "next" && edge.to === "test"
+          ? { ...edge, match: { request: "contains", text: "test" } }
+          : edge,
+      ),
+    },
+    "a router without an agent": {
+      ...starter(),
+      nodes: starter().nodes.map((node) =>
+        node.id === "route" ? { id: "route", name: "Triage", kind: "router" } : node,
+      ),
+      edges: starter().edges.map((edge) =>
+        edge.when === "Question" ? { ...edge, match: { request: "command", text: "/ask" } } : edge,
+      ),
+    },
     conversation: changeNode(starter(), "build", (node) => ({ ...node, context: "conversation" })),
     subagents: {
       ...starter(),

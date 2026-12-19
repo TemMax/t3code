@@ -10,10 +10,12 @@ import {
   type TeamFlow,
   type TeamFlowEdge,
   type TeamFlowEdgeUse,
+  type TeamFlowField,
   type TeamFlowNode,
   type TeamFlowProgress,
   type TeamFlowScript,
   type TeamFlowStepProgress,
+  TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
   TEAM_FLOW_TEXT_MAX_CHARS,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
@@ -193,6 +195,83 @@ const routeLabels = (scope: Scope, nodeId: string) =>
   );
 const returnEdges = (scope: Scope, nodeId: string) =>
   scope.edges.filter((edge) => edge.kind === "return" && edge.from === nodeId);
+/** A step's current attempt, calls apart. */
+const currentStep = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  scope: ReadonlyArray<string>,
+  nodeId: string | undefined,
+) =>
+  state.steps.findLast(
+    (step) =>
+      step.current &&
+      step.callerKey === undefined &&
+      step.nodeId === nodeId &&
+      sameScope(step.scope, scope),
+  );
+
+/** Whether the `match` of an edge that leaves `source` holds; an edge without one always does. */
+function matchHolds(
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps" | "request">,
+  edge: TeamFlowEdge,
+  source: Pick<Step, "scope" | "fields">,
+): boolean {
+  const match = edge.match;
+  if (match === undefined) return true;
+  if ("field" in match) {
+    const named =
+      match.step === undefined || match.step === edge.from
+        ? source
+        : currentStep(state, source.scope, match.step);
+    return sameLabel(named?.fields?.[match.field], match.equals);
+  }
+  const request = (state.request ?? "").trim().toLowerCase();
+  const text = match.text.trim().toLowerCase();
+  switch (match.request) {
+    case "command":
+      return request.split(/\s+/)[0] === text;
+    case "starts-with":
+      return request.startsWith(text);
+    case "contains":
+      return request.includes(text);
+  }
+}
+
+/** Whether a completed `source` hands its work on through the `next` edge. */
+const edgeTaken = (
+  state: OrchestrationV2TeamFlowRunState | State,
+  scope: Scope,
+  edge: TeamFlowEdge,
+  source: OrchestrationV2TeamFlowStep,
+) =>
+  scope.nodes.find((node) => node.id === edge.from)?.kind === "router"
+    ? sameLabel(edge.when, source.branch)
+    : matchHolds(state, edge, source);
+
+/** What a step submitted for its declared fields, or why it cannot count as finished. */
+function readFields(
+  declared: ReadonlyArray<TeamFlowField>,
+  given: Readonly<Record<string, string>> | undefined,
+): { readonly fields: Record<string, string> } | { readonly problem: string } {
+  const fields: Record<string, string> = {};
+  for (const { name, values } of declared) {
+    const value = given?.[name]?.trim() ?? "";
+    if (value === "") return { problem: `The step gave no value for its field "${name}".` };
+    const listed = values?.find((candidate) => sameLabel(candidate, value));
+    if (values !== undefined && listed === undefined)
+      return {
+        problem: `The step gave "${clip(value, 40)}" for its field "${name}", which allows only ${values.join(", ")}.`,
+      };
+    fields[name] = listed ?? clip(value, TEAM_FLOW_FIELD_VALUE_MAX_CHARS);
+  }
+  return { fields };
+}
+
+/** A step's fields as the next steps read them, under its result. */
+export const teamFlowFieldsText = (fields: Readonly<Record<string, string>>) =>
+  Object.entries(fields)
+    .map(([name, value]) => `- ${name}: ${value}`)
+    .join("\n");
+
 const callEdges = (scope: Scope, nodeId: string) =>
   scope.edges.filter(
     (edge) => (edge.kind === "consult" || edge.kind === "delegate") && edge.from === nodeId,
@@ -215,6 +294,33 @@ export function teamFlowStepOutputSchema(
     },
   };
   const required = ["result"];
+  const fields = node?.fields ?? [];
+  if (fields.length > 0 && step.callerKey === undefined) {
+    properties.fields = {
+      type: "object",
+      properties: Object.fromEntries(
+        fields.map(({ name, values, description }) => [
+          name,
+          {
+            type: "string",
+            ...(values === undefined ? {} : { enum: values }),
+            description: [
+              description,
+              values === undefined
+                ? `At most ${TEAM_FLOW_FIELD_VALUE_MAX_CHARS} characters.`
+                : undefined,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          },
+        ]),
+      ),
+      required: fields.map(({ name }) => name),
+      additionalProperties: false,
+      description: "A value for each field, beside `result`. The run acts on them.",
+    };
+    required.push("fields");
+  }
   if (scope !== undefined && node !== undefined && step.callerKey === undefined) {
     if (node.kind === "router") {
       properties.route = {
@@ -224,7 +330,8 @@ export function teamFlowStepOutputSchema(
       };
       required.push("route");
     }
-    const returns = returnEdges(scope, node.id);
+    // With a condition the runtime sends the work back itself, so the agent is not asked.
+    const returns = returnEdges(scope, node.id).filter((edge) => edge.match === undefined);
     if (returns.length > 0) {
       properties.returnTo = {
         type: "string",
@@ -324,11 +431,22 @@ export function teamFlowStepOutcome(
   const question = text(consult?.question);
   const route = text(value.route);
   const returnTo = text(value.returnTo);
+  const fields =
+    typeof value.fields === "object" && value.fields !== null
+      ? Object.fromEntries(
+          Object.entries(value.fields).flatMap(([name, given]) =>
+            typeof given === "string" || typeof given === "number" || typeof given === "boolean"
+              ? [[name, String(given)]]
+              : [],
+          ),
+        )
+      : undefined;
   return {
     ok: true,
     result: text(value.result)?.trim() || reply.trim(),
     ...(route === undefined ? {} : { route }),
     ...(returnTo === undefined ? {} : { returnTo }),
+    ...(fields === undefined ? {} : { fields }),
     ...(to === undefined || question === undefined ? {} : { call: { to, question } }),
   };
 }
@@ -337,11 +455,13 @@ export function teamFlowStepOutcome(
 export interface TeamFlowStepInput {
   readonly name: string;
   readonly result: string;
+  readonly fields?: Readonly<Record<string, string>>;
   /** What the run adds to the result, such as a send-back a person overrode. */
   readonly note?: string;
 }
 
-const OVERRIDDEN =
+/** What the next steps read beside the result of a step whose send-back a person overrode. */
+export const TEAM_FLOW_OVERRIDDEN =
   "This step asked for another round; the limit was used up and a person chose to go on.";
 
 /** The earlier results a step reads, or why it cannot run. */
@@ -361,20 +481,14 @@ export function teamFlowStepInputs(
     return { ok: false, reason: `Step "${step.nodeId}" is not in the pinned graph.` };
   }
   if (step.callerKey !== undefined) return { ok: true, inputs: [] };
-  const current = (nodeId: string) =>
-    state.steps.findLast(
-      (candidate) =>
-        candidate.current &&
-        candidate.callerKey === undefined &&
-        candidate.nodeId === nodeId &&
-        sameScope(candidate.scope, step.scope),
-    );
+  const current = (nodeId: string) => currentStep(state, step.scope, nodeId);
   const nameOf = (nodeId: string) =>
     scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
   const read = (source: OrchestrationV2TeamFlowStep): TeamFlowStepInput => ({
     name: nameOf(source.nodeId),
     result: source.result ?? "",
-    ...(source.returnOverridden === true ? { note: OVERRIDDEN } : {}),
+    ...(source.fields === undefined ? {} : { fields: source.fields }),
+    ...(source.returnOverridden === true ? { note: TEAM_FLOW_OVERRIDDEN } : {}),
   });
   // A script reads exactly the results it names, none when it names none.
   if (node.context === "selected" || node.kind === "script") {
@@ -398,8 +512,8 @@ export function teamFlowStepInputs(
     const source = current(edge.from);
     if (source?.status !== "completed") return [];
     const from = scope.nodes.find((candidate) => candidate.id === edge.from);
-    if (from?.kind === "router" && !sameLabel(edge.when, source.branch)) return [];
-    if (from?.kind === "start") return [];
+    if (from?.kind === "start" || !edgeTaken(state, scope, edge, source)) return [];
+    if (from?.kind === "router" && from.agentId === undefined && !source.result) return [];
     return [read(source)];
   });
   return { ok: true, inputs };
@@ -426,13 +540,7 @@ export function teamFlowSourceStep(
     return { ok: true, source: undefined };
   const sourceId = node.sourceStepId;
   const sourceNode = scope.nodes.find((candidate) => candidate.id === sourceId);
-  const source = state.steps.findLast(
-    (candidate) =>
-      candidate.current &&
-      candidate.callerKey === undefined &&
-      candidate.nodeId === sourceId &&
-      sameScope(candidate.scope, step.scope),
-  );
+  const source = currentStep(state, step.scope, sourceId);
   const name = sourceNode?.name ?? sourceId ?? "(none)";
   if (sourceNode === undefined || source?.status !== "completed")
     return {
@@ -597,13 +705,7 @@ class Run {
   }
 
   current(scope: ReadonlyArray<string>, nodeId: string): Step | undefined {
-    return this.state.steps.findLast(
-      (step) =>
-        step.current &&
-        step.callerKey === undefined &&
-        step.nodeId === nodeId &&
-        sameScope(step.scope, scope),
-    );
+    return currentStep(this.state, scope, nodeId);
   }
 
   step(key: string): Step | undefined {
@@ -676,12 +778,14 @@ class Run {
     );
   }
 
-  /** The joined results with what the run adds to them, for a step that hands them on. */
+  /** The joined results with their fields and notes, for a step that hands them on. */
   handedOn(inputs: ReadonlyArray<TeamFlowStepInput>, max: number = TEXT_MAX) {
     return this.joined(
-      inputs.map(({ name, result, note }) => ({
+      inputs.map(({ name, result, fields, note }) => ({
         name,
-        result: note === undefined ? result : `${result}\n\n${note}`,
+        result: [result, fields === undefined ? undefined : teamFlowFieldsText(fields), note]
+          .filter((part) => part !== undefined)
+          .join("\n\n"),
       })),
       max,
     );
@@ -730,8 +834,30 @@ class Run {
         });
         return this.push(base) ? base : undefined;
       }
-      case "agent":
       case "router":
+        if (node.agentId === undefined) {
+          const branches = (teamFlowScope(this.graph, scope)?.edges ?? []).filter(
+            (edge) => edge.kind === "next" && edge.from === node.id,
+          );
+          const taken =
+            branches.find(
+              (edge) => edge.match !== undefined && matchHolds(this.state, edge, base),
+            ) ?? branches.find((edge) => edge.match === undefined);
+          if (taken?.when === undefined) {
+            this.fail(`No branch of "${node.name}" can be taken.`);
+            return undefined;
+          }
+          Object.assign(base, {
+            status: "completed",
+            branch: taken.when,
+            result: inputs.ok ? this.handedOn(inputs.inputs) : "",
+            startedAt: this.now,
+            completedAt: this.now,
+          });
+          return this.push(base) ? base : undefined;
+        }
+      // falls through
+      case "agent":
         if (!this.countLaunch()) return undefined;
         return this.push(base) ? base : undefined;
       case "output":
@@ -826,7 +952,6 @@ class Run {
       let waiting = false;
       for (const edge of inbound) {
         const source = this.current(scope, edge.from);
-        const from = graphScope.nodes.find((candidate) => candidate.id === edge.from);
         if (
           source === undefined ||
           source.returningTo !== undefined ||
@@ -835,10 +960,7 @@ class Run {
           waiting = true;
           break;
         }
-        if (
-          source.status === "completed" &&
-          (from?.kind !== "router" || sameLabel(edge.when, source.branch))
-        )
+        if (source.status === "completed" && edgeTaken(this.state, graphScope, edge, source))
           taken += 1;
       }
       if (!waiting) ready.push({ node, skip: taken === 0 });
@@ -1251,6 +1373,11 @@ class Run {
       if (this.push(side)) step.waitingOn = side.key;
       return;
     }
+    if (node.fields !== undefined && node.fields.length > 0) {
+      const read = readFields(node.fields, outcome.fields);
+      if ("problem" in read) return this.hold(step, "failed", read.problem);
+      step.fields = read.fields;
+    }
     if (node.kind === "router") {
       const label = routeLabels(scope, node.id).find((candidate) =>
         sameLabel(candidate, outcome.route),
@@ -1267,18 +1394,23 @@ class Run {
       // Resume after an exhausted send-back follows this branch without another model turn.
       step.branch = label;
     }
-    if (outcome.returnTo !== undefined) {
-      const edge = returnEdges(scope, node.id).find(
-        (candidate) =>
-          candidate.to === outcome.returnTo || sameLabel(candidate.when, outcome.returnTo),
+    const returns = returnEdges(scope, node.id);
+    const conditional = returns.filter((edge) => edge.match !== undefined);
+    const { returnTo } = outcome;
+    const asked = conditional.length === 0 && returnTo !== undefined;
+    const edge = asked
+      ? returns.find(
+          (candidate) => candidate.to === returnTo || sameLabel(candidate.when, returnTo),
+        )
+      : conditional.find((candidate) => matchHolds(this.state, candidate, step));
+    if (asked && edge === undefined) {
+      return this.hold(
+        step,
+        "failed",
+        `The step sent the work back to "${clip(returnTo, 40)}", which it has no return connection to.`,
       );
-      if (edge === undefined) {
-        return this.hold(
-          step,
-          "failed",
-          `The step sent the work back to "${clip(outcome.returnTo, 40)}", which it has no return connection to.`,
-        );
-      }
+    }
+    if (edge !== undefined) {
       const use = this.edgeUse(step.scope, edge);
       if (use.used >= (edge.limit ?? 0)) {
         Object.assign(step, { result });

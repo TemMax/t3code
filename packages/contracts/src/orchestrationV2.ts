@@ -1122,6 +1122,8 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   /** The step asked for another round past the limit, and a person chose to go on instead. */
   returnOverridden: Schema.optional(Schema.Literal(true)),
   result: Schema.optional(TeamFlowText),
+  /** The values of the step's declared fields, by name. */
+  fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   threadId: Schema.optional(ThreadId),
   /**
    * The turn the step waits for. Scripts, text-only steps and compact handoffs use a launch id
@@ -1252,6 +1254,7 @@ export const OrchestrationV2TeamFlowStepOutcome = Schema.Union([
     ok: Schema.Literal(true),
     result: Schema.String,
     route: Schema.optional(Schema.String),
+    fields: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     returnTo: Schema.optional(Schema.String),
     call: Schema.optional(Schema.Struct({ to: Schema.String, question: Schema.String })),
     tokens: Schema.optional(NonNegativeInt),

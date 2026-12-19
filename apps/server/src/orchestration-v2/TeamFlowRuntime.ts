@@ -116,6 +116,7 @@ const answered = (outcome: Outcome): Outcome =>
   outcome.ok &&
   outcome.result.trim() === "" &&
   outcome.call === undefined &&
+  outcome.fields === undefined &&
   outcome.route === undefined &&
   outcome.returnTo === undefined
     ? {
