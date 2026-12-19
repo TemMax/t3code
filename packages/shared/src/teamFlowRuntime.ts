@@ -169,7 +169,7 @@ export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Sc
 }
 
 /** The step that runs the subflow a scope is the inside of, or undefined at the top. */
-export function teamFlowSubflowStep(
+function teamFlowSubflowStep(
   state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
   scope: ReadonlyArray<string>,
 ): OrchestrationV2TeamFlowStep | undefined {
