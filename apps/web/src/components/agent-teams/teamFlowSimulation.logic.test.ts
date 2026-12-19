@@ -9,7 +9,13 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { addStep, removeStep, stepsBefore, updateNode } from "./teamFlowEditor.logic";
-import { EMPTY_SCENARIO, simulateTeamFlow, simulationChoices } from "./teamFlowSimulation.logic";
+import {
+  EMPTY_SCENARIO,
+  OTHER_FIELD_VALUE,
+  simulateTeamFlow,
+  simulationChoices,
+  simulationFields,
+} from "./teamFlowSimulation.logic";
 
 const isProgress = Schema.is(TeamFlowProgress);
 const now = "2026-12-15T00:00:00.000Z";
@@ -274,5 +280,106 @@ describe("team simulation", () => {
       now,
     );
     expect(back.at(-1)).toMatchObject({ kind: "approval", decisionKey: "lint#2" });
+
+    const once = updateNode(scripted, null, "lint", {
+      script: { path: "scripts/lint.sh", approval: "run" },
+    });
+    const covered = simulateTeamFlow(
+      once,
+      { ...EMPTY_SCENARIO, returns: { "return:sum>build": 1 } },
+      { "lint#1": "approve" },
+      now,
+    );
+    expect(covered.filter((event) => event.kind === "approval")).toHaveLength(1);
+    expect(covered.at(-1)?.kind).toBe("completed");
+  });
+
+  it("follows fields and the message, and finishes parallel work before a conditional return", () => {
+    const step = (id: string) =>
+      ({ id, kind: "agent", name: id.toUpperCase(), agentId: "builder" }) as const;
+    const team: TeamFlow = {
+      ...graph,
+      subflows: [],
+      nodes: [
+        { id: "start", kind: "start", name: "Start" },
+        { id: "size", kind: "router", name: "Size" },
+        step("build"),
+        { ...step("review"), fields: [{ name: "verdict", values: ["pass", "fail"] }] },
+        { ...step("test"), fields: [{ name: "area" }] },
+        step("docs"),
+        { id: "end", kind: "output", name: "Done" },
+      ],
+      edges: [
+        { kind: "next", from: "start", to: "size" },
+        {
+          kind: "next",
+          from: "size",
+          to: "end",
+          when: "quick",
+          match: { request: "command", text: "/quick" },
+        },
+        { kind: "next", from: "size", to: "build", when: "full" },
+        { kind: "next", from: "build", to: "review" },
+        { kind: "next", from: "build", to: "test" },
+        { kind: "next", from: "review", to: "end" },
+        { kind: "next", from: "test", to: "end" },
+        { kind: "next", from: "test", to: "docs", match: { field: "area", equals: "docs" } },
+        { kind: "next", from: "docs", to: "end" },
+        {
+          kind: "return",
+          from: "review",
+          to: "build",
+          limit: 2,
+          match: { field: "verdict", equals: "fail" },
+        },
+      ],
+    };
+    expect(validateTeamFlow(team)).toEqual([]);
+    const { nodes, edges } = simulationChoices(team);
+    expect(simulationFields(nodes, edges).map((field) => field.values)).toEqual([
+      ["pass"],
+      ["docs", OTHER_FIELD_VALUE],
+    ]);
+
+    const quick = simulateTeamFlow(team, { ...EMPTY_SCENARIO, request: "/Quick fix" }, {}, now);
+    expect(quick.map((event) => [event.kind, event.branch])).toEqual([
+      ["start", undefined],
+      ["route", "quick"],
+      ["completed", undefined],
+    ]);
+
+    const returning = (times: number) =>
+      simulateTeamFlow(
+        team,
+        {
+          ...EMPTY_SCENARIO,
+          fields: { test: { area: OTHER_FIELD_VALUE } },
+          returns: { "return:review>build": times },
+        },
+        {},
+        now,
+      );
+    const once = returning(1);
+    expect(once.map((event) => [event.kind, ...event.nodeIds])).toEqual([
+      ["start", "start"],
+      ["route", "size"],
+      ["run", "build"],
+      ["finish", "build"],
+      ["run", "review", "test"],
+      ["return", "review", "build"],
+      ["finish", "test"],
+      ["run", "build"],
+      ["finish", "build"],
+      ["run", "review", "test"],
+      ["finish", "review"],
+      ["finish", "test"],
+      ["completed", "end"],
+    ]);
+    expect(returning(3).some((event) => event.kind === "exhausted")).toBe(true);
+    expect(
+      simulateTeamFlow(team, EMPTY_SCENARIO, {}, now).some((event) =>
+        event.nodeIds.includes("docs"),
+      ),
+    ).toBe(true);
   });
 });

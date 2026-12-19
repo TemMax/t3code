@@ -5,6 +5,7 @@ import {
   type OrchestrationV2TeamFlowStep,
   type TeamFlow,
   type TeamFlowEdge,
+  type TeamFlowNode,
   type TeamFlowProgress,
 } from "@t3tools/contracts";
 import {
@@ -21,6 +22,10 @@ import {
 import { edgeKey } from "./teamFlowEditor.logic";
 
 export interface SimulationScenario {
+  /** The message the run starts from, for the conditions that read it. */
+  readonly request: string;
+  /** Step id → field name → the value it submits. Unset takes the first of its choices. */
+  readonly fields: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Router step id → branch label. Unset takes the first branch. */
   readonly branches: Readonly<Record<string, string>>;
   /** Return edge key → times it is taken. More than its limit exhausts the loop. */
@@ -29,7 +34,16 @@ export interface SimulationScenario {
   readonly calls: Readonly<Record<string, number>>;
 }
 
-export const EMPTY_SCENARIO: SimulationScenario = { branches: {}, returns: {}, calls: {} };
+export const EMPTY_SCENARIO: SimulationScenario = {
+  request: "",
+  fields: {},
+  branches: {},
+  returns: {},
+  calls: {},
+};
+
+/** Stands for any text no connection looks for, in a field without a list of values. */
+export const OTHER_FIELD_VALUE = "…";
 
 export type SimulationDecision = "approve" | "reject";
 
@@ -37,6 +51,7 @@ export type SimulationEventKind =
   | "start"
   | "run"
   | "finish"
+  | "route"
   | "call"
   | "return"
   | "exhausted"
@@ -65,7 +80,57 @@ function localId(scope: string | undefined, id: string) {
 }
 
 function localEdge(scope: string | undefined, edge: TeamFlowEdge) {
-  return { ...edge, from: localId(scope, edge.from), to: localId(scope, edge.to) };
+  const match =
+    edge.match !== undefined && "field" in edge.match && edge.match.step !== undefined
+      ? { match: { ...edge.match, step: localId(scope, edge.match.step) } }
+      : {};
+  return { ...edge, ...match, from: localId(scope, edge.from), to: localId(scope, edge.to) };
+}
+
+const sameValue = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** The field of its own step that sends this step's work back, if one does. */
+export function returningField(edge: TeamFlowEdge) {
+  const match = edge.match;
+  return edge.kind === "return" &&
+    match !== undefined &&
+    "field" in match &&
+    (match.step ?? edge.from) === edge.from
+    ? match
+    : undefined;
+}
+
+/**
+ * The values each step can submit. A value that sends its own work back is left out: how often
+ * that happens is a choice of its own, or the loop would never end another way than its limit.
+ */
+export function simulationFields(
+  nodes: ReadonlyArray<TeamFlowNode>,
+  edges: ReadonlyArray<TeamFlowEdge>,
+) {
+  return nodes.flatMap((node) =>
+    (node.fields ?? []).map(({ name, values }) => {
+      const sendsBack = edges.flatMap((edge) => {
+        const match = edge.from === node.id ? returningField(edge) : undefined;
+        return match?.field === name ? [match.equals] : [];
+      });
+      const looked = edges.flatMap(({ from, match }) =>
+        match !== undefined &&
+        "field" in match &&
+        match.field === name &&
+        (match.step ?? from) === node.id
+          ? [match.equals]
+          : [],
+      );
+      const all = values ?? [...looked, OTHER_FIELD_VALUE];
+      const left = all.filter(
+        (value, index) =>
+          !sendsBack.some((other) => sameValue(other, value)) &&
+          all.findIndex((other) => sameValue(other, value)) === index,
+      );
+      return { node, name, values: left.length === 0 ? all : left };
+    }),
+  );
 }
 
 // Pick a scenario once per subflow definition. Each invocation still gets independent decisions.
@@ -135,6 +200,19 @@ export function simulateTeamFlow(
   };
   const idOf = (step: OrchestrationV2TeamFlowStep) =>
     localId(teamFlowScope(graph, step.scope)?.id, step.nodeId);
+  const choices = simulationChoices(graph);
+  const fieldChoices = simulationFields(choices.nodes, choices.edges);
+  // A router without an agent finishes as soon as it is reached, so no turn announces it.
+  const announced = new Set<string>();
+  const routed = () => {
+    for (const step of state.steps) {
+      if (step.kind !== "router" || step.turnId !== undefined || step.branch === undefined)
+        continue;
+      if (announced.has(step.key)) continue;
+      announced.add(step.key);
+      emit("route", [idOf(step)], { branch: step.branch });
+    }
+  };
   const uses = (edge: TeamFlowEdge, step: OrchestrationV2TeamFlowStep) =>
     edgeUses(edge, step, state);
   const taken = (edge: TeamFlowEdge, step: OrchestrationV2TeamFlowStep) => {
@@ -151,8 +229,9 @@ export function simulateTeamFlow(
       });
   };
 
-  apply({ type: "begin", graph, request: "", agentThreads: [] });
+  apply({ type: "begin", graph, request: scenario.request, agentThreads: [] });
   emit("start", [graph.entry]);
+  routed();
   while (state.status === "running") {
     const pending = teamFlowStepsToLaunch(state);
     if (pending.length > 0) {
@@ -180,6 +259,7 @@ export function simulateTeamFlow(
             : undefined;
         const chosen = edges.find((edge) => {
           if (edge.kind === "next" || step.callerKey !== undefined) return false;
+          if (edge.match !== undefined && returningField(edge) === undefined) return false;
           const key = edgeKey(localEdge(scope?.id, edge));
           const wanted =
             edge.kind === "return"
@@ -189,6 +269,16 @@ export function simulateTeamFlow(
                 : scenario.calls[key];
           return (wanted ?? 0) > uses(edge, step);
         });
+        const submitted = chosen === undefined ? undefined : returningField(chosen);
+        const fields = {
+          ...Object.fromEntries(
+            fieldChoices
+              .filter((field) => field.node.id === id)
+              .map(({ name, values }) => [name, scenario.fields[id]?.[name] ?? values[0]!]),
+          ),
+          ...(submitted === undefined ? {} : { [submitted.field]: submitted.equals }),
+        };
+        const before = edges.map((edge) => uses(edge, step));
         // A parallel return can invalidate a turn before its reply arrives.
         if (
           !apply({
@@ -199,7 +289,8 @@ export function simulateTeamFlow(
               ok: true,
               result: "",
               ...(route === undefined ? {} : { route }),
-              ...(chosen === undefined
+              ...(Object.keys(fields).length === 0 ? {} : { fields }),
+              ...(chosen === undefined || chosen.match !== undefined
                 ? {}
                 : chosen.kind === "return"
                   ? { returnTo: chosen.to }
@@ -208,9 +299,19 @@ export function simulateTeamFlow(
           })
         )
           continue;
-        if (chosen) taken(chosen, step);
+        const sent =
+          chosen ??
+          edges.find(
+            (edge, index) =>
+              edge.kind === "return" &&
+              edge.match !== undefined &&
+              (uses(edge, step) > before[index]! ||
+                state.steps.find((item) => item.key === step.key)?.status === "exhausted"),
+          );
+        if (sent) taken(sent, step);
         else if (step.kind !== "output" || step.scope.length > 0)
           emit("finish", [id], route === undefined ? {} : { branch: route });
+        routed();
         if (state.status !== "running") break;
       }
       continue;
@@ -227,6 +328,7 @@ export function simulateTeamFlow(
     if (!apply({ type: "decision", key: gate.key, approve: decision === "approve" })) break;
     if (decision === "reject" && edge !== undefined) taken(edge, gate);
     else emit(decision === "approve" ? "approved" : "rejected", ids);
+    routed();
   }
   if (state.status === "completed")
     emit(
