@@ -156,6 +156,7 @@ import {
   type RunId,
   type ResolvedMcpServer,
   type ThreadId,
+  type ThreadLeanSession,
   resolveIdleCompaction,
   isDelegatedAppThread,
 } from "@t3tools/contracts";
@@ -225,6 +226,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -2841,6 +2843,9 @@ export function makeClaudeQueryOptions(input: {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
+  readonly leanSession?: ThreadLeanSession;
+  /** A managed MCP config forbids `--strict-mcp-config`. */
+  readonly managedMcpConfig?: boolean;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
@@ -2964,7 +2969,18 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(input.leanSession === undefined
+      ? input.disallowedTools === undefined
+        ? {}
+        : { disallowedTools: [...input.disallowedTools] }
+      : {
+          skills: [...input.leanSession.skills],
+          disallowedTools: [...new Set([...(input.disallowedTools ?? []), "Agent"])],
+          ...(input.managedMcpConfig === true ? {} : { strictMcpConfig: true }),
+          ...(input.leanSession.level === "project"
+            ? { settingSources: ["project" as const, "local" as const] }
+            : {}),
+        }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -4547,6 +4563,7 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+  leanSession?: ThreadLeanSession,
 ): string {
   return JSON.stringify({
     workspace,
@@ -4559,6 +4576,7 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    ...(leanSession === undefined ? {} : { leanSession }),
   });
 }
 
@@ -15199,10 +15217,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
+            turnInput.appThread.leanSession,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
+            undefined,
+            turnInput.appThread.leanSession,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -15426,7 +15447,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const leanSession = turnInput.appThread.leanSession;
+          const managedMcpConfig =
+            leanSession === undefined
+              ? undefined
+              : yield* hasClaudeManagedMcpConfig().pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                );
           const queryOptions = makeClaudeQueryOptions({
+            ...(leanSession === undefined ? {} : { leanSession }),
+            ...(managedMcpConfig === undefined ? {} : { managedMcpConfig }),
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,

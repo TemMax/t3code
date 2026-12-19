@@ -300,6 +300,82 @@ describe("ClaudeAdapterV2 native resume history", () => {
 });
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
+  const leanOptionsFor = (input: {
+    readonly leanSession?: { level: "tools" | "project"; skills: ReadonlyArray<string> };
+    readonly managedMcpConfig?: boolean;
+    readonly disallowedTools?: ReadonlyArray<string>;
+  }) =>
+    ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-lean",
+      resume: false,
+      cwd: "/workspace",
+      settings: AUTO_COMPACT_CLAUDE_SETTINGS,
+      ...input,
+    });
+
+  it("opens an ordinary session with no lean options", () => {
+    const options = leanOptionsFor({});
+    assert.notProperty(options, "skills");
+    assert.notProperty(options, "strictMcpConfig");
+    assert.notProperty(options, "settingSources");
+    assert.notProperty(options, "disallowedTools");
+    assert.deepEqual(leanOptionsFor({ disallowedTools: ["Bash"] }).disallowedTools, ["Bash"]);
+  });
+
+  it("opens a lean session without skills, outside MCP servers or subagent types", () => {
+    const options = leanOptionsFor({ leanSession: { level: "tools", skills: ["review"] } });
+    assert.deepEqual(options.skills, ["review"]);
+    assert.equal(options.strictMcpConfig, true);
+    assert.include(options.disallowedTools ?? [], "Agent");
+    assert.notProperty(options, "settingSources");
+    const withDisallowed = leanOptionsFor({
+      leanSession: { level: "tools", skills: [] },
+      disallowedTools: ["Agent", "Bash"],
+    });
+    assert.deepEqual(withDisallowed.disallowedTools, ["Agent", "Bash"]);
+  });
+
+  it("keeps user settings out of a project-level lean session", () => {
+    const options = leanOptionsFor({ leanSession: { level: "project", skills: ["review"] } });
+    assert.deepEqual(options.settingSources, ["project", "local"]);
+    assert.deepEqual(options.skills, ["review"]);
+    assert.equal(options.strictMcpConfig, true);
+    assert.include(options.disallowedTools ?? [], "Agent");
+  });
+
+  it("leaves strict MCP config off under a managed MCP config", () => {
+    const options = leanOptionsFor({
+      leanSession: { level: "tools", skills: ["review"] },
+      managedMcpConfig: true,
+    });
+    assert.notProperty(options, "strictMcpConfig");
+    assert.deepEqual(options.skills, ["review"]);
+  });
+
+  it("reopens the query when a thread's lean session changes", () => {
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+    );
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: undefined,
+      readOnlySandbox: false,
+    });
+    const keyFor = (leanSession?: { level: "tools" | "project"; skills: ReadonlyArray<string> }) =>
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, overrides, undefined, leanSession);
+    const ordinary = keyFor();
+    const tools = keyFor({ level: "tools", skills: [] });
+    const project = keyFor({ level: "project", skills: [] });
+    assert.notEqual(ordinary, tools);
+    assert.notEqual(ordinary, project);
+    assert.notEqual(tools, project);
+    assert.equal(ordinary, ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, overrides));
+  });
+
   it.each([
     ["--permission-mode acceptEdits", "acceptEdits"],
     ["--dangerously-skip-permissions", "bypassPermissions"],
