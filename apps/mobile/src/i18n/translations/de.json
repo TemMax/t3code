@@ -3967,6 +3967,7 @@
   "00c7d74fcc606d43": "Der Anbieterprozess für diese Anfrage ist nicht mehr verfügbar. Unterbrich den Lauf oder starte ihn neu, um fortzufahren.",
   "92c2bd8b839ab9ac": "Ablehnen",
   "6f3ea8e2e3a2a640": "Genehmigen",
+  "9cc79076d0f60a9e": "Für diesen Team-Lauf erlauben",
   "08ec300a9553a6a1": "Skript einmal ausführen",
   "47e42d183b693f86": "Einmal erlauben",
   "24f078c46b1fd531": "Für die Sitzung erlauben",
@@ -3985,6 +3986,7 @@
     ],
     " Der Text endet mit:"
   ],
+  "019c241d98bbbbca": "Mit deiner Genehmigung läuft diese Datei auf dem Rechner, auf dem T3 Code läuft, jetzt und jedes weitere Mal, wenn dieser Schritt in diesem Team-Lauf ausgeführt wird, mit genau den Argumenten oben und nur, solange die Datei noch den SHA-256 oben hat. Es wird nicht noch einmal gefragt.",
   "65efc6d52bbea830": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben. Ein erneuter Versuch fragt wieder.",
   "376041b0c1b9e1b4": "Mit der Freigabe läuft diese ausführbare Datei einmal auf dem Rechner, auf dem T3 Code läuft, mit genau den Argumenten oben, und nur solange ihre Datei noch den SHA-256 oben hat. Ein erneuter Versuch fragt wieder.",
   "8c7cf7c903cf8f2d": "Notiz für das Team (optional)",

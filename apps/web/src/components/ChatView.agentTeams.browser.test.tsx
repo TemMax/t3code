@@ -298,6 +298,7 @@ async function install(
       agentTeams: true,
       ...(teamFlows === undefined ? {} : { teamFlows }),
       teamFlowExecution,
+      teamFlowControl: teamFlowExecution,
       providers: [codexWithEffort, claudeForTemplates],
       settings: { enableAgentTeams, agentTeams: teams },
     },
@@ -1725,6 +1726,69 @@ describe("Team studio", () => {
 
       await studio().getByRole("button", { name: "Publish v2" }).click();
       await expect.element(page.getByText("Published Review crew v2")).toBeVisible();
+    });
+
+    it("makes a send-back depend on a field the step submits, and simulates it", async () => {
+      await using _app = await installStudio({ versions: [published] }, undefined, true);
+      await openCrew();
+      const choose = async (name: string, option: string) => {
+        await studio().getByRole("combobox", { name, exact: true }).click();
+        await page.getByRole("option", { name: option, exact: true }).click();
+      };
+      await step("Review").click();
+      await studio().getByRole("button", { name: "Settings", exact: true }).click();
+      const fields = studio().getByRole("region", { name: "Fields of Review" });
+      await fields.getByRole("button", { name: "Add field" }).click();
+      await fields.getByRole("textbox", { name: "Allowed values" }).fill("pass\nfail");
+      await userEvent.tab();
+      await vi.waitFor(() =>
+        expect(draft().nodes.find((node) => node.id === "review")?.fields).toEqual([
+          { name: "field", values: ["pass", "fail"] },
+        ]),
+      );
+
+      await studio().getByRole("button", { name: "Add a connection" }).click();
+      await choose("Kind of connection", "Send back");
+      await choose("Connect to", "Build");
+      await studio().getByRole("button", { name: "Connect", exact: true }).click();
+      await studio()
+        .getByRole("button", { name: /^Send back → Build/ })
+        .click();
+      await choose("When this connection is taken", "When a field has a value");
+      await choose("Value to look for", "fail");
+      await studio().getByRole("button", { name: "Back", exact: true }).click();
+
+      // The condition follows the field's new name, on the canvas too.
+      await fields.getByRole("textbox", { name: "Name of field 1" }).fill("verdict");
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() =>
+        expect(draft().edges.find((edge) => edge.kind === "return")).toMatchObject({
+          from: "review",
+          to: "build",
+          match: { field: "verdict", equals: "fail" },
+        }),
+      );
+      await expect
+        .element(
+          studio().getByRole("button", {
+            name: "Connection from Review to Build: verdict = fail ×2",
+          }),
+        )
+        .toBeVisible();
+      expect(validateTeamFlow(draft())).toEqual([]);
+
+      await studio().getByRole("button", { name: "Simulate" }).click();
+      await choose("How often Review sends work back", "Sends back once");
+      await studio().getByRole("button", { name: "Start simulation" }).click();
+      const done = studio().getByText("Done: Answer gives the result.");
+      for (let moment = 0; moment < 20 && done.elements().length === 0; moment++)
+        await studio().getByRole("button", { name: "Next moment" }).click();
+      await expect
+        .element(
+          studio().getByText("Review sends the work back to Build (1 of 2)", { exact: false }),
+        )
+        .toBeVisible();
+      await expect.element(done).toBeVisible();
     });
 
     it("refuses a proposal that widens a text-only agent, and names the change", async () => {

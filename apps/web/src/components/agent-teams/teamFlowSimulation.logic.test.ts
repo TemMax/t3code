@@ -8,7 +8,14 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { addStep, removeStep, stepsBefore, updateNode } from "./teamFlowEditor.logic";
+import {
+  addStep,
+  makeAgentTextOnly,
+  removeStep,
+  stepsBefore,
+  updateAgent,
+  updateNode,
+} from "./teamFlowEditor.logic";
 import {
   EMPTY_SCENARIO,
   OTHER_FIELD_VALUE,
@@ -381,5 +388,26 @@ describe("team simulation", () => {
         event.nodeIds.includes("docs"),
       ),
     ).toBe(true);
+
+    // A step added after one with a condition leaves that condition in place.
+    const added = addStep(
+      team,
+      null,
+      { kind: "agent", name: "Polish", agentId: "builder" },
+      { type: "after", nodeId: "test" },
+    );
+    expect(validateTeamFlow(added.graph)).toEqual([]);
+    expect(added.graph.edges.filter((edge) => edge.from === "test")).toEqual([
+      { kind: "next", from: "test", to: "docs", match: { field: "area", equals: "docs" } },
+      { kind: "next", from: "test", to: added.nodeId },
+    ]);
+
+    const tooled = updateNode(updateAgent(team, "builder", { subagents: true }), null, "docs", {
+      workspaceFrom: "build",
+      skills: ["docs"],
+      context: "fresh",
+    });
+    expect(validateTeamFlow(tooled)).toEqual([]);
+    expect(validateTeamFlow(makeAgentTextOnly(tooled, "builder"))).toEqual([]);
   });
 });

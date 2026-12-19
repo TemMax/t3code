@@ -4009,6 +4009,7 @@
   "00c7d74fcc606d43": "Le processus du fournisseur pour cette demande n’est plus disponible. Interrompez ou redémarrez l’exécution pour continuer.",
   "92c2bd8b839ab9ac": "Refuser",
   "6f3ea8e2e3a2a640": "Approuver",
+  "9cc79076d0f60a9e": "Autoriser pour cette exécution de l’équipe",
   "08ec300a9553a6a1": "Exécuter le script une fois",
   "47e42d183b693f86": "Autoriser une fois",
   "24f078c46b1fd531": "Autoriser pour la session",
@@ -4027,6 +4028,7 @@
     ],
     " Le texte se termine par :"
   ],
+  "019c241d98bbbbca": "En approuvant, vous exécutez ce fichier sur la machine qui exécute T3 Code, maintenant et chaque fois que cette étape s’exécutera ensuite dans cette exécution de l’équipe, avec exactement les arguments ci-dessus et seulement tant que le fichier a toujours le SHA-256 ci-dessus. Aucune autre demande ne sera faite.",
   "65efc6d52bbea830": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus. Une nouvelle tentative redemande.",
   "376041b0c1b9e1b4": "Approuver exécute cet exécutable une fois, sur la machine qui exécute T3 Code, avec exactement les arguments ci-dessus, et seulement tant que son fichier a encore le SHA-256 ci-dessus. Une nouvelle tentative redemande.",
   "8c7cf7c903cf8f2d": "Note pour l'équipe (facultatif)",

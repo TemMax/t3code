@@ -4140,6 +4140,7 @@
   "00c7d74fcc606d43": "Proces dostawcy dla tego żądania nie jest już dostępny. Przerwij lub uruchom ponownie, aby kontynuować.",
   "92c2bd8b839ab9ac": "Odrzuć",
   "6f3ea8e2e3a2a640": "Zatwierdź",
+  "9cc79076d0f60a9e": "Zezwól na to uruchomienie zespołu",
   "08ec300a9553a6a1": "Uruchom skrypt raz",
   "47e42d183b693f86": "Zezwól raz",
   "24f078c46b1fd531": "Zezwól na czas sesji",
@@ -4160,6 +4161,7 @@
     ],
     " Tekst kończy się na:"
   ],
+  "019c241d98bbbbca": "Zatwierdzenie uruchamia ten plik na maszynie, na której działa T3 Code, teraz i za każdym kolejnym razem, gdy ten krok działa w tym uruchomieniu zespołu, dokładnie z powyższymi argumentami i tylko dopóki plik ma powyższy SHA-256. Nie zapyta ponownie.",
   "65efc6d52bbea830": "Zatwierdzenie uruchamia ten plik wykonywalny raz, na komputerze, na którym działa T3 Code, dokładnie z argumentami powyżej. Ponowna próba zapyta znowu.",
   "376041b0c1b9e1b4": "Zatwierdzenie uruchamia ten plik wykonywalny raz, na komputerze, na którym działa T3 Code, dokładnie z argumentami powyżej i tylko wtedy, gdy jego plik nadal ma SHA-256 podany powyżej. Ponowna próba zapyta znowu.",
   "8c7cf7c903cf8f2d": "Notatka dla zespołu (opcjonalnie)",

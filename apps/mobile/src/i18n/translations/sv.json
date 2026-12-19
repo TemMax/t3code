@@ -3950,6 +3950,7 @@
   "00c7d74fcc606d43": "Leverantörsprocessen för den här begäran är inte längre tillgänglig. Avbryt eller starta om körningen för att fortsätta.",
   "92c2bd8b839ab9ac": "Avböj",
   "6f3ea8e2e3a2a640": "Godkänn",
+  "9cc79076d0f60a9e": "Tillåt för den här teamkörningen",
   "08ec300a9553a6a1": "Kör skriptet en gång",
   "47e42d183b693f86": "Tillåt en gång",
   "24f078c46b1fd531": "Tillåt för sessionen",
@@ -3968,6 +3969,7 @@
     ],
     " Texten slutar med:"
   ],
+  "019c241d98bbbbca": "Ett godkännande kör den här filen på datorn som kör T3 Code, nu och varje senare gång steget körs i den här teamkörningen, med exakt argumenten ovan och bara så länge filen fortfarande har SHA-256-värdet ovan. Du tillfrågas inte igen.",
   "65efc6d52bbea830": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan. Ett nytt försök frågar igen.",
   "376041b0c1b9e1b4": "Om du godkänner körs den här körbara filen en gång, på datorn som kör T3 Code, med exakt argumenten ovan, och bara så länge filen fortfarande har SHA-256 ovan. Ett nytt försök frågar igen.",
   "8c7cf7c903cf8f2d": "Anteckning till teamet (valfritt)",

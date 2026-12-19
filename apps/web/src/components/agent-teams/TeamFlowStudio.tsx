@@ -1149,7 +1149,15 @@ export function TeamFlowStudio({
                   </Badge>
                 ),
               }
-            : {})}
+            : shownGraph.budget !== undefined && subflowId === null
+              ? {
+                  topEnd: (
+                    <Badge variant="outline">
+                      {gt`Pauses after ${{ tokens: shownGraph.budget.tokens.toLocaleString() }} tokens`}
+                    </Badge>
+                  ),
+                }
+              : {})}
         />
 
         {paneOpen ? (
