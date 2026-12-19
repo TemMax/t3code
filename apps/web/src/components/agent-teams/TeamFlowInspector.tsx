@@ -19,6 +19,7 @@ import {
   MAX_TEAM_FLOW_FIELDS,
   TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_LIMITS,
 } from "@t3tools/contracts";
 import * as Exit from "effect/Exit";
@@ -1300,6 +1301,7 @@ function AgentPanel({
   const models = useTeamFlowModels(environmentId);
   const executionSupported = useTeamFlowExecutionSupported(environmentId);
   const controlSupported = useControlSupported(environmentId);
+  const leanSupported = useTeamFlowFormat(environmentId) >= TEAM_FLOW_FILE_LEAN_FORMAT_VERSION;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const agent = graph.agents.find((candidate) => candidate.id === agentId);
@@ -1640,7 +1642,7 @@ function AgentPanel({
             </span>
           </div>
         ) : null}
-        {agent.lean !== undefined || (controlSupported && !textOnly) ? (
+        {agent.lean !== undefined || (leanSupported && !textOnly) ? (
           <Field label={<T>Session</T>} hint={leanHint}>
             <Select
               items={leanItems}

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isTextOnlyTeamFlowAgent,
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT_VERSION,
   ProviderDriverKind,
@@ -39,6 +40,7 @@ export function useTeamFlowExecutionSupported(environmentId: EnvironmentId): boo
 export function useTeamFlowFormat(environmentId: EnvironmentId): number {
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
     .capabilities;
+  if (capabilities?.teamFlowLean === true) return TEAM_FLOW_FILE_LEAN_FORMAT_VERSION;
   if (capabilities?.teamFlowControl === true) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
   return capabilities?.teamFlowExecution === true
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION

@@ -55,7 +55,7 @@ const FLOW_DIR = /^[A-Za-z0-9_-]{1,40}$/;
 // A graph is saved in the format it needs, which servers that know only earlier ones refuse to
 // decode: they would drop its fields and, say, hand out a text-only agent with full tools.
 const VersionFileJson = Schema.fromJsonString(
-  Schema.Struct({ format: Schema.Literals([1, 2, 3]), version: TeamFlowVersion }),
+  Schema.Struct({ format: Schema.Literals([1, 2, 3, 4]), version: TeamFlowVersion }),
 );
 const ArchiveFileJson = Schema.fromJsonString(
   Schema.Struct({ format: Schema.Literal(1), archivedAt: Schema.NullOr(Schema.String) }),

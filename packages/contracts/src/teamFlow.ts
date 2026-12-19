@@ -1137,6 +1137,8 @@ export const TEAM_FLOW_FILE_FORMAT_VERSION = 1;
 export const TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION = 2;
 /** The version of a file that uses any field added since: an older reader would drop it. */
 export const TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION = 3;
+/** The version of a file with a lean agent. Readers of version 3 would drop `lean` and run the agent full. */
+export const TEAM_FLOW_FILE_LEAN_FORMAT_VERSION = 4;
 
 const PortableOptionValue = Schema.Union([
   Schema.Boolean,
@@ -1177,6 +1179,7 @@ export const TeamFlowFile = Schema.Struct({
     TEAM_FLOW_FILE_FORMAT_VERSION,
     TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
     TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+    TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   ]),
   flow: Schema.Struct({
     ...TeamFlow.fields,
@@ -1277,7 +1280,6 @@ type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows" | "budget"> & {
 function teamFlowUsesControl(graph: FormatGraph): boolean {
   if (graph.budget !== undefined || graph.agents.some((agent) => agent.subagents !== undefined))
     return true;
-  if (graph.agents.some((agent) => agent.lean !== undefined)) return true;
   return [graph, ...(graph.subflows ?? [])].some(
     ({ nodes, edges }) =>
       edges.some(
@@ -1300,6 +1302,8 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
 
 /** The oldest format that carries everything the graph uses. */
 export function teamFlowFormatVersion(graph: FormatGraph): TeamFlowFile["formatVersion"] {
+  if (graph.agents.some((agent) => agent.lean !== undefined))
+    return TEAM_FLOW_FILE_LEAN_FORMAT_VERSION;
   if (teamFlowUsesControl(graph)) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
   return teamFlowUsesExecution(graph)
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
@@ -1540,7 +1544,7 @@ export const TeamFlowHistoryResult = Schema.Struct({
 export type TeamFlowHistoryResult = typeof TeamFlowHistoryResult.Type;
 
 /**
- * The newest team format the client keeps whole (`TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION` for one
+ * The newest team format the client keeps whole (`TEAM_FLOW_FILE_LEAN_FORMAT_VERSION` for one
  * that knows every field here). Older clients send none, so the
  * server refuses them a team that needs a later format (`forbidden`) instead of letting them drop
  * fields; servers that predate this field ignore it.

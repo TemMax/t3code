@@ -18,7 +18,7 @@ import {
   type TeamFlow,
   ThreadAgentTeamId,
   ThreadId,
-  TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   teamFlowApprovalRequestId,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
@@ -1094,7 +1094,7 @@ describe("TeamFlowRuntime", () => {
             {
               id: flowId,
               expectedVersion: 1,
-              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+              formatVersion: TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
               graph: {
                 ...talking,
                 agents: agents.map((agent) =>
@@ -1121,7 +1121,7 @@ describe("TeamFlowRuntime", () => {
             {
               id: flowId,
               expectedVersion: next.version.version,
-              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+              formatVersion: TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
               graph: {
                 ...talking,
                 agents: agents.map((agent) =>

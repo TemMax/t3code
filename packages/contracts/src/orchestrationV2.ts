@@ -76,6 +76,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlow,
@@ -1196,6 +1197,7 @@ const TeamFlowRunStateInLaterFormat = Schema.Struct({
   format: Schema.Literals([
     TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
     TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+    TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   ]),
   state: OrchestrationV2TeamFlowRunState,
 });

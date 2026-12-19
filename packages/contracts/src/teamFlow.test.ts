@@ -7,6 +7,7 @@ import { OrchestrationV2RunJson, OrchestrationV2TeamFlowRunState } from "./orche
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT,
   TEAM_FLOW_FILE_FORMAT_VERSION,
@@ -872,7 +873,7 @@ describe("portable files", () => {
       ok: false,
       missingAgentIds: ["lead", "dev", "adv", "rev"],
     });
-    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 4 }))).toThrow();
+    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 5 }))).toThrow();
     expect(() => decodeFile(JSON.stringify({ ...file, format: "other" }))).toThrow();
   });
 });
@@ -1195,10 +1196,6 @@ describe("the control format", () => {
       ...starter(),
       agents: starter().agents.map((agent) => ({ ...agent, subagents: true as const })),
     },
-    lean: {
-      ...starter(),
-      agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
-    },
   };
 
   it("refuses a lean agent that may start subagents", () => {
@@ -1270,6 +1267,24 @@ describe("the control format", () => {
     const { lean: _lean, ...plain } = dev;
     expect(teamFlowAgentLeanSession(flow, plain)).toBeUndefined();
     expect(teamFlowAgentLeanSession(flow, { ...dev, execution: "text" })).toBeUndefined();
+  });
+
+  it("carries a lean agent through a file of its own format, which a format 3 reader refuses", () => {
+    const graph: TeamFlow = {
+      ...starter(),
+      agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
+    };
+    expect(teamFlowReadableAt(graph, TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION)).toBe(false);
+    expect(teamFlowReadableAt(graph, TEAM_FLOW_FILE_LEAN_FORMAT_VERSION)).toBe(true);
+    const file = decodeFile(encodeFile(exportTeamFlowFile(graph)));
+    expect(file.formatVersion).toBe(TEAM_FLOW_FILE_LEAN_FORMAT_VERSION);
+    const imported = importTeamFlowFile(
+      file,
+      Object.fromEntries(graph.agents.map((agent) => [agent.id, chosen])),
+    );
+    expect(imported.ok && imported.graph.agents.map((agent) => agent.lean)).toEqual(
+      graph.agents.map(() => "tools"),
+    );
   });
 
   it.each(Object.entries(uses))(
