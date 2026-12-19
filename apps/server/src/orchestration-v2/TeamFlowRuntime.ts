@@ -69,6 +69,7 @@ import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "./teamFlowRuns.ts";
 import {
   teamFlowCompactPrompt,
   teamFlowPromptHasRequest,
+  teamFlowEarlierAttempt,
   teamFlowStepPrompt,
 } from "./teamFlowStepPrompt.ts";
 
@@ -887,6 +888,7 @@ const make = Effect.gen(function* () {
           hasRequest,
           answer: decides ? "submit" : "reply",
           handoff,
+          earlier: teamFlowEarlierAttempt(state, step, continueIn),
         }),
         message:
           message === undefined
