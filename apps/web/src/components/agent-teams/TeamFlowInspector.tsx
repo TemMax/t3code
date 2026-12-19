@@ -94,6 +94,7 @@ import {
   updateNode,
   workspaceSteps,
 } from "./teamFlowEditor.logic";
+import { suggestsLeanSession } from "./teamFlowLeanHint";
 import { useEditProblemText, useIssueExplanation } from "./useIssueExplanation";
 import {
   TEAM_FLOW_EDITOR_DRIVERS,
@@ -1333,6 +1334,24 @@ function AgentPanel({
   const textOnly = isTextOnlyTeamFlowAgent(agent);
   const textCapable = models.textCapable(agent.modelSelection);
   const effects = textOnlyEffects(graph, agent.id);
+  const claude = models.isClaude(agent.modelSelection);
+  const leanBlocked = !claude || agent.subagents === true;
+  const leanItems = [
+    { value: "full", label: gt`Full` },
+    { value: "tools", label: gt`Lean` },
+    { value: "project", label: gt`Lean, project settings only` },
+  ];
+  const leanHint = !claude
+    ? gt`A lean session needs a Claude model.`
+    : agent.subagents === true
+      ? gt`A lean session cannot start subagents.`
+      : agent.lean === "tools"
+        ? gt`Leaves out your skills list, subagent types and MCP servers set up outside T3 Code. Skills this agent or its steps name still load.`
+        : agent.lean === "project"
+          ? gt`Also leaves out your personal Claude settings, plugins and rules. Project instructions still load.`
+          : suggestsLeanSession(graph, agent)
+            ? gt`This agent only reviews or routes. A lean session would cost fewer tokens.`
+            : undefined;
   const fromNode =
     selection?.type === "agent" && selection.fromNode !== undefined
       ? scopeOf(graph, subflowId)?.nodes.find((node) => node.id === selection.fromNode)
@@ -1620,6 +1639,31 @@ function AgentPanel({
               </T>
             </span>
           </div>
+        ) : null}
+        {agent.lean !== undefined || (controlSupported && !textOnly) ? (
+          <Field label={<T>Session</T>} hint={leanHint}>
+            <Select
+              items={leanItems}
+              value={agent.lean ?? "full"}
+              disabled={readOnly}
+              onValueChange={(value) =>
+                edit({ lean: value === "tools" || value === "project" ? value : undefined })
+              }
+            >
+              <SelectTrigger size="sm" aria-label={gt`Session of ${{ agent: agent.name }}`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="full">{leanItems[0]?.label}</SelectItem>
+                <SelectItem value="tools" disabled={leanBlocked && agent.lean !== "tools"}>
+                  {leanItems[1]?.label}
+                </SelectItem>
+                <SelectItem value="project" disabled={leanBlocked && agent.lean !== "project"}>
+                  {leanItems[2]?.label}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          </Field>
         ) : null}
       </div>
     </div>

@@ -72,6 +72,10 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
     return entry !== undefined && TEAM_FLOW_EDITOR_DRIVERS.includes(entry.driverKind);
   };
+  /** Whether the model runs on the Claude driver, the only one with a lean session. */
+  const isClaude = (selection: ModelSelection) =>
+    entries.find((candidate) => candidate.instanceId === selection.instanceId)?.driverKind ===
+    "claudeAgent";
   /** Text-only agents on a provider that can't answer without tools, which publishing refuses. */
   const textUnsupportedAgents = (graph: TeamFlow) =>
     graph.agents.filter(
@@ -94,6 +98,7 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     describe,
     unavailableAgents,
     textCapable,
+    isClaude,
     textUnsupportedAgents,
     defaultModel,
     matchHint,
