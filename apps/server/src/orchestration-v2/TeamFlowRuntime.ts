@@ -277,7 +277,9 @@ const make = Effect.gen(function* () {
         old.modelSelection.instanceId === agent.modelSelection.instanceId &&
         (old.workspace ?? "thread") === (agent.workspace ?? "thread") &&
         old.subagents === agent.subagents &&
-        old.lean === agent.lean
+        // A lean session fixes its skills when the thread is created.
+        JSON.stringify(teamFlowAgentLeanSession(before.value.graph, old)) ===
+          JSON.stringify(teamFlowAgentLeanSession(graph, agent))
         ? [{ agentId: agent.id, threadId }]
         : [];
     });

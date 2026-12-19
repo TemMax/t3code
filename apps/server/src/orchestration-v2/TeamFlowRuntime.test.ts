@@ -1115,6 +1115,32 @@ describe("TeamFlowRuntime", () => {
         assert.isUndefined(second[0]!.input.thread, "the lean change starts a new session");
         assert.notEqual(second[0]!.turn.threadId, first[0]!.turn.threadId);
         assert.deepEqual(second[0]!.input.leanSession, { level: "tools", skills: [] });
+
+        const skilled = yield* store
+          .publish(
+            {
+              id: flowId,
+              expectedVersion: next.version.version,
+              formatVersion: TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+              graph: {
+                ...talking,
+                agents: agents.map((agent) =>
+                  agent.id === "builder" ? { ...agent, lean: "tools", skills: ["review"] } : agent,
+                ),
+              },
+            },
+            { person: true },
+          )
+          .pipe(Effect.orDie);
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:flow:lean-change:skill"),
+          threadId,
+          agentTeamId: teamFlowPick(flowId, skilled.version.version),
+        });
+        const third = yield* play(yield* sendAgain(threadId, "three", "Now document it."));
+        assert.notEqual(third[0]!.turn.threadId, second[0]!.turn.threadId);
+        assert.deepEqual(third[0]!.input.leanSession, { level: "tools", skills: ["review"] });
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
