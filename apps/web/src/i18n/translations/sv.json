@@ -9694,7 +9694,7 @@
   "f9291b174ad18447": "En lätt session kräver en Claude-modell.",
   "a20679117d70d59c": "En lätt session kan inte starta subagenter.",
   "3a72bc45a5ae5da4": "Utelämnar din skills-lista, subagenttyper och MCP-servrar som satts upp utanför T3 Code. Skills som den här agenten eller dess steg nämner laddas ändå.",
-  "398b6fd04d5e8fb9": "Utelämnar även dina personliga Claude-inställningar, plugins och regler. Projektinstruktioner laddas ändå.",
+  "7a925dd1706f73cd": "Utelämnar även dina personliga Claude-inställningar, plugins och regler, så bara projektets egna skills laddas. Projektinstruktioner laddas ändå.",
   "3cd7a7588c5af6ac": "Den här agenten granskar eller dirigerar bara. En lätt session skulle kosta färre tokens.",
   "7420219589dedd0e": "T3 Code i den här miljön kan inte köra textagenter. Uppdatera den eller gör detta till en full agent.",
   "4e86b72fe74f9448": "Svarar bara utifrån det steget ger den: inget projekt, inga verktyg, färdigheter eller trådhistorik.",

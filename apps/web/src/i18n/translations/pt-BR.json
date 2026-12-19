@@ -9772,7 +9772,7 @@
   "f9291b174ad18447": "Uma sessão enxuta precisa de um modelo Claude.",
   "a20679117d70d59c": "Uma sessão enxuta não pode iniciar subagentes.",
   "3a72bc45a5ae5da4": "Deixa de fora sua lista de skills, os tipos de subagente e os servidores MCP configurados fora do T3 Code. As skills que este agente ou seus passos nomeiam continuam sendo carregadas.",
-  "398b6fd04d5e8fb9": "Também deixa de fora suas configurações pessoais do Claude, plugins e regras. As instruções do projeto continuam sendo carregadas.",
+  "7a925dd1706f73cd": "Também deixa de fora suas configurações pessoais do Claude, plugins e regras, então só as skills do próprio projeto são carregadas. As instruções do projeto continuam sendo carregadas.",
   "3cd7a7588c5af6ac": "Este agente só revisa ou direciona. Uma sessão enxuta custaria menos tokens.",
   "7420219589dedd0e": "O T3 Code neste ambiente não executa agentes somente texto. Atualize-o ou torne este um agente completo.",
   "4e86b72fe74f9448": "Responde só com o que a etapa entrega: sem projeto, ferramentas, skills ou histórico da conversa.",

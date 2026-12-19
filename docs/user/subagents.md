@@ -132,7 +132,7 @@ Text-only calls and **Compact** summaries run in an empty folder. Claude skips y
 
 Select **May start subagents and other threads** to let a full agent hand out work on its own, for example to run a skill that uses subagents. They work within the agent's permissions. What they use doesn't count toward the team's limits or token budget.
 
-Choose **Lean** under **Session** for a Claude agent that only reviews, routes or plans. Its sessions open without your skills list, subagent types and MCP servers set up outside T3 Code, so every step it does costs fewer tokens. Skills the agent or its steps name still load. **Lean, project settings only** also leaves out your personal Claude settings, plugins and rules. A lean agent can't start subagents. Lean sessions keep a prompt cache of their own, so the saving starts with the agent's second step within an hour: an agent that runs once gains little.
+Choose **Lean** under **Session** for a Claude agent that only reviews, routes or plans. Its sessions open without your skills list, subagent types and MCP servers set up outside T3 Code, so every step it does costs fewer tokens. Skills the agent or its steps name still load. **Lean, project settings only** also leaves out your personal Claude settings, plugins and rules, so only skills that live in the project load. A lean agent can't start subagents. Lean sessions keep a prompt cache of their own, so the saving starts with the agent's second step within an hour: an agent that runs once gains little.
 
 A step uses its agent's skills. To load others for one step, choose **Only for this step** under its skills. An empty list means no skills.
 

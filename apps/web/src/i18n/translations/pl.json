@@ -10691,7 +10691,7 @@
   "f9291b174ad18447": "Lekka sesja wymaga modelu Claude.",
   "a20679117d70d59c": "Lekka sesja nie może uruchamiać subagentów.",
   "3a72bc45a5ae5da4": "Pomija twoją listę skilli, typy subagentów i serwery MCP skonfigurowane poza T3 Code. Skille, które ten agent lub jego kroki wskazują z nazwy, nadal się ładują.",
-  "398b6fd04d5e8fb9": "Pomija też twoje osobiste ustawienia Claude, wtyczki i reguły. Instrukcje projektu nadal się ładują.",
+  "7a925dd1706f73cd": "Pomija też twoje osobiste ustawienia Claude, wtyczki i reguły, więc ładują się tylko umiejętności samego projektu. Instrukcje projektu nadal się ładują.",
   "3cd7a7588c5af6ac": "Ten agent tylko recenzuje lub kieruje dalej. Lekka sesja kosztowałaby mniej tokenów.",
   "7420219589dedd0e": "T3 Code w tym środowisku nie uruchamia agentów tylko tekstowych. Zaktualizuj go albo zmień to w pełnego agenta.",
   "4e86b72fe74f9448": "Odpowiada tylko na podstawie tego, co przekaże mu krok: bez projektu, narzędzi, umiejętności i historii wątku.",
