@@ -432,6 +432,7 @@ const flows: Record<string, TeamFlow> = {
   reading,
   talking,
   shared,
+  budgeted: { ...talking, name: "Budgeted", budget: { tokens: 10 } },
 };
 
 interface Started {
@@ -1629,6 +1630,28 @@ describe("TeamFlowRuntime", () => {
         assert.lengthOf(script.started, 2, "the stale session is not reused");
         assert.equal(run.teamFlow?.status, "failed");
         assert.include(run.teamFlowRun?.failure ?? "", "has done other work since");
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("says in the thread why a run over its budget paused, and goes on with Resume", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("budget", "budgeted", "Plan.");
+        yield* runtime.reconcile(threadId, runId);
+        const first = script.started.slice();
+        for (const entry of first) yield* answer(entry, { result: "Done." });
+        yield* quiet.awaitIdle;
+        assert.lengthOf(script.started, first.length, "nothing more started");
+        assert.equal((yield* readRun(threadId, runId)).teamFlow?.status, "paused");
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        const notices = turnItems.filter((item) => item.type === "system_notice");
+        assert.lengthOf(notices, 1);
+        assert.include(notices[0]!.message, "budget of 10");
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
@@ -3213,6 +3236,30 @@ describe("applyTeamFlowInput with a called subflow", () => {
     for (const key of ["build#1", "study#1", find, ask])
       assert.equal(run.step(key)?.status, "cancelled", key);
     assert.include(run.state.pendingStops ?? [], ask);
+  });
+});
+
+describe("applyTeamFlowInput with a token budget", () => {
+  it("pauses before more work once the tokens are used, and each Resume allows one more budget", () => {
+    const run = play({ ...forkJoin, budget: { tokens: 100 } });
+    run.start("test#1");
+    run.finish("build#1", { tokens: 110, usage: { inputTokens: 90, outputTokens: 20 } });
+    assert.equal(run.state.status, "running", "work under way goes on");
+    run.finish("test#1", { tokens: 10 });
+    assert.equal(run.state.status, "paused");
+    assert.equal(run.step("review#1")?.status, "pending");
+    assert.deepStrictEqual(teamFlowStepsToLaunch(run.state), []);
+    assert.include(run.last.budget?.notice ?? "", "used 120 tokens");
+    run.apply({ type: "control", action: "resume" });
+    assert.equal(run.state.status, "running");
+    assert.isUndefined(run.last.budget);
+    run.finish("review#1", { tokens: 99, returnTo: "build" });
+    assert.equal(run.state.status, "running", "219 of the 220 the Resume allowed");
+    run.finish("build#2", { tokens: 1 });
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    run.finish("review#2", { tokens: 500 });
+    assert.equal(run.last.ended?.status, "completed", "nothing is left to pause for");
   });
 });
 

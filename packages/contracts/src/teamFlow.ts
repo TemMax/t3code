@@ -328,6 +328,8 @@ export const TeamFlow = Schema.Struct({
   subflows: Schema.optionalKey(
     Schema.Array(TeamFlowSubflow).check(Schema.isMaxLength(MAX_TEAM_FLOW_SUBFLOWS)),
   ),
+  /** A run pauses before more work once its steps used this many tokens, then per Resume. */
+  budget: Schema.optionalKey(Schema.Struct({ tokens: PositiveInt })),
 });
 export type TeamFlow = typeof TeamFlow.Type;
 
@@ -1185,7 +1187,7 @@ const pickEdge = (edge: TeamFlowEdge): TeamFlowEdge => ({
   ...(edge.match === undefined ? {} : { match: { ...edge.match } }),
 });
 
-const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows">) => ({
+const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows" | "budget">) => ({
   entry: graph.entry,
   nodes: graph.nodes.map(pickNode),
   edges: graph.edges.map(pickEdge),
@@ -1200,6 +1202,7 @@ const pickSteps = (graph: Pick<TeamFlow, "entry" | "nodes" | "edges" | "subflows
           edges: subflow.edges.map(pickEdge),
         })),
       }),
+  ...(graph.budget === undefined ? {} : { budget: { tokens: graph.budget.tokens } }),
 });
 
 /**
@@ -1224,13 +1227,14 @@ export function teamFlowUsesExecution(
   );
 }
 
-type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows"> & {
+type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows" | "budget"> & {
   readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution" | "subagents">>;
 };
 
 /** Whether a graph uses a field of the control format, which `teamFlowControl` servers keep. */
 function teamFlowUsesControl(graph: FormatGraph): boolean {
-  if (graph.agents.some((agent) => agent.subagents !== undefined)) return true;
+  if (graph.budget !== undefined || graph.agents.some((agent) => agent.subagents !== undefined))
+    return true;
   return [graph, ...(graph.subflows ?? [])].some(
     ({ nodes, edges }) =>
       edges.some(

@@ -22,7 +22,7 @@ const approvalItemId = (runId: string, key: string) => `team-flow:${runId}:appro
 
 /**
  * The events one applied team flow input writes on its parent thread: the run's new state, the
- * approvals that open or close, and at the end the run's answer or why it stopped.
+ * approvals that open or close, why it paused itself, and at the end its answer or why it stopped.
  */
 export function teamFlowRunEvents(input: {
   readonly run: OrchestrationV2Run;
@@ -187,6 +187,20 @@ export function teamFlowRunEvents(input: {
       });
     }
   }
+  if (transition.budget !== undefined && active)
+    events.push({
+      ...base,
+      type: "turn-item.updated",
+      payload: {
+        ...itemBase(`${noticeId(run.id)}:budget:${transition.budget.ceiling}`),
+        status: "completed",
+        title: "Team flow paused: token budget used",
+        completedAt: now,
+        type: "system_notice",
+        message: transition.budget.notice,
+        level: "warning",
+      },
+    });
   const settled = status !== run.status;
   events.push({
     ...base,

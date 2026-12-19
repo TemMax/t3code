@@ -1177,6 +1177,8 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
    * only while its file still matches; a run without its path here never runs it.
    */
   scriptDigests: Schema.optional(TeamFlowScriptDigests),
+  /** The tokens at which the run pauses next, once a Resume allowed more than the team's budget. */
+  budgetCeiling: Schema.optional(NonNegativeInt),
   /** Agent turns started, bounded before each new one. */
   launches: NonNegativeInt,
   /** Server restarts this run went on through, bounded. */

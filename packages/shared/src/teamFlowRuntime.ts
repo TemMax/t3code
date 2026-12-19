@@ -85,6 +85,8 @@ export interface TeamFlowTransition {
   readonly closed: ReadonlyArray<TeamFlowApprovalClosed>;
   /** Set when this input ends the run. */
   readonly ended: TeamFlowEnding | undefined;
+  /** Set when the run paused itself over its token budget: what to tell the person. */
+  readonly budget?: { readonly ceiling: number; readonly notice: string };
 }
 
 export type TeamFlowApplyResult =
@@ -746,10 +748,20 @@ const copyState = (state: OrchestrationV2TeamFlowRunState): State => ({
   agentThreads: [...state.agentThreads],
 });
 
+/** What the run's attempts used, as far as their providers said. Input includes cache reads. */
+const tokensSpent = (state: Pick<OrchestrationV2TeamFlowRunState, "steps">) =>
+  state.steps.reduce(
+    (sum, { tokens, usage }) =>
+      sum + Math.max(tokens ?? 0, (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0)),
+    0,
+  );
+const inWords = (count: number) => count.toLocaleString("en-US");
+
 class Run {
   readonly opened: TeamFlowApprovalOpened[] = [];
   readonly closed: TeamFlowApprovalClosed[] = [];
   ended: TeamFlowEnding | undefined;
+  budget: TeamFlowTransition["budget"];
 
   readonly state: State;
   readonly graph: TeamFlow;
@@ -1346,6 +1358,29 @@ class Run {
       this.state.status = "running";
   }
 
+  /** Lets the run use one more budget, when it has used up what it was allowed. */
+  extendBudget() {
+    const tokens = this.graph.budget?.tokens;
+    const spent = tokensSpent(this.state);
+    if (tokens !== undefined && spent >= (this.state.budgetCeiling ?? tokens))
+      this.state.budgetCeiling = spent + tokens;
+  }
+
+  /** Pauses the run while work waits to start and its tokens are used up. */
+  checkBudget() {
+    const tokens = this.graph.budget?.tokens;
+    if (tokens === undefined || this.ended !== undefined || this.state.status !== "running") return;
+    if (!this.state.steps.some((step) => step.current && step.status === "pending")) return;
+    const ceiling = this.state.budgetCeiling ?? tokens;
+    const spent = tokensSpent(this.state);
+    if (spent < ceiling) return;
+    this.state.status = "paused";
+    this.budget = {
+      ceiling,
+      notice: `The team used ${inWords(spent)} tokens, which reaches its budget of ${inWords(ceiling)}, so it paused before starting more work. Resume lets it use ${inWords(tokens)} more. Models whose provider reports no usage are not counted.`,
+    };
+  }
+
   rerun(step: Step) {
     const scope = teamFlowScope(this.graph, step.scope);
     const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
@@ -1580,6 +1615,7 @@ class Run {
 }
 
 const finish = (run: Run): TeamFlowApplyResult => {
+  run.checkBudget();
   if (run.ended !== undefined) {
     run.end(
       run.ended.status === "completed"
@@ -1599,6 +1635,7 @@ const finish = (run: Run): TeamFlowApplyResult => {
     ),
     closed: run.closed,
     ended: run.ended,
+    ...(run.budget === undefined ? {} : { budget: run.budget }),
   };
 };
 
@@ -1753,6 +1790,7 @@ export function applyTeamFlowInput(
           }
         }
         state.status = "running";
+        run.extendBudget();
         run.schedule();
         return finish(run);
       }

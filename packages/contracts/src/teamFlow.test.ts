@@ -1178,6 +1178,7 @@ describe("the control format", () => {
       workspaceFrom: "build",
     })),
     "skills of a step": changeNode(starter(), "build", (node) => ({ ...node, skills: ["tdd"] })),
+    "a token budget": { ...starter(), budget: { tokens: 200_000 } },
     "a script approved once per run": changeNode(execution(), "lint", (node) => ({
       ...node,
       script: { ...node.script!, approval: "run" },
