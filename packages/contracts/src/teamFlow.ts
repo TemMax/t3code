@@ -574,8 +574,9 @@ export const teamFlowAgentLeanSession = (
 ): ThreadLeanSession | undefined => {
   if (agent.lean === undefined || isTextOnlyTeamFlowAgent(agent)) return undefined;
   const skills = new Set(agent.skills);
-  for (const node of graph.nodes)
-    if (node.agentId === agent.id) for (const skill of node.skills ?? []) skills.add(skill);
+  for (const scope of [graph, ...(graph.subflows ?? [])])
+    for (const node of scope.nodes)
+      if (node.agentId === agent.id) for (const skill of node.skills ?? []) skills.add(skill);
   return { level: agent.lean, skills: [...skills] };
 };
 

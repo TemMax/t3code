@@ -1254,6 +1254,19 @@ describe("the control format", () => {
       level: "project",
       skills: ["a", "b", "c", "d"],
     });
+    const nested: TeamFlow = {
+      ...flow,
+      subflows: [
+        {
+          id: "checks",
+          name: "Checks",
+          entry: "build",
+          nodes: [{ ...flow.nodes.find((node) => node.id === "build")!, skills: ["e"] }],
+          edges: [],
+        },
+      ],
+    };
+    expect(teamFlowAgentLeanSession(nested, dev)?.skills).toEqual(["a", "b", "c", "d", "e"]);
     const { lean: _lean, ...plain } = dev;
     expect(teamFlowAgentLeanSession(flow, plain)).toBeUndefined();
     expect(teamFlowAgentLeanSession(flow, { ...dev, execution: "text" })).toBeUndefined();
