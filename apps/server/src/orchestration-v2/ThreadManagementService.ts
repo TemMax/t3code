@@ -107,6 +107,7 @@ export function withCreationProvenance(
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
         teamEditor: _teamEditor,
+        leanSession: _leanSession,
         ...rest
       } = command;
       return { ...rest, ...provenance };

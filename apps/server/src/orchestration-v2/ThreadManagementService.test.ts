@@ -87,6 +87,8 @@ it("stamps authoritative provenance on commands that create threads or messages"
       workflow: "fix",
       step: "write",
     },
+    // Nor a lean session, which leaves out the person's own Claude settings.
+    leanSession: { level: "project", skills: [] },
   };
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
@@ -102,6 +104,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("groupParentThreadId");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("leanSession");
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
