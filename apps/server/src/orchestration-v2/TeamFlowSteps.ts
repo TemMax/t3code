@@ -136,6 +136,11 @@ export interface TeamFlowEarlierSession {
   readonly worktreePath: string | null;
 }
 
+export interface TeamFlowStepWorkspace {
+  readonly worktreePath: string | null;
+  readonly branch: string | null;
+}
+
 /** Where team flow steps run. The server runs them as threads; tests script them. */
 export class TeamFlowSteps extends Context.Service<
   TeamFlowSteps,
@@ -159,6 +164,10 @@ export class TeamFlowSteps extends Context.Service<
       threadId: ThreadId,
       launchKey: string,
     ) => Effect.Effect<TeamFlowEarlierSession | undefined, TeamFlowStepError>;
+    /** Where a step's thread works, or undefined when the thread or its worktree is gone. */
+    readonly workspace: (
+      threadId: ThreadId,
+    ) => Effect.Effect<TeamFlowStepWorkspace | undefined, TeamFlowStepError>;
     /** The latest turn other than this exact launch, or undefined when the thread is gone or has none. */
     readonly lastTurn: (
       threadId: ThreadId,
@@ -215,6 +224,11 @@ const make = Effect.gen(function* () {
     );
     const context = remapComposerContextAttachments(message?.context, attachments, copies);
     return { attachments: copies, ...(context === undefined ? {} : { context }) };
+  });
+
+  const worktreeExists = Effect.fn("TeamFlowSteps.worktreeExists")(function* (path: string) {
+    const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(files));
+    return yield* fs.exists(path);
   });
 
   return TeamFlowSteps.of({
@@ -374,13 +388,20 @@ const make = Effect.gen(function* () {
         )
           return undefined;
         const { runtimeMode, worktreePath } = shell;
-        if (worktreePath !== null) {
-          const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(files));
-          if (!(yield* fs.exists(worktreePath))) return undefined;
-        }
+        if (worktreePath !== null && !(yield* worktreeExists(worktreePath))) return undefined;
         return { runtimeMode, worktreePath };
       },
       Effect.mapError(failed("Could not read the agent's earlier session")),
+    ),
+    workspace: Effect.fn("TeamFlowSteps.workspace")(
+      function* (threadId) {
+        const shell = yield* threads.getThreadShell(threadId);
+        if (shell === null || shell.deletedAt !== null) return undefined;
+        const { worktreePath, branch } = shell;
+        if (worktreePath !== null && !(yield* worktreeExists(worktreePath))) return undefined;
+        return { worktreePath, branch };
+      },
+      Effect.mapError(failed("Could not read where the step worked")),
     ),
     lastTurn: Effect.fn("TeamFlowSteps.lastTurn")(
       function* (threadId, launchKey) {

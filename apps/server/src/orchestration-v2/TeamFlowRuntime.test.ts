@@ -295,6 +295,26 @@ const stale: TeamFlow = {
   ],
 };
 
+/** A test step works where the isolated planner did. */
+const shared: TeamFlow = {
+  name: "Shared",
+  agents: agents.map((agent) =>
+    agent.id === "builder" ? { ...agent, workspace: "isolated" as const } : agent,
+  ),
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "plan", name: "Plan", kind: "agent", agentId: "builder" },
+    { id: "test", name: "Test", kind: "agent", agentId: "tester", workspaceFrom: "plan" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "plan", kind: "next" },
+    { from: "plan", to: "test", kind: "next" },
+    { from: "test", to: "out", kind: "next" },
+  ],
+};
+
 /** A text-only router may send the draft back once. */
 const judged: TeamFlow = {
   name: "Judged",
@@ -402,6 +422,7 @@ const flows: Record<string, TeamFlow> = {
   judged,
   reading,
   talking,
+  shared,
 };
 
 interface Started {
@@ -434,6 +455,8 @@ function makeScript() {
   const pinned: Array<ReadonlyArray<string>> = [];
   // Threads of earlier runs that can take no new message.
   const gone = new Set<ThreadId>();
+  // Threads that work in a worktree of their own.
+  const worktrees = new Map<ThreadId, string>();
   let next = 0;
   const execution = TeamFlowExecution.of({
     textProblem: () => Effect.sync(() => textProblem.value),
@@ -464,6 +487,12 @@ function makeScript() {
         gone.has(threadId)
           ? undefined
           : { runtimeMode: "full-access" as const, worktreePath: null },
+      ),
+    workspace: (threadId) =>
+      Effect.sync(() =>
+        gone.has(threadId)
+          ? undefined
+          : { worktreePath: worktrees.get(threadId) ?? null, branch: null },
       ),
     lastTurn: (threadId) =>
       Effect.sync(() => {
@@ -504,6 +533,7 @@ function makeScript() {
     files,
     pinned,
     gone,
+    worktrees,
   };
 }
 
@@ -1590,6 +1620,42 @@ describe("TeamFlowRuntime", () => {
         assert.lengthOf(script.started, 2, "the stale session is not reused");
         assert.equal(run.teamFlow?.status, "failed");
         assert.include(run.teamFlowRun?.failure ?? "", "has done other work since");
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("works in another step's worktree, and fails the run once it is gone", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("shared", "shared", "Plan.");
+        yield* runtime.reconcile(threadId, runId);
+        const plan = script.started[0]!;
+        assert.equal(plan.input.workspace.type, "worktree");
+        script.worktrees.set(plan.turn.threadId, "/worktrees/plan");
+        yield* answer(plan, { result: "Planned." });
+        yield* quiet.awaitIdle;
+        const test = script.started[1]!;
+        assert.deepEqual(test.input.workspace, {
+          type: "existing_worktree",
+          worktreePath: "/worktrees/plan",
+        });
+        assert.include(test.input.prompt, 'the same worktree as "Plan"');
+
+        yield* answer(test, { result: "Tested." });
+        yield* quiet.awaitIdle;
+        const again = yield* sendAgain(threadId, "again", "Plan again.");
+        yield* runtime.reconcile(threadId, again);
+        const second = script.started[2];
+        assert.isDefined(second, "the next message started over");
+        script.gone.add(second!.turn.threadId);
+        yield* answer(second!, { result: "Planned." });
+        yield* quiet.awaitIdle;
+        assert.lengthOf(script.started, 3);
+        const failed = yield* readRun(threadId, again);
+        assert.include(failed.teamFlowRun?.failure ?? "", "which no longer exists");
       }),
     ).pipe(Effect.provide(layerHarness)),
   );

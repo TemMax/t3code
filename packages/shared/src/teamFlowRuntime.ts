@@ -582,6 +582,30 @@ export function teamFlowSourceStep(
   return { ok: true, source };
 }
 
+/**
+ * The current, completed attempt of the step whose worktree this one works in, or undefined when
+ * it names none or is a call.
+ */
+export function teamFlowWorkspaceStep(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey">,
+):
+  | { readonly ok: true; readonly source: OrchestrationV2TeamFlowStep | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  const scope = state.graph === undefined ? undefined : teamFlowScope(state.graph, step.scope);
+  const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
+  const id = node?.workspaceFrom;
+  if (node === undefined || id === undefined || step.callerKey !== undefined)
+    return { ok: true, source: undefined };
+  const source = currentStep(state, step.scope, id);
+  if (source?.status === "completed" && source.threadId !== undefined) return { ok: true, source };
+  const name = scope?.nodes.find((candidate) => candidate.id === id)?.name ?? id;
+  return {
+    ok: false,
+    reason: `Step "${node.name}" works in the worktree of "${name}", which did not finish in this run.`,
+  };
+}
+
 /** Steps whose agent turn the runtime should start now. */
 export function teamFlowStepsToLaunch(
   state: OrchestrationV2TeamFlowRunState,
@@ -848,11 +872,14 @@ class Run {
       return undefined;
     }
     const joined = inputs.ok ? this.joined(inputs.inputs) : "";
-    const source = teamFlowSourceStep(this.state, base);
-    if (!source.ok) {
-      this.fail(source.reason);
-      return undefined;
-    }
+    for (const source of [
+      teamFlowSourceStep(this.state, base),
+      teamFlowWorkspaceStep(this.state, base),
+    ])
+      if (!source.ok) {
+        this.fail(source.reason);
+        return undefined;
+      }
     switch (node.kind) {
       case "start": {
         const scopeInput =

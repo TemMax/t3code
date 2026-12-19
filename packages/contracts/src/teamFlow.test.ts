@@ -1173,6 +1173,10 @@ describe("the control format", () => {
         },
       ],
     },
+    "another step's worktree": changeNode(starter(), "test", (node) => ({
+      ...node,
+      workspaceFrom: "build",
+    })),
     "a script approved once per run": changeNode(execution(), "lint", (node) => ({
       ...node,
       script: { ...node.script!, approval: "run" },

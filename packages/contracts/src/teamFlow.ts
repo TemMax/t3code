@@ -255,6 +255,8 @@ export const TeamFlowNode = Schema.Struct({
   subflowId: Schema.optionalKey(TeamFlowKey),
   /** With `compact` or `from-step` context: the earlier step whose work this one goes on from. */
   sourceStepId: Schema.optionalKey(TeamFlowKey),
+  /** The earlier full agent's step in whose worktree this one's new session works. */
+  workspaceFrom: Schema.optionalKey(TeamFlowKey),
   /** For `script`: the project executable it runs. */
   script: Schema.optionalKey(TeamFlowScript),
   /** For `agent` and `router` steps with an agent: what it submits besides its result. */
@@ -558,6 +560,12 @@ const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
   "from-step",
   "conversation",
 ]);
+/** Contexts whose step goes on in a session that already has its workspace. */
+const RESUMING_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
+  "continue",
+  "from-step",
+  "conversation",
+]);
 const SOURCE_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set(["compact", "from-step"]);
 
 function validateScope(
@@ -622,6 +630,16 @@ function validateScope(
         issue("context", path, "Choose the earlier step this one goes on from.");
     } else if (node.sourceStepId !== undefined) {
       issue("context", path, "Only compact or from-step context names a source step.");
+    }
+    if (node.workspaceFrom !== undefined) {
+      if (node.agentId === undefined || textOnly)
+        issue("context", path, "Only a step with a full agent works in another step's worktree.");
+      else if (node.context !== undefined && RESUMING_CONTEXTS.has(node.context))
+        issue(
+          "context",
+          path,
+          "A step that goes on in an earlier session keeps its workspace. Use thread, fresh, selected or compact context.",
+        );
     }
     if (node.kind === "subflow") {
       if (node.subflowId === undefined) issue("subflow", path, "Choose the subflow to run.");
@@ -826,7 +844,9 @@ function validateScope(
 
   for (const node of scope.nodes) {
     const routes =
-      (node.inputs?.length ?? 0) > 0 || node.sourceStepId !== undefined
+      (node.inputs?.length ?? 0) > 0 ||
+      node.sourceStepId !== undefined ||
+      node.workspaceFrom !== undefined
         ? teamFlowRoutes(scope, node.id)
         : undefined;
     const reliable = routes?.earlier;
@@ -870,6 +890,20 @@ function validateScope(
             );
         }
       }
+    }
+    if (node.workspaceFrom !== undefined) {
+      const owner = nodes.get(node.workspaceFrom);
+      const path = `nodes.${node.id}`;
+      if (owner === undefined)
+        issue("missing-reference", path, `No step "${node.workspaceFrom}" whose worktree to use.`);
+      else if (owner.agentId === undefined || isTextOnlyTeamFlowAgent(agents.get(owner.agentId)))
+        issue("context", path, `"${owner.name}" has no full agent, so it has no worktree.`);
+      else if (!(reliable?.has(owner.id) ?? false))
+        issue(
+          "context",
+          path,
+          `"${owner.name}" does not finish on every route before this step, so its worktree may not exist.`,
+        );
     }
     for (const input of node.inputs ?? []) {
       if (!nodes.has(input))
@@ -1113,6 +1147,7 @@ const pickNode = (node: TeamFlowNode): TeamFlowNode => ({
   ...(node.inputs === undefined ? {} : { inputs: [...node.inputs] }),
   ...(node.subflowId === undefined ? {} : { subflowId: node.subflowId }),
   ...(node.sourceStepId === undefined ? {} : { sourceStepId: node.sourceStepId }),
+  ...(node.workspaceFrom === undefined ? {} : { workspaceFrom: node.workspaceFrom }),
   ...(node.script === undefined
     ? {}
     : {
@@ -1203,6 +1238,7 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
         (node) =>
           node.context === "conversation" ||
           node.fields !== undefined ||
+          node.workspaceFrom !== undefined ||
           node.script?.approval !== undefined ||
           (node.kind === "router" && node.agentId === undefined),
       ),

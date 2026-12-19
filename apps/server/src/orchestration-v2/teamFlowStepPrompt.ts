@@ -234,6 +234,9 @@ export function teamFlowStepPrompt(input: {
     `You are "${agent.name}", doing the step "${node.name}" of the team flow "${graph.name}".`,
   );
   if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
+  const owner = teamFlowScope(graph, step.scope)?.nodes.find(({ id }) => id === node.workspaceFrom);
+  if (owner !== undefined)
+    lines.push("", `You work in the same worktree as "${owner.name}", with the changes it made.`);
   if (node.kind === "router") lines.push("", "Decide which branch the work takes next.");
   const request = input.request ?? state.request;
   if (request !== undefined && input.hasRequest) {

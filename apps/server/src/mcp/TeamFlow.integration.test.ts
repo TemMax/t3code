@@ -348,6 +348,7 @@ function makeSteps(real?: RealThreads) {
   const service = TeamFlowSteps.of({
     earlierSession: (threadId, launchKey) =>
       real?.production.earlierSession(threadId, launchKey) ?? Effect.undefined,
+    workspace: (threadId) => real?.production.workspace(threadId) ?? Effect.undefined,
     lastTurn: (threadId, launchKey) =>
       real !== undefined
         ? real.production.lastTurn(threadId, launchKey)

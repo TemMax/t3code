@@ -43,6 +43,7 @@ import {
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
   teamFlowTextStepOutputSchema,
+  teamFlowWorkspaceStep,
 } from "@t3tools/shared/teamFlowRuntime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -63,7 +64,7 @@ import { narrowerRuntimeMode, refuseMemberModePick } from "./agentTeam.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { TeamFlowSteps } from "./TeamFlowSteps.ts";
+import { TeamFlowSteps, type TeamFlowStepWorkspace } from "./TeamFlowSteps.ts";
 import { TEAM_FLOW_WORKFLOW, teamFlowStepOrigin } from "./teamFlowRuns.ts";
 import {
   teamFlowCompactPrompt,
@@ -502,21 +503,41 @@ const make = Effect.gen(function* () {
   const modeFor = (thread: OrchestrationV2AppThread, agent: TeamFlowAgent) =>
     narrowerRuntimeMode(agent.runtimeMode ?? thread.runtimeMode, thread.runtimeMode);
 
-  const workspaceFor = (
+  const workspaceOf = ({
+    worktreePath,
+    branch,
+  }: TeamFlowStepWorkspace): OrchestrationV2ThreadLaunchWorkspaceStrategy =>
+    worktreePath === null
+      ? { type: "root" }
+      : { type: "existing_worktree", worktreePath, ...(branch === null ? {} : { branch }) };
+
+  /** Where a step's new thread works, or why it cannot. */
+  const workspaceFor = Effect.fn("TeamFlowRuntime.workspaceFor")(function* (
+    state: OrchestrationV2TeamFlowRunState,
+    step: OrchestrationV2TeamFlowStep,
+    node: TeamFlowNode,
     thread: OrchestrationV2AppThread,
     agent: TeamFlowAgent,
-  ): OrchestrationV2ThreadLaunchWorkspaceStrategy => {
-    if (agent.workspace === "isolated") {
-      return { type: "worktree", baseRef: thread.branch ?? "HEAD" };
+  ) {
+    const found = teamFlowWorkspaceStep(state, step);
+    if (!found.ok) return { ok: false as const, reason: found.reason };
+    const { source } = found;
+    if (source?.threadId !== undefined) {
+      const there = yield* steps.workspace(source.threadId).pipe(Effect.option);
+      if (Option.isSome(there) && there.value !== undefined)
+        return { ok: true as const, workspace: workspaceOf(there.value) };
+      const name = (state.graph && teamFlowNodeOf(state.graph, source)?.name) ?? source.nodeId;
+      return {
+        ok: false as const,
+        reason: `Step "${node.name}" works in the worktree of "${name}", which no longer exists. Send the message again to start over.`,
+      };
     }
-    return thread.worktreePath === null
-      ? { type: "root" }
-      : {
-          type: "existing_worktree",
-          worktreePath: thread.worktreePath,
-          ...(thread.branch === null ? {} : { branch: thread.branch }),
-        };
-  };
+    const workspace: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+      agent.workspace === "isolated"
+        ? { type: "worktree", baseRef: thread.branch ?? "HEAD" }
+        : workspaceOf(thread);
+    return { ok: true as const, workspace };
+  });
 
   const watch = Effect.fn("TeamFlowRuntime.watch")(function* (
     run: OrchestrationV2Run,
@@ -837,6 +858,12 @@ const make = Effect.gen(function* () {
     const resumes = continueIn !== undefined && continueIn === step.threadId;
     const hasRequest = teamFlowPromptHasRequest(graph, state, step, node, continueIn);
     const message = hasRequest ? yield* messageOf(run) : undefined;
+    // A step that goes on in a thread keeps that thread's workspace.
+    const place =
+      continueIn === undefined
+        ? yield* workspaceFor(state, step, node, thread, agent)
+        : { ok: true as const, workspace: workspaceOf(thread) };
+    if (!place.ok) return yield* fail(run, state, place.reason);
     const started = yield* steps
       .start({
         key: launchKey,
@@ -871,7 +898,7 @@ const make = Effect.gen(function* () {
           : undefined,
         modelSelection: agent.modelSelection,
         runtimeMode: modeFor(thread, agent),
-        workspace: workspaceFor(thread, agent),
+        workspace: place.workspace,
         subagents: agent.subagents === true,
       })
       .pipe(Effect.result);
