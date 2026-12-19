@@ -333,6 +333,17 @@ export function teamFlowStepOutcome(
   };
 }
 
+/** One earlier result a step reads. */
+export interface TeamFlowStepInput {
+  readonly name: string;
+  readonly result: string;
+  /** What the run adds to the result, such as a send-back a person overrode. */
+  readonly note?: string;
+}
+
+const OVERRIDDEN =
+  "This step asked for another round; the limit was used up and a person chose to go on.";
+
 /** The earlier results a step reads, or why it cannot run. */
 export function teamFlowStepInputs(
   state: OrchestrationV2TeamFlowRunState,
@@ -340,7 +351,7 @@ export function teamFlowStepInputs(
 ):
   | {
       readonly ok: true;
-      readonly inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>;
+      readonly inputs: ReadonlyArray<TeamFlowStepInput>;
     }
   | { readonly ok: false; readonly reason: string } {
   const graph = state.graph;
@@ -360,9 +371,14 @@ export function teamFlowStepInputs(
     );
   const nameOf = (nodeId: string) =>
     scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
+  const read = (source: OrchestrationV2TeamFlowStep): TeamFlowStepInput => ({
+    name: nameOf(source.nodeId),
+    result: source.result ?? "",
+    ...(source.returnOverridden === true ? { note: OVERRIDDEN } : {}),
+  });
   // A script reads exactly the results it names, none when it names none.
   if (node.context === "selected" || node.kind === "script") {
-    const inputs: Array<{ name: string; result: string }> = [];
+    const inputs: TeamFlowStepInput[] = [];
     for (const input of node.inputs ?? []) {
       const source = current(input);
       if (source?.status !== "completed") {
@@ -371,7 +387,7 @@ export function teamFlowStepInputs(
           reason: `Step "${node.name}" reads "${nameOf(input)}", which did not finish in this run${source?.status === "skipped" ? " because its branch was not taken" : ""}. Change the step's inputs or the route, then send the message again.`,
         };
       }
-      inputs.push({ name: nameOf(input), result: source.result ?? "" });
+      inputs.push(read(source));
     }
     return { ok: true, inputs };
   }
@@ -384,7 +400,7 @@ export function teamFlowStepInputs(
     const from = scope.nodes.find((candidate) => candidate.id === edge.from);
     if (from?.kind === "router" && !sameLabel(edge.when, source.branch)) return [];
     if (from?.kind === "start") return [];
-    return [{ name: nameOf(edge.from), result: source.result ?? "" }];
+    return [read(source)];
   });
   return { ok: true, inputs };
 }
@@ -660,6 +676,17 @@ class Run {
     );
   }
 
+  /** The joined results with what the run adds to them, for a step that hands them on. */
+  handedOn(inputs: ReadonlyArray<TeamFlowStepInput>, max: number = TEXT_MAX) {
+    return this.joined(
+      inputs.map(({ name, result, note }) => ({
+        name,
+        result: note === undefined ? result : `${result}\n\n${note}`,
+      })),
+      max,
+    );
+  }
+
   /** Starts `node` in `scope` as a new current attempt. */
   create(
     scope: ReadonlyArray<string>,
@@ -762,7 +789,7 @@ class Run {
         Object.assign(base, {
           status: "running",
           startedAt: this.now,
-          input: joined,
+          input: inputs.ok ? this.handedOn(inputs.inputs) : "",
         });
         if (!this.push(base)) return undefined;
         const inner = [...scope, `${node.id}#${attempt}`];
@@ -802,6 +829,7 @@ class Run {
         const from = graphScope.nodes.find((candidate) => candidate.id === edge.from);
         if (
           source === undefined ||
+          source.returningTo !== undefined ||
           (source.status !== "completed" && source.status !== "skipped")
         ) {
           waiting = true;
@@ -832,7 +860,7 @@ class Run {
     const busy = this.state.steps.some(
       (step) =>
         step.current &&
-        (ACTIVE.has(step.status) || HELD.has(step.status)) &&
+        (ACTIVE.has(step.status) || HELD.has(step.status) || step.returningTo !== undefined) &&
         (sameScope(step.scope, scope) || insideScope(step.scope, scope)),
     );
     return !busy && this.ready(scope).length === 0;
@@ -894,7 +922,8 @@ class Run {
           });
         }
       }
-      if (!changed) break;
+      // Sent-back work starts over last, once the steps beside it can go no further.
+      if (!changed && !this.settleReturns()) break;
     }
     if (this.ended !== undefined || !this.settled([])) return;
     const outputs = this.outputs([]);
@@ -951,26 +980,134 @@ class Run {
     }
   }
 
-  /** Sends the work back to `edge.to` and reruns everything after it in the scope. */
-  rework(scope: ReadonlyArray<string>, target: string, feedback: string) {
-    const graphScope = teamFlowScope(this.graph, scope);
-    if (graphScope === undefined) return;
+  /** `target` and every step after it in the scope. */
+  region(scope: Scope, target: string): ReadonlySet<string> {
     const after = new Set([target]);
     const queue = [target];
     while (queue.length > 0) {
       const id = queue.pop()!;
-      for (const edge of graphScope.edges)
+      for (const edge of scope.edges)
         if (edge.kind === "next" && edge.from === id && !after.has(edge.to)) {
           after.add(edge.to);
           queue.push(edge.to);
         }
     }
-    for (const id of after) {
-      const step = this.current(scope, id);
+    return after;
+  }
+
+  /**
+   * Starts sent-back work again where nothing after it is still under way, once for every step
+   * that sent it back. Returns whether anything started.
+   */
+  settleReturns(): boolean {
+    if (this.state.status !== "running" || this.ended !== undefined) return false;
+    let settled = false;
+    for (const path of this.scopes()) {
+      const scope = teamFlowScope(this.graph, path);
+      if (scope === undefined) continue;
+      const current = scope.nodes.flatMap((node) => this.current(path, node.id) ?? []);
+      const returners = current.filter((step) => step.returningTo !== undefined);
+      if (returners.length === 0) continue;
+      const regions = new Map(
+        returners.map((step) => [step.returningTo!, this.region(scope, step.returningTo!)]),
+      );
+      const roots = [...regions.keys()].filter(
+        (id) => ![...regions].some(([other, region]) => other !== id && region.has(id)),
+      );
+      const done = new Set<string>();
+      for (const root of roots) {
+        if (done.has(root)) continue;
+        // Targets that share a returner start together: either one alone would replace its result.
+        const group = new Set([root]);
+        for (const id of group)
+          for (const other of roots)
+            if (
+              returners.some(
+                (step) => regions.get(id)!.has(step.nodeId) && regions.get(other)!.has(step.nodeId),
+              )
+            )
+              group.add(other);
+        for (const id of group) done.add(id);
+        const region = new Set([...group].flatMap((id) => [...regions.get(id)!]));
+        if (
+          current.some(
+            (step) => region.has(step.nodeId) && (ACTIVE.has(step.status) || HELD.has(step.status)),
+          )
+        )
+          continue;
+        this.rework(path, scope, [...group], region, returners);
+        settled = true;
+        if (this.ended !== undefined) return true;
+      }
+    }
+    return settled;
+  }
+
+  /** Reruns `targets` and everything after them with what the steps that sent work back said. */
+  rework(
+    path: ReadonlyArray<string>,
+    scope: Scope,
+    targets: ReadonlyArray<string>,
+    region: ReadonlySet<string>,
+    returners: ReadonlyArray<Step>,
+  ) {
+    const starts = targets.flatMap((id) => {
+      const node = scope.nodes.find((candidate) => candidate.id === id);
+      if (node === undefined) return [];
+      const reach = this.region(scope, id);
+      const heard = returners.filter((step) => reach.has(step.nodeId));
+      return [{ node, feedback: this.feedback(scope, heard) }];
+    });
+    for (const edge of this.innerReturns(scope, targets, returners))
+      this.edgeUse(path, edge).used = 0;
+    for (const id of region) {
+      const step = this.current(path, id);
       if (step !== undefined) this.invalidate(step);
     }
-    const node = graphScope.nodes.find((candidate) => candidate.id === target);
-    if (node !== undefined) this.create(scope, node, { feedback });
+    for (const { node, feedback } of starts) {
+      if (this.ended !== undefined) return;
+      this.create(path, node, { feedback });
+    }
+  }
+
+  /** What the steps that sent work back said, in graph order; the order they ended in is gone. */
+  feedback(scope: Scope, returners: ReadonlyArray<Step>) {
+    const nameOf = (id: string) => scope.nodes.find((node) => node.id === id)?.name ?? id;
+    const only = returners.length === 1 ? returners[0] : undefined;
+    if (only !== undefined)
+      return only.kind === "approval"
+        ? `The person declined "${nameOf(only.nodeId)}"${(only.result ?? "").replace(/^Declined/, "")}`
+        : headed(`${nameOf(only.nodeId)} sent the work back:`, only.result ?? "");
+    const split = new Set(returners.map((step) => step.returningTo)).size > 1;
+    const heading = `${returners.length} steps sent the work back:`;
+    const said = sections(
+      returners.map((step) => ({
+        title: `${nameOf(step.nodeId)}${split ? ` (sent back to "${nameOf(step.returningTo!)}")` : ""}`,
+        text: step.result ?? "",
+      })),
+      TEXT_MAX - heading.length - 2,
+    );
+    return `${heading}\n\n${said}`;
+  }
+
+  /**
+   * The return connections whose whole loop lies inside one that goes round again, so each lap of
+   * the outer loop gives them their full limit. Those that took part keep their count.
+   */
+  innerReturns(scope: Scope, targets: ReadonlyArray<string>, returners: ReadonlyArray<Step>) {
+    const after = (from: string, to: string) => from !== to && this.region(scope, from).has(to);
+    return scope.edges.filter(
+      (edge) =>
+        edge.kind === "return" &&
+        !returners.some((step) => step.nodeId === edge.from && step.returningTo === edge.to) &&
+        after(edge.to, edge.from) &&
+        returners.some(
+          (step) =>
+            targets.includes(step.returningTo!) &&
+            (edge.to === step.returningTo || after(step.returningTo!, edge.to)) &&
+            after(edge.from, step.nodeId),
+        ),
+    );
   }
 
   hold(step: Step, status: "failed" | "exhausted", error: string) {
@@ -1152,8 +1289,13 @@ class Run {
         );
       }
       use.used += 1;
-      Object.assign(step, { status: "completed", result, completedAt: this.now });
-      return this.rework(step.scope, edge.to, headed(`${node.name} sent the work back:`, result));
+      Object.assign(step, {
+        status: "completed",
+        result,
+        returningTo: edge.to,
+        completedAt: this.now,
+      });
+      return;
     }
     Object.assign(step, { status: "completed", result, completedAt: this.now });
   }
@@ -1184,7 +1326,7 @@ class Run {
       // The approved work goes on to the steps after the gate, with what the person added.
       const inputs = teamFlowStepInputs(this.state, step);
       const note = said === "" ? "" : `Approved${said}`;
-      const work = inputs.ok ? this.joined(inputs.inputs, TEXT_MAX - note.length - 2) : "";
+      const work = inputs.ok ? this.handedOn(inputs.inputs, TEXT_MAX - note.length - 2) : "";
       Object.assign(step, {
         status: "completed",
         result: [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
@@ -1213,8 +1355,12 @@ class Run {
       );
     }
     use.used += 1;
-    Object.assign(step, { status: "completed", result: `Declined${said}`, completedAt: this.now });
-    this.rework(step.scope, edge.to, `The person declined "${node.name}"${said}`);
+    Object.assign(step, {
+      status: "completed",
+      result: `Declined${said}`,
+      returningTo: edge.to,
+      completedAt: this.now,
+    });
   }
 
   /** Ends the run: active work stops and private text goes. */
@@ -1397,7 +1543,12 @@ export function applyTeamFlowInput(
           if (step.status === "failed") run.rerun(step);
           else if (step.status === "exhausted") {
             if (step.kind === "approval") run.rerun(step);
-            else Object.assign(step, { status: "completed", completedAt: now });
+            else
+              Object.assign(step, {
+                status: "completed",
+                returnOverridden: true,
+                completedAt: now,
+              });
           }
         }
         state.status = "running";

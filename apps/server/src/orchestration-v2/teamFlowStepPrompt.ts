@@ -173,7 +173,10 @@ export function teamFlowStepPrompt(input: {
   const inputs = teamFlowStepInputs(state, step);
   if (inputs.ok && inputs.inputs.length > 0) {
     lines.push("", "Results of the steps before yours:");
-    for (const earlier of inputs.inputs) lines.push("", `## ${earlier.name}`, "", earlier.result);
+    for (const earlier of inputs.inputs) {
+      lines.push("", `## ${earlier.name}`, "", earlier.result);
+      if (earlier.note !== undefined) lines.push("", `(${earlier.note})`);
+    }
   }
   if (step.feedback !== undefined) {
     lines.push("", "This step runs again because:", step.feedback);

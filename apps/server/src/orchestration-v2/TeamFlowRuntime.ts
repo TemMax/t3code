@@ -561,7 +561,7 @@ const make = Effect.gen(function* () {
     // Run data reaches the script as JSON on stdin only; the path and arguments are the graph's.
     const stdin = yield* encodeJson({
       request: state.request ?? "",
-      inputs: inputs.inputs.map(({ name, result }) => ({ name, result })),
+      inputs: inputs.inputs,
     }).pipe(Effect.orDie);
     const turnId = yield* recordLaunch(run, step);
     if (turnId === undefined) return;

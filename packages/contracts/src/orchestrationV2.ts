@@ -1112,6 +1112,13 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   /** A call past its limit was refused once; the step's next answer is final. */
   callsRefused: Schema.optional(Schema.Literal(true)),
   branch: TeamFlowStepProgress.fields.branch,
+  /**
+   * The completed step sends work back to this earlier step, which starts again once nothing that
+   * runs after it is still under way.
+   */
+  returningTo: Schema.optional(TeamFlowKey),
+  /** The step asked for another round past the limit, and a person chose to go on instead. */
+  returnOverridden: Schema.optional(Schema.Literal(true)),
   result: Schema.optional(TeamFlowText),
   threadId: Schema.optional(ThreadId),
   /**

@@ -2464,6 +2464,225 @@ describe("applyTeamFlowInput texts between steps", () => {
   });
 });
 
+/** Two reviewers check one build at the same time; each may send it back. */
+const reviewed: TeamFlow = {
+  name: "Reviewed",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+    { id: "left", name: "Left", kind: "agent", agentId: "reviewer" },
+    { id: "right", name: "Right", kind: "agent", agentId: "tester" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "left", kind: "next" },
+    { from: "build", to: "right", kind: "next" },
+    { from: "left", to: "out", kind: "next" },
+    { from: "right", to: "out", kind: "next" },
+    { from: "left", to: "build", kind: "return", limit: 2 },
+    { from: "right", to: "build", kind: "return", limit: 2 },
+  ],
+};
+
+describe("applyTeamFlowInput sending work back beside other work", () => {
+  it.each([
+    { name: "two returners", back: ["left", "right"] },
+    { name: "one returner and a clean sibling", back: ["left"] },
+  ])("waits for every parallel step, whatever order they finish in: $name", ({ back }) => {
+    const orders = [
+      ["left", "right"],
+      ["right", "left"],
+    ].map((order) => {
+      const run = play(reviewed);
+      run.finish("build#1");
+      for (const id of order) run.start(`${id}#1`);
+      for (const [index, id] of order.entries()) {
+        run.finish(`${id}#1`, {
+          result: `${id} findings`,
+          ...(back.includes(id) ? { returnTo: "build" } : {}),
+        });
+        if (index === 0) {
+          assert.deepStrictEqual(run.busy, [`${order[1]}#1`], "the other goes on undisturbed");
+          assert.isUndefined(run.state.pendingStops);
+        }
+      }
+      assert.deepStrictEqual(run.busy, ["build#2"]);
+      return {
+        feedback: run.step("build#2")!.feedback,
+        edges: [run.used("left", "build"), run.used("right", "build")],
+        launches: run.state.launches,
+      };
+    });
+    assert.deepStrictEqual(orders[0], orders[1]);
+    assert.deepStrictEqual(orders[0], {
+      feedback:
+        back.length === 1
+          ? "Left sent the work back:\n\nleft findings"
+          : "2 steps sent the work back:\n\n## Left\n\nleft findings\n\n## Right\n\nright findings",
+      edges: back.length === 1 ? [1, 0] : [1, 1],
+      launches: 4,
+    });
+  });
+
+  it("waits for a failed sibling until a person moves it on", () => {
+    const run = play(reviewed);
+    run.finish("build#1");
+    run.start("right#1");
+    run.finish("left#1", { result: "fix A", returnTo: "build" });
+    run.apply({
+      type: "finished",
+      key: "right#1",
+      turnId: run.step("right#1")!.turnId!,
+      outcome: { ok: false, error: "Died." },
+    });
+    assert.strictEqual(run.state.status, "paused");
+    assert.deepStrictEqual(run.busy, []);
+    run.apply({ type: "control", action: "retry", key: "right#1" });
+    assert.deepStrictEqual(run.busy, ["right#2"]);
+    run.finish("right#2", { result: "fix B", returnTo: "build" });
+    assert.include(run.step("build#2")!.feedback!, "fix A");
+    assert.include(run.step("build#2")!.feedback!, "fix B");
+  });
+
+  it("drops a late result of a replaced attempt", () => {
+    const run = play(reviewed);
+    run.finish("build#1");
+    run.start("right#1");
+    const turnId = run.step("right#1")!.turnId!;
+    run.finish("right#1", { returnTo: "build" });
+    run.finish("left#1");
+    const late = applyTeamFlowInput(
+      run.state,
+      { type: "finished", key: "right#1", turnId, outcome: { ok: true, result: "late" } },
+      "2026-12-15T00:00:09.000Z",
+    );
+    assert.isFalse(late.ok);
+  });
+
+  it("reworks the earliest target once and names where each result was sent", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        ...reviewed.nodes.slice(0, 2),
+        { id: "polish", name: "Polish", kind: "agent", agentId: "builder" },
+        ...reviewed.nodes.slice(2),
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "polish", kind: "next" },
+        { from: "polish", to: "left", kind: "next" },
+        { from: "polish", to: "right", kind: "next" },
+        { from: "left", to: "out", kind: "next" },
+        { from: "right", to: "out", kind: "next" },
+        { from: "left", to: "polish", kind: "return", limit: 1 },
+        { from: "right", to: "build", kind: "return", limit: 1 },
+      ],
+    });
+    run.finish("build#1");
+    run.finish("polish#1");
+    run.finish("left#1", { result: "typo", returnTo: "polish" });
+    run.finish("right#1", { result: "wrong API", returnTo: "build" });
+    assert.deepStrictEqual(run.busy, ["build#2"]);
+    const feedback = run.step("build#2")!.feedback!;
+    assert.include(feedback, '## Left (sent back to "Polish")\n\ntypo');
+    assert.include(feedback, '## Right (sent back to "Build")\n\nwrong API');
+  });
+
+  it("reworks unrelated branches apart, without waiting for each other", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        ...reviewed.nodes.slice(0, 1),
+        ...["a", "b"].flatMap((id) => [
+          { id, name: id, kind: "agent" as const, agentId: "builder" },
+          { id: `${id}check`, name: `${id}check`, kind: "agent" as const, agentId: "reviewer" },
+        ]),
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: ["a", "b"].flatMap((id) => [
+        { from: "start", to: id, kind: "next" as const },
+        { from: id, to: `${id}check`, kind: "next" as const },
+        { from: `${id}check`, to: "out", kind: "next" as const },
+        { from: `${id}check`, to: id, kind: "return" as const, limit: 1 },
+      ]),
+    });
+    run.finish("a#1");
+    run.finish("acheck#1", { returnTo: "a" });
+    assert.deepStrictEqual(run.busy, ["b#1", "a#2"]);
+  });
+
+  it("gives a loop its full limit again on each lap of the loop around it, not the reverse", () => {
+    const run = play({
+      ...reviewed,
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "plan", name: "Plan", kind: "agent", agentId: "builder" },
+        { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+        { id: "check", name: "Check", kind: "agent", agentId: "tester" },
+        { id: "judge", name: "Judge", kind: "agent", agentId: "reviewer" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "plan", kind: "next" },
+        { from: "plan", to: "build", kind: "next" },
+        { from: "build", to: "check", kind: "next" },
+        { from: "check", to: "judge", kind: "next" },
+        { from: "judge", to: "out", kind: "next" },
+        { from: "check", to: "build", kind: "return", limit: 1 },
+        { from: "judge", to: "plan", kind: "return", limit: 1 },
+        { from: "check", to: "plan", kind: "return", limit: 2 },
+      ],
+    });
+    run.finish("plan#1");
+    run.finish("build#1");
+    run.finish("check#1", { returnTo: "build" });
+    run.finish("build#2");
+    assert.strictEqual(run.used("check", "build"), 1);
+    run.finish("check#2");
+    run.finish("judge#1", { returnTo: "plan" });
+    assert.deepStrictEqual(
+      [run.used("check", "build"), run.used("judge", "plan")],
+      [0, 1],
+      "the inner loop starts over, the one that went round is counted",
+    );
+    run.finish("plan#2");
+    run.finish("build#3");
+    run.finish("check#3", { returnTo: "plan" });
+    assert.deepStrictEqual(
+      [run.used("check", "plan"), run.used("judge", "plan")],
+      [1, 1],
+      "a shorter loop does not reset the longer one around it",
+    );
+  });
+
+  it("tells the next steps when a person went on past an exhausted limit", () => {
+    const run = play({
+      ...forkJoin,
+      nodes: [...forkJoin.nodes, { id: "write", name: "Write", kind: "agent", agentId: "builder" }],
+      edges: [
+        ...forkJoin.edges.filter((edge) => edge.to !== "out"),
+        { from: "review", to: "write", kind: "next" },
+        { from: "write", to: "out", kind: "next" },
+      ],
+    });
+    run.finish("build#1");
+    run.finish("test#1");
+    run.finish("review#1", { returnTo: "build" });
+    run.finish("build#2");
+    run.finish("review#2", { result: "Still wrong.", returnTo: "build" });
+    assert.strictEqual(run.state.status, "paused");
+    run.apply({ type: "control", action: "resume" });
+    const inputs = teamFlowStepInputs(run.state, run.step("write#1")!);
+    assert.isTrue(inputs.ok);
+    if (!inputs.ok) return;
+    assert.strictEqual(inputs.inputs[0]!.result, "Still wrong.");
+    assert.include(inputs.inputs[0]!.note ?? "", "asked for another round");
+  });
+});
+
 /** What the WebSocket route does with a person's command, with `person` from their session. */
 const intakeFor = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
