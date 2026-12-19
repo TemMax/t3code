@@ -508,7 +508,7 @@ function stepInputSources(
       ...(source.fields === undefined ? {} : { fields: source.fields }),
       ...(source.returnOverridden === true ? { note: TEAM_FLOW_OVERRIDDEN } : {}),
     };
-    return { input, key: source.key as string | undefined };
+    return { input, key: source.key };
   };
   // A script reads exactly the results it names, none when it names none.
   if (node.context === "selected" || node.kind === "script") {
