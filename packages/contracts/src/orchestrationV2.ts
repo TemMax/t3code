@@ -90,6 +90,7 @@ import {
   TeamFlowStepProgress,
   TeamFlowStepStatus,
   TeamFlowUsage,
+  ThreadLeanSession,
   teamFlowFormatVersion,
 } from "./teamFlow.ts";
 import {
@@ -756,6 +757,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Set at creation for a team flow step whose agent runs lean; read by the Claude adapter. */
+  leanSession: Schema.optional(ThreadLeanSession),
   /** `auto`, `solo`, or the id of one of the environment's `agentTeams`. Absent reads as `auto`. */
   agentTeamId: Schema.optional(ThreadAgentTeamId),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -4341,6 +4344,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    leanSession: Schema.optional(ThreadLeanSession),
     agentTeamId: Schema.optional(ThreadAgentTeamId),
     /** The group the new thread starts in. Ignored while Thread groups is off. */
     group: Schema.optional(ThreadGroup),

@@ -26,6 +26,7 @@ import {
   isReservedAgentTeamId,
   parseTeamFlowPick,
   resolveThreadAgentTeamChoice,
+  teamFlowAgentLeanSession,
   teamFlowFormatVersion,
   teamFlowPick,
   teamFlowReadableAt,
@@ -1194,7 +1195,69 @@ describe("the control format", () => {
       ...starter(),
       agents: starter().agents.map((agent) => ({ ...agent, subagents: true as const })),
     },
+    lean: {
+      ...starter(),
+      agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
+    },
   };
+
+  it("refuses a lean agent that may start subagents", () => {
+    const graph = starter();
+    const withAgent = (change: Partial<TeamFlow["agents"][number]>): TeamFlow => ({
+      ...graph,
+      agents: graph.agents.map((agent) => (agent.id === "dev" ? { ...agent, ...change } : agent)),
+    });
+    expect(validateTeamFlow(withAgent({ lean: "tools", subagents: true }))).toContainEqual(
+      expect.objectContaining({
+        code: "agent",
+        path: "agents.dev",
+        message: "A lean session cannot start subagents.",
+      }),
+    );
+    expect(validateTeamFlow(withAgent({ lean: "tools" }))).toEqual([]);
+  });
+
+  it("refuses a lean text-only agent", () => {
+    const graph = execution();
+    const withAgent = (change: Partial<TeamFlow["agents"][number]>): TeamFlow => ({
+      ...graph,
+      agents: graph.agents.map((agent) =>
+        agent.id === "writer" ? { ...agent, ...change } : agent,
+      ),
+    });
+    expect(validateTeamFlow(withAgent({ lean: "tools" }))).toContainEqual(
+      expect.objectContaining({
+        code: "agent",
+        path: "agents.writer",
+        message: "A text-only agent has no session to make lean.",
+      }),
+    );
+    expect(validateTeamFlow(withAgent({}))).toEqual([]);
+  });
+
+  it("gathers the skills a lean session keeps", () => {
+    const graph = starter();
+    const withSkills = (id: string, skills: ReadonlyArray<string>) => (node: TeamFlowNode) =>
+      node.id === id ? { ...node, skills } : node;
+    const flow: TeamFlow = {
+      ...graph,
+      agents: graph.agents.map((agent) =>
+        agent.id === "dev" ? { ...agent, skills: ["a", "b"], lean: "project" as const } : agent,
+      ),
+      nodes: graph.nodes
+        .map(withSkills("build", ["b", "c"]))
+        .map(withSkills("test", ["d"]))
+        .map(withSkills("consult", ["x"])),
+    };
+    const dev = flow.agents.find((agent) => agent.id === "dev")!;
+    expect(teamFlowAgentLeanSession(flow, dev)).toEqual({
+      level: "project",
+      skills: ["a", "b", "c", "d"],
+    });
+    const { lean: _lean, ...plain } = dev;
+    expect(teamFlowAgentLeanSession(flow, plain)).toBeUndefined();
+    expect(teamFlowAgentLeanSession(flow, { ...dev, execution: "text" })).toBeUndefined();
+  });
 
   it.each(Object.entries(uses))(
     "carries %s through a file, and an older reader refuses it",
