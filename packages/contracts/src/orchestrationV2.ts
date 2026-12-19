@@ -1162,6 +1162,13 @@ export const OrchestrationV2TeamFlowRunState = Schema.Struct({
   /** The thread each agent last worked in, which `continue` context goes on in. */
   agentThreads: Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
   /**
+   * The threads agents worked in for the thread's earlier messages to this team, which only
+   * `conversation` context goes on in.
+   */
+  carriedThreads: Schema.optional(
+    Schema.Array(Schema.Struct({ agentId: TeamFlowKey, threadId: ThreadId })),
+  ),
+  /**
    * The SHA-256 of each script file the graph names, read before any step worked. A script runs
    * only while its file still matches; a run without its path here never runs it.
    */
@@ -1269,6 +1276,7 @@ export const OrchestrationV2TeamFlowInput = Schema.Union([
     graph: TeamFlow,
     request: Schema.String,
     agentThreads: OrchestrationV2TeamFlowRunState.fields.agentThreads,
+    carriedThreads: OrchestrationV2TeamFlowRunState.fields.carriedThreads,
     scriptDigests: OrchestrationV2TeamFlowRunState.fields.scriptDigests,
   }),
   /**

@@ -677,13 +677,23 @@ export const layer: Layer.Layer<
           ? parseTeamFlowStepOrigin(thread.workflowRun.step)
           : undefined;
       if (thread.workflowRun !== undefined && flowStep !== undefined) {
+        const parentThreadId = ThreadId.make(flowStep.parentThreadId);
         const flowRun = yield* projectionStore.getRun(
-          ThreadId.make(flowStep.parentThreadId),
+          parentThreadId,
           RunId.make(thread.workflowRun.runId),
         );
-        return teamFlowMemberContext(
-          flowRun?.teamFlowRun?.graph?.agents.find((agent) => agent.id === flowStep.agentId),
-        );
+        const origin = flowRun?.teamFlowRun;
+        let graph = origin?.graph;
+        if (graph === undefined && origin !== undefined) {
+          // A later message's run goes on in this thread; only a run under way has its graph.
+          const { runs } = yield* projectionStore.getThreadRecords(parentThreadId, ["runs"]);
+          graph = runs.findLast(
+            (candidate) =>
+              candidate.teamFlowRun?.flowId === origin.flowId &&
+              candidate.teamFlowRun.graph !== undefined,
+          )?.teamFlowRun?.graph;
+        }
+        return teamFlowMemberContext(graph?.agents.find((agent) => agent.id === flowStep.agentId));
       }
       const parentThreadId = thread.lineage.parentThreadId;
       const taskId =

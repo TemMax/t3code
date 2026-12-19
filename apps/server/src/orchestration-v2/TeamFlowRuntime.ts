@@ -228,6 +228,56 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  /**
+   * The threads the agents of this team last worked in for this thread, for `conversation` steps:
+   * those of an agent that is still the same one, with the same provider, workspace and reach.
+   */
+  const carriedThreadsOf = Effect.fn("TeamFlowRuntime.carriedThreadsOf")(function* (
+    run: OrchestrationV2Run,
+    state: OrchestrationV2TeamFlowRunState,
+    graph: TeamFlow,
+  ) {
+    const conversing = new Set(
+      [graph, ...(graph.subflows ?? [])].flatMap(({ nodes }) =>
+        nodes.flatMap((node) =>
+          node.context === "conversation" && node.agentId !== undefined ? [node.agentId] : [],
+        ),
+      ),
+    );
+    if (conversing.size === 0) return undefined;
+    const { runs } = yield* projections.getThreadRecords(run.threadId, ["runs"]).pipe(Effect.orDie);
+    const previous = runs.findLast(
+      (candidate) =>
+        candidate.ordinal < run.ordinal && candidate.teamFlowRun?.flowId === state.flowId,
+    )?.teamFlowRun;
+    if (
+      previous === undefined ||
+      (previous.status !== "completed" &&
+        previous.status !== "failed" &&
+        previous.status !== "cancelled")
+    )
+      return undefined;
+    const before = yield* store.get(previous.flowId, previous.version).pipe(Effect.option);
+    if (Option.isNone(before)) return undefined;
+    // An agent the previous run did not reach keeps the session it had before that run.
+    const threads = new Map(
+      [...(previous.carriedThreads ?? []), ...previous.agentThreads].map(
+        ({ agentId, threadId }) => [agentId, threadId] as const,
+      ),
+    );
+    return graph.agents.flatMap((agent) => {
+      const threadId = conversing.has(agent.id) ? threads.get(agent.id) : undefined;
+      const old = before.value.graph.agents.find((candidate) => candidate.id === agent.id);
+      return threadId !== undefined &&
+        old !== undefined &&
+        old.modelSelection.instanceId === agent.modelSelection.instanceId &&
+        (old.workspace ?? "thread") === (agent.workspace ?? "thread") &&
+        old.subagents === agent.subagents
+        ? [{ agentId: agent.id, threadId }]
+        : [];
+    });
+  });
+
   /** The graph's pinned version, or why the run cannot begin. */
   const prepareBegin = Effect.fn("TeamFlowRuntime.prepareBegin")(function* (
     run: OrchestrationV2Run,
@@ -301,10 +351,7 @@ const make = Effect.gen(function* () {
       };
       const modeProblem = yield* refuseMemberModePick({
         member,
-        runtimeMode: narrowerRuntimeMode(
-          agent.runtimeMode ?? thread.runtimeMode,
-          thread.runtimeMode,
-        ),
+        runtimeMode: modeFor(thread, agent),
         parent: thread,
         providers,
       }).pipe(
@@ -318,8 +365,14 @@ const make = Effect.gen(function* () {
         };
       }
     }
+    const prepared = {
+      ok: true as const,
+      graph,
+      request: message.text,
+      carriedThreads: yield* carriedThreadsOf(run, state, graph),
+    };
     const paths = teamFlowScriptPaths(graph);
-    if (paths.length === 0) return { ok: true as const, graph, request: message.text };
+    if (paths.length === 0) return prepared;
     // Before any step works, so no agent of this run can have changed what a person approves.
     const digests = yield* execution.pinScripts({ thread, paths }).pipe(Effect.result);
     if (digests._tag === "Failure") {
@@ -328,7 +381,7 @@ const make = Effect.gen(function* () {
         reason: `Could not read this team's scripts: ${digests.failure.reason} The flow did not run.`,
       };
     }
-    return { ok: true as const, graph, request: message.text, scriptDigests: digests.success };
+    return { ...prepared, scriptDigests: digests.success };
   });
 
   const transcriptOf = Effect.fn("TeamFlowRuntime.transcriptOf")(function* (
@@ -377,8 +430,31 @@ const make = Effect.gen(function* () {
           candidate.scope.join("/") === step.scope.join("/"),
       )?.threadId;
     }
-    return undefined;
+    return node.context === "conversation" ? agentThread : undefined;
   };
+
+  /**
+   * The session an agent used for the thread's previous message to this team, while it still is
+   * what a new one would be: the same access and workspace, and free. Never a reason to fail.
+   */
+  const carriedSession = Effect.fn("TeamFlowRuntime.carriedSession")(function* (
+    state: OrchestrationV2TeamFlowRunState,
+    thread: OrchestrationV2AppThread,
+    agent: TeamFlowAgent,
+    launchKey: string,
+  ) {
+    const threadId = state.carriedThreads?.find((entry) => entry.agentId === agent.id)?.threadId;
+    if (threadId === undefined) return undefined;
+    const session = yield* steps.earlierSession(threadId, launchKey).pipe(Effect.option);
+    if (Option.isNone(session) || session.value === undefined) return undefined;
+    const { runtimeMode, worktreePath } = session.value;
+    if (runtimeMode !== modeFor(thread, agent)) return undefined;
+    const sameWorkspace =
+      agent.workspace === "isolated"
+        ? worktreePath !== null && worktreePath !== thread.worktreePath
+        : worktreePath === thread.worktreePath;
+    return sameWorkspace ? threadId : undefined;
+  });
 
   /**
    * The session a `from-step` step goes on in: its source's thread, while nothing but the source
@@ -421,6 +497,9 @@ const make = Effect.gen(function* () {
       };
     return { ok: true as const, threadId, expectedLatestRunId: latest.value.latest };
   });
+
+  const modeFor = (thread: OrchestrationV2AppThread, agent: TeamFlowAgent) =>
+    narrowerRuntimeMode(agent.runtimeMode ?? thread.runtimeMode, thread.runtimeMode);
 
   const workspaceFor = (
     thread: OrchestrationV2AppThread,
@@ -622,6 +701,7 @@ const make = Effect.gen(function* () {
         node,
         transcript: undefined,
         resumes: false,
+        hasRequest: teamFlowPromptHasRequest(graph, state, step, node, undefined),
         answer: schema === undefined ? "reply" : "submit",
         textOnly: true,
         request:
@@ -700,6 +780,8 @@ const make = Effect.gen(function* () {
 
     const launchKey = `${run.id}|${step.key}|${step.turnId ?? "first"}`;
     let continueIn = threadFor(state, step, node, agent);
+    if (continueIn === undefined && node.context === "conversation")
+      continueIn = yield* carriedSession(state, thread, agent, launchKey);
     let expectedLatestRunId: RunId | undefined;
     let handoff: { readonly from: string; readonly summary: string } | undefined;
     const fromSource = continueIn === undefined && step.callerKey === undefined;
@@ -745,14 +827,15 @@ const make = Effect.gen(function* () {
       handoff = { from, summary: step.input };
     }
     const transcript =
-      node.context === "thread" && continueIn === undefined && step.callerKey === undefined
+      (node.context === "thread" || node.context === "conversation") &&
+      continueIn === undefined &&
+      step.callerKey === undefined
         ? yield* transcriptOf(run)
         : undefined;
     const decides = teamFlowStepDecides(graph, step);
     const resumes = continueIn !== undefined && continueIn === step.threadId;
-    const message = teamFlowPromptHasRequest(step, node, resumes)
-      ? yield* messageOf(run)
-      : undefined;
+    const hasRequest = teamFlowPromptHasRequest(graph, state, step, node, continueIn);
+    const message = hasRequest ? yield* messageOf(run) : undefined;
     const started = yield* steps
       .start({
         key: launchKey,
@@ -773,6 +856,7 @@ const make = Effect.gen(function* () {
           node,
           transcript,
           resumes,
+          hasRequest,
           answer: decides ? "submit" : "reply",
           handoff,
         }),
@@ -785,10 +869,7 @@ const make = Effect.gen(function* () {
           ? (teamFlowStepOutputSchema(graph, step) as Readonly<Record<string, Schema.Json>>)
           : undefined,
         modelSelection: agent.modelSelection,
-        runtimeMode: narrowerRuntimeMode(
-          agent.runtimeMode ?? thread.runtimeMode,
-          thread.runtimeMode,
-        ),
+        runtimeMode: modeFor(thread, agent),
         workspace: workspaceFor(thread, agent),
         subagents: agent.subagents === true,
       })
@@ -875,7 +956,8 @@ const make = Effect.gen(function* () {
               graph: prepared.graph,
               request: prepared.request,
               agentThreads: [],
-              scriptDigests: prepared.scriptDigests,
+              carriedThreads: prepared.carriedThreads,
+              scriptDigests: "scriptDigests" in prepared ? prepared.scriptDigests : undefined,
             })
           : fail(run, state, prepared.reason);
         continue;

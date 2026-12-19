@@ -352,6 +352,28 @@ const reading: TeamFlow = {
   ],
 };
 
+/** A lead that keeps its conversation, with another agent's check between its two steps. */
+const talking: TeamFlow = {
+  name: "Talking",
+  agents: agents.map((agent) =>
+    agent.id === "builder" ? { ...agent, instructions: "Lead the work." } : agent,
+  ),
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "plan", name: "Plan", kind: "agent", agentId: "builder", context: "conversation" },
+    { id: "check", name: "Check", kind: "agent", agentId: "tester" },
+    { id: "close", name: "Close", kind: "agent", agentId: "builder", context: "conversation" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "plan", kind: "next" },
+    { from: "plan", to: "check", kind: "next" },
+    { from: "check", to: "close", kind: "next" },
+    { from: "close", to: "out", kind: "next" },
+  ],
+};
+
 const storedTeamFlowRun = OrchestrationV2RunJson.mapFields(({ teamFlowRun }) => ({ teamFlowRun }));
 const encodeStored = Schema.encodeSync(storedTeamFlowRun);
 const decodeStored = Schema.decodeSync(storedTeamFlowRun);
@@ -376,6 +398,7 @@ const flows: Record<string, TeamFlow> = {
   stale,
   judged,
   reading,
+  talking,
 };
 
 interface Started {
@@ -406,6 +429,8 @@ function makeScript() {
   // What each script file hashes to now; a path missing here is not a file in the project.
   const files = new Map<string, string>([["scripts/lint.sh", "1".repeat(64)]]);
   const pinned: Array<ReadonlyArray<string>> = [];
+  // Threads of earlier runs that can take no new message.
+  const gone = new Set<ThreadId>();
   let next = 0;
   const execution = TeamFlowExecution.of({
     textProblem: () => Effect.sync(() => textProblem.value),
@@ -431,6 +456,12 @@ function makeScript() {
       }).pipe(Effect.onInterrupt(() => Effect.sync(() => abandoned.push(request)))),
   });
   const service = TeamFlowSteps.of({
+    earlierSession: (threadId) =>
+      Effect.sync(() =>
+        gone.has(threadId)
+          ? undefined
+          : { runtimeMode: "full-access" as const, worktreePath: null },
+      ),
     lastTurn: (threadId) =>
       Effect.sync(() => {
         const turn = started.findLast((entry) => entry.turn.threadId === threadId)?.turn.turnId;
@@ -469,6 +500,7 @@ function makeScript() {
     textProblem,
     files,
     pinned,
+    gone,
   };
 }
 
@@ -569,6 +601,31 @@ const send = Effect.fn("test.send")(function* (
   const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
   yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain().pipe(Effect.orDie);
   return { threadId, runId: run.id };
+});
+
+/** Sends another message to a thread `send` made; returns the run it became. */
+const sendAgain = Effect.fn("test.sendAgain")(function* (
+  threadId: ThreadId,
+  id: string,
+  text: string,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const messageId = MessageId.make(`message:${threadId}:${id}`);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make(`command:${threadId}:${id}`),
+    threadId,
+    messageId,
+    text,
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+  });
+  yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain().pipe(Effect.orDie);
+  return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+    (run) => run.userMessageId === messageId,
+  )!.id;
 });
 
 const readRun = (threadId: ThreadId, runId: RunId) =>
@@ -750,6 +807,52 @@ describe("TeamFlowRuntime", () => {
           script.asked[0]!.request.prompt,
           "The request came with files you cannot see: shot.png.",
         );
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("keeps a conversation step's session across the thread's messages while it can", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("talk", "talking", "Add a flag.");
+        /** Answers each of the run's three steps; returns how they were started. */
+        const play = Effect.fn("test.play")(function* (run: RunId) {
+          const from = script.started.length;
+          yield* runtime.reconcile(threadId, run);
+          for (const said of ["Planned.", "Checked.", "Closed."]) {
+            yield* answer(script.started.at(-1)!, { result: said });
+            yield* quiet.awaitIdle;
+          }
+          assert.equal((yield* readRun(threadId, run)).teamFlow?.status, "completed");
+          return script.started.slice(from);
+        });
+
+        const [plan, check, close] = yield* play(runId);
+        assert.isUndefined(plan!.input.thread);
+        assert.include(plan!.input.prompt, "Add a flag.");
+        assert.equal(close!.input.thread, plan!.turn.threadId);
+        assert.notInclude(close!.input.prompt, "Add a flag.", "its session has the request");
+        assert.include(close!.input.prompt, "Checked.");
+
+        const second = yield* play(yield* sendAgain(threadId, "two", "Now rename it."));
+        assert.deepEqual(
+          second.map((entry) => entry.turn.threadId === plan!.turn.threadId),
+          [true, false, true],
+        );
+        assert.notEqual(second[1]!.turn.threadId, check!.turn.threadId);
+        assert.include(second[0]!.input.prompt, "Now rename it.");
+        assert.notInclude(second[0]!.input.prompt, "The conversation before it:");
+        assert.notInclude(second[2]!.input.prompt, "Now rename it.");
+
+        script.gone.add(plan!.turn.threadId);
+        const third = yield* play(yield* sendAgain(threadId, "three", "And document it."));
+        assert.isUndefined(third[0]!.input.thread, "a session that is gone starts a new one");
+        assert.include(third[0]!.input.prompt, "The conversation before it:");
+        assert.include(third[0]!.input.prompt, "Now rename it.");
+        assert.equal(third[2]!.input.thread, third[0]!.turn.threadId);
       }),
     ).pipe(Effect.provide(layerHarness)),
   );

@@ -944,10 +944,54 @@ describe("portable files with execution choices", () => {
   });
 });
 
+describe("conversation context", () => {
+  const review = { id: "again", name: "Again", kind: "agent", agentId: "dev" } as const;
+  /** Two developer steps that both keep their conversation, beside or after each other. */
+  const twice = (beside: boolean): TeamFlow => ({
+    name: "Twice",
+    agents: starter().agents.filter((agent) => agent.id === "dev"),
+    entry: "start",
+    nodes: [
+      { id: "start", name: "Start", kind: "start" },
+      { ...review, id: "build", name: "Build", context: "conversation" },
+      { ...review, context: "conversation" },
+      { id: "out", name: "Answer", kind: "output" },
+    ],
+    edges: [
+      { from: "start", to: "build", kind: "next" },
+      { from: beside ? "start" : "build", to: "again", kind: "next" },
+      ...(beside ? [{ from: "build", to: "out", kind: "next" } as const] : []),
+      { from: "again", to: "out", kind: "next" },
+    ],
+  });
+
+  it("refuses two steps at once in one agent's conversation, inside subflows too", () => {
+    expect(validateTeamFlow(twice(false))).toEqual([]);
+    expect(validateTeamFlow(twice(true))).toMatchObject([
+      { code: "context", path: "nodes.again", message: expect.stringContaining('"Build"') },
+    ]);
+    const { agents, entry, nodes, edges } = twice(false);
+    const nested: TeamFlow = {
+      ...twice(true),
+      nodes: twice(true).nodes.map((node) =>
+        node.id === "again"
+          ? { id: "again", name: "Again", kind: "subflow", subflowId: "part" }
+          : node,
+      ),
+      subflows: [{ id: "part", name: "Part", entry, nodes, edges }],
+    };
+    expect(validateTeamFlow(nested)).toMatchObject([{ code: "context", path: "nodes.again" }]);
+    expect(
+      codes({ ...twice(false), agents: agents.map((a) => ({ ...a, execution: "text" as const })) }),
+    ).toContain("context");
+  });
+});
+
 describe("the control format", () => {
   const chosen = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
   /** A change to the starter team or the execution team that needs format 3. */
   const uses: Record<string, TeamFlow> = {
+    conversation: changeNode(starter(), "build", (node) => ({ ...node, context: "conversation" })),
     subagents: {
       ...starter(),
       agents: starter().agents.map((agent) => ({ ...agent, subagents: true as const })),

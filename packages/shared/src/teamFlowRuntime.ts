@@ -1420,6 +1420,7 @@ export function applyTeamFlowInput(
     state.graph = input.graph;
     state.request = input.request;
     state.agentThreads = [...input.agentThreads];
+    if (input.carriedThreads !== undefined) state.carriedThreads = input.carriedThreads;
     if (input.scriptDigests !== undefined) state.scriptDigests = input.scriptDigests;
     const run = new Run(state, input.graph, now);
     if (issues.length > 0) {

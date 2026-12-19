@@ -2,6 +2,7 @@ import {
   type OrchestrationV2TeamFlowRunState,
   type OrchestrationV2TeamFlowStep,
   TEAM_FLOW_TEXT_MAX_CHARS,
+  type ThreadId,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowEdge,
@@ -108,15 +109,32 @@ function teamFlowStepRoutes(
   ];
 }
 
-/** Whether the turn's prompt carries the user's message, and so needs what that message names. */
+/** Whether the step reads the user's message, in its prompt or earlier in its session. */
+const readsRequest = (step: OrchestrationV2TeamFlowStep, node: TeamFlowNode) =>
+  step.callerKey === undefined && node.context !== "selected";
+
+/**
+ * Whether the prompt of a step's turn in `thread`, a new one when undefined, carries the user's
+ * message. A `conversation` session that got it from an earlier step of this run does not again.
+ */
 export const teamFlowPromptHasRequest = (
+  graph: TeamFlow,
+  state: OrchestrationV2TeamFlowRunState,
   step: OrchestrationV2TeamFlowStep,
   node: TeamFlowNode,
-  resumes: boolean,
-) =>
-  step.callerKey === undefined &&
-  node.context !== "selected" &&
-  !(resumes && step.resume !== undefined);
+  thread: ThreadId | undefined,
+) => {
+  if (!readsRequest(step, node)) return false;
+  if (thread === undefined) return true;
+  if (step.threadId === thread && step.resume !== undefined) return false;
+  return !(
+    node.context === "conversation" &&
+    state.steps.some((other) => {
+      const before = other.threadId === thread ? teamFlowNodeOf(graph, other) : undefined;
+      return other.key !== step.key && before !== undefined && readsRequest(other, before);
+    })
+  );
+};
 
 /** What a step's agent is told. Its instructions reach it apart from this, as private context. */
 export function teamFlowStepPrompt(input: {
@@ -128,6 +146,8 @@ export function teamFlowStepPrompt(input: {
   readonly transcript: string | undefined;
   /** The step goes on in a thread that already worked on it. */
   readonly resumes: boolean;
+  /** `teamFlowPromptHasRequest` of this turn. */
+  readonly hasRequest: boolean;
   /** `submit` when the turn has a choice to submit as output, `reply` when its reply is all. */
   readonly answer: "submit" | "reply";
   /**
@@ -177,13 +197,15 @@ export function teamFlowStepPrompt(input: {
   if (node.task !== undefined && node.task.trim() !== "") lines.push("", "Your task:", node.task);
   if (node.kind === "router") lines.push("", "Decide which branch the work takes next.");
   const request = input.request ?? state.request;
-  if (request !== undefined && teamFlowPromptHasRequest(step, node, input.resumes)) {
+  if (request !== undefined && input.hasRequest) {
     lines.push("", "The request:", request);
     if (input.unseenFiles !== undefined && input.unseenFiles.length > 0)
       lines.push(
         "",
         `The request came with files you cannot see: ${input.unseenFiles.join(", ")}. Say so if your answer depends on them.`,
       );
+  } else if (readsRequest(step, node)) {
+    lines.push("", "The request is the one you were given earlier in this session.");
   }
   if (input.transcript !== undefined && input.transcript !== "") {
     lines.push("", "The conversation before it:", input.transcript);

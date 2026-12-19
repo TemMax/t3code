@@ -81,9 +81,9 @@ export const TeamFlowNodeKind = Schema.Literals([
 export type TeamFlowNodeKind = typeof TeamFlowNodeKind.Type;
 
 /**
- * What a step's agent sees: the parent thread, a fresh session, the same agent's last session,
- * the results named in `inputs`, a fresh session from a summary of `sourceStepId`'s work by any
- * agent (`compact`), or the session of `sourceStepId`, the same full agent's step (`from-step`).
+ * What a step's agent sees. `continue` is its last session in this run, `conversation` also that
+ * of earlier messages, `from-step` the session of its own step `sourceStepId`. `compact` is a
+ * fresh session from a summary of that step, by any agent.
  */
 export const TeamFlowContext = Schema.Literals([
   "thread",
@@ -92,6 +92,7 @@ export const TeamFlowContext = Schema.Literals([
   "selected",
   "compact",
   "from-step",
+  "conversation",
 ]);
 export type TeamFlowContext = typeof TeamFlowContext.Type;
 
@@ -411,6 +412,17 @@ export function teamFlowReliableInputs(
   return teamFlowRoutes(scope, nodeId).earlier;
 }
 
+/** Whether two steps may be under way at once: neither comes before the other, and both can run. */
+function teamFlowMayRunTogether(
+  scope: Pick<GraphScope, "nodes" | "edges">,
+  ancestors: ReadonlyMap<string, ReadonlySet<string>>,
+  a: string,
+  b: string,
+): boolean {
+  if (ancestors.get(a)?.has(b) === true || ancestors.get(b)?.has(a) === true) return false;
+  return teamFlowRoutes(scope, a).together.has(b) || teamFlowRoutes(scope, b).together.has(a);
+}
+
 function teamFlowRoutes(scope: Pick<GraphScope, "nodes" | "edges">, nodeId: string) {
   const kinds = new Map(scope.nodes.map((node) => [node.id, node.kind]));
   const after = new Map<string, string[]>();
@@ -474,13 +486,19 @@ export const isTextOnlyTeamFlowAgent = (agent: Pick<TeamFlowAgent, "execution"> 
   agent?.execution === "text";
 
 /** Contexts that read a session or the parent thread, which a text-only agent does not have. */
-const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set(["thread", "continue", "from-step"]);
+const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
+  "thread",
+  "continue",
+  "from-step",
+  "conversation",
+]);
 const SOURCE_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set(["compact", "from-step"]);
 
 function validateScope(
   scope: GraphScope,
   agents: ReadonlyMap<string, TeamFlowAgent>,
   subflowIds: ReadonlySet<string>,
+  conversing: (node: TeamFlowNode) => ReadonlySet<string>,
   issues: TeamFlowIssue[],
 ): void {
   const at = (suffix: string) => (scope.path === "" ? suffix : `${scope.path}.${suffix}`);
@@ -715,6 +733,26 @@ function validateScope(
     }
   }
 
+  // An agent has one session to go on in, and it does one turn at a time.
+  scope.nodes.forEach((node, index) => {
+    const own = conversing(node);
+    if (own.size === 0) return;
+    const other = scope.nodes
+      .slice(0, index)
+      .find(
+        (step) =>
+          [...conversing(step)].some((agentId) => own.has(agentId)) &&
+          teamFlowMayRunTogether(scope, ancestors, step.id, node.id),
+      );
+    if (other === undefined) return;
+    const shared = [...conversing(other)].find((agentId) => own.has(agentId))!;
+    issue(
+      "context",
+      `nodes.${node.id}`,
+      `"${other.name}" may run at the same time and goes on in the same session of "${agents.get(shared)?.name ?? shared}". Give one of them another context or agent.`,
+    );
+  });
+
   const reachable = new Set<string>();
   const queue = entry === undefined ? [] : [entry.id];
   while (queue.length > 0) {
@@ -785,14 +823,37 @@ export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> 
   if (totalNodes > MAX_TEAM_FLOW_NODES * 2)
     issues.push({ code: "too-large", path: "nodes", message: "The graph has too many steps." });
 
+  // The agents a step goes on in the conversation of, every step inside a subflow included.
+  const inSubflow = new Map<string, ReadonlySet<string>>();
+  const conversing = (node: TeamFlowNode): ReadonlySet<string> => {
+    if (node.kind !== "subflow" || node.subflowId === undefined)
+      return new Set(
+        node.context === "conversation" && node.agentId !== undefined ? [node.agentId] : [],
+      );
+    const known = inSubflow.get(node.subflowId);
+    if (known !== undefined) return known;
+    // A subflow that runs itself is an issue of its own; here it only must not loop.
+    inSubflow.set(node.subflowId, new Set());
+    const inner = subflows.find((subflow) => subflow.id === node.subflowId)?.nodes ?? [];
+    const found = new Set(inner.flatMap((step) => [...conversing(step)]));
+    inSubflow.set(node.subflowId, found);
+    return found;
+  };
   validateScope(
     { path: "", entry: graph.entry, nodes: graph.nodes, edges: graph.edges },
     agents,
     subflowIds,
+    conversing,
     issues,
   );
   for (const subflow of subflows)
-    validateScope({ path: `subflows.${subflow.id}`, ...subflow }, agents, subflowIds, issues);
+    validateScope(
+      { path: `subflows.${subflow.id}`, ...subflow },
+      agents,
+      subflowIds,
+      conversing,
+      issues,
+    );
 
   // Subflows may nest, but not into themselves and not deeper than the bound.
   const calls = new Map(
@@ -966,7 +1027,10 @@ type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows"> & {
 
 /** Whether a graph uses a field of the control format, which `teamFlowControl` servers keep. */
 function teamFlowUsesControl(graph: FormatGraph): boolean {
-  return graph.agents.some((agent) => agent.subagents !== undefined);
+  if (graph.agents.some((agent) => agent.subagents !== undefined)) return true;
+  return [graph, ...(graph.subflows ?? [])].some(({ nodes }) =>
+    nodes.some((node) => node.context === "conversation"),
+  );
 }
 
 /** The oldest format that carries everything the graph uses. */

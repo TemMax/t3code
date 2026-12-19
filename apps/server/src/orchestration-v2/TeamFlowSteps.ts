@@ -130,6 +130,12 @@ function teamFlowTurnUsage(
   return total === undefined || !missing ? total : { ...total, partial: true };
 }
 
+/** A thread an agent worked in for an earlier message, as it stands now. */
+export interface TeamFlowEarlierSession {
+  readonly runtimeMode: RuntimeMode;
+  readonly worktreePath: string | null;
+}
+
 /** Where team flow steps run. The server runs them as threads; tests script them. */
 export class TeamFlowSteps extends Context.Service<
   TeamFlowSteps,
@@ -145,6 +151,14 @@ export class TeamFlowSteps extends Context.Service<
     readonly interrupt: (
       turn: TeamFlowStepTurn & { readonly reason: string },
     ) => Effect.Effect<void, TeamFlowStepError>;
+    /**
+     * The thread if a new message can go on in it: undefined when it or its worktree is gone, it
+     * is archived, or it does other work than this exact launch.
+     */
+    readonly earlierSession: (
+      threadId: ThreadId,
+      launchKey: string,
+    ) => Effect.Effect<TeamFlowEarlierSession | undefined, TeamFlowStepError>;
     /** The latest turn other than this exact launch, or undefined when the thread is gone or has none. */
     readonly lastTurn: (
       threadId: ThreadId,
@@ -345,6 +359,29 @@ const make = Effect.gen(function* () {
         };
       }
     }),
+    earlierSession: Effect.fn("TeamFlowSteps.earlierSession")(
+      function* (threadId, launchKey) {
+        const shell = yield* threads.getThreadShell(threadId);
+        if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null)
+          return undefined;
+        const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+        const messageId = yield* idOf(launchKey);
+        if (
+          runs.some(
+            (run) =>
+              run.userMessageId !== messageId && !ThreadManagement.isTerminalRunStatus(run.status),
+          )
+        )
+          return undefined;
+        const { runtimeMode, worktreePath } = shell;
+        if (worktreePath !== null) {
+          const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(files));
+          if (!(yield* fs.exists(worktreePath))) return undefined;
+        }
+        return { runtimeMode, worktreePath };
+      },
+      Effect.mapError(failed("Could not read the agent's earlier session")),
+    ),
     lastTurn: Effect.fn("TeamFlowSteps.lastTurn")(
       function* (threadId, launchKey) {
         const shell = yield* threads.getThreadShell(threadId);

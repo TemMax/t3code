@@ -346,6 +346,8 @@ function makeSteps(real?: RealThreads) {
   const interrupted: string[] = [];
   let next = 0;
   const service = TeamFlowSteps.of({
+    earlierSession: (threadId, launchKey) =>
+      real?.production.earlierSession(threadId, launchKey) ?? Effect.undefined,
     lastTurn: (threadId, launchKey) =>
       real !== undefined
         ? real.production.lastTurn(threadId, launchKey)
@@ -505,6 +507,10 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
                     interactionMode: "default",
                     branch: null,
                     worktreePath: workspace,
+                    workflowRun: {
+                      environmentId: EnvironmentId.make(`environment:${name}`),
+                      ...input.origin,
+                    },
                   });
                   yield* h.orchestrator.dispatch({
                     type: "message.dispatch",
@@ -1627,6 +1633,39 @@ describe("team flows", () => {
         assert.include(refused.teamFlowRun?.failure ?? "", "has done other work since");
         assert.lengthOf(h.steps.started, 1, "the changed session is not reused");
         assert.lengthOf(yield* h.runs(draft.turn.threadId), 2, "nothing was sent to it");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.live("a conversation step tells its earlier session the agent's instructions again", () =>
+    Effect.gen(function* () {
+      const { layer, scenario } = yield* flowHarness("team-flow-conversation", {
+        execution: "real",
+      });
+      yield* Effect.gen(function* () {
+        const h = yield* scenario;
+        const version = yield* h.publish({
+          ...short("Answer."),
+          nodes: short("Answer.").nodes.map((node) =>
+            node.agentId === "dev" ? { ...node, context: "conversation" as const } : node,
+          ),
+        });
+        yield* h.choose(teamFlowPick(version.id, version.version));
+        const first = yield* h.send("Name the flag.");
+        yield* h.settle(first);
+        const { turn } = h.steps.started[0]!;
+        yield* h.endTurn(turn.threadId);
+        yield* h.answer(0, { result: "Named." }, first);
+
+        const second = yield* h.send("Now rename it.");
+        const running = yield* h.providerTurnRunning(turn.threadId);
+        yield* h.settle(second);
+        yield* h.untilRunning(turn.threadId, running);
+        assert.equal(h.steps.started[1]!.turn.threadId, turn.threadId);
+        const told = h.prompts(turn.threadId);
+        assert.lengthOf(told, 2);
+        for (const prompt of told) assert.include(prompt, SECRET);
+        assert.include(told[1], "Now rename it.");
       }).pipe(Effect.provide(layer));
     }),
   );
