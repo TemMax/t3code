@@ -185,11 +185,14 @@ const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
-// pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
-// prompts until it finishes; the prompt is resent rather than failing the turn.
+// Some agents reject prompts while they are still working after a turn ended: pi-agent-core
+// agents (oh-my-pi) on background work, Kimi Code on a turn it chained itself. The prompt is
+// resent rather than failing the turn and losing the message.
 function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
   return (
-    error._tag === "AcpRequestError" && error.errorMessage.startsWith("Agent is already processing")
+    error._tag === "AcpRequestError" &&
+    (error.errorMessage.startsWith("Agent is already processing") ||
+      error.errorMessage.includes("another turn is already in progress"))
   );
 }
 
@@ -3681,7 +3684,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (yield* Ref.get(nativeMetadataBySessionId)).get(sessionId) ??
               knownProviderThread.nativeMetadata ??
               null,
-            updatedAt: now,
+            // The server orders a late report against the turn's closing snapshot by this
+            // stamp, and agents can send both within the same millisecond.
+            updatedAt:
+              context === null
+                ? DateTime.max(
+                    now,
+                    DateTime.add(knownProviderThread.updatedAt, { milliseconds: 1 }),
+                  )
+                : now,
           };
           yield* Ref.update(providerThreadByNativeSessionId, (current) =>
             new Map(current).set(sessionId, providerThread),
