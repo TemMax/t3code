@@ -1,6 +1,7 @@
 import {
   TEAM_FLOW_LIMITS,
   TEAM_FLOW_PROPOSAL_LIMITS,
+  TEAM_FLOW_TEXT_MAX_CHARS,
   TeamFlow,
   TeamFlowProposalError,
   isRuntimeModeAbove,
@@ -426,7 +427,7 @@ export function checkTeamFlowProposalReply(
 
 const FORMAT = `A team is JSON:
 {"name", "description"?, "agents": [Agent], "entry": "<start step id>", "nodes": [Step], "edges": [Connection], "subflows"?: [{"id", "name", "entry", "nodes", "edges"}]}
-Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?}
+Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?}
 Step: {"id", "name", "kind", "agentId"?, "task"?, "context"?, "inputs"?, "sourceStepId"?, "subflowId"?, "position"?: {"x", "y"}, "icon"?, "tone"?}
 Connection: {"from", "to", "kind", "when"?, "limit"?}
 
@@ -436,17 +437,29 @@ Rules:
 - Connection kinds: "next" hands the result on. Several "next" from one step run in parallel; a step with several incoming "next" waits for those that ran. "return" sends work back to an earlier step when its "when" condition holds. "consult" asks a side agent and comes back; "delegate" hands a side agent a subtask. "return", "consult" and "delegate" need a "limit" from 1 to 10; "next" has none. A consulted or delegated step is an agent step off the main path and consults no one itself. "next" connections never loop.
 - A reviewer who can send work back is an "agent" step with one normal "next" path forward and a separate "return" connection to the earlier step with a "when" condition and "limit". A return does not count towards a router's two required "next" branches. Every "when" is a short label (at most 40 characters, e.g. "Needs fixes"). Put any detailed criteria in the step's task.
 - Every step is reachable from the entry, and every path ends at an output.
-- context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent). Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
+- context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent), "conversation" (the session this agent used last, earlier messages of the same parent thread included; use it for an agent that must remember the conversation; where there is none it sees the parent thread). Two "conversation" steps of one agent never run at the same time. Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
 - execution: "full" or absent is an agent with the project, tools and skills. "text" only answers from the data its step hands it: no project, tools, skills, worktree or thread. A text agent's steps use "fresh", "selected" or "compact" context, never consult or delegate, and no step goes on in a text agent's session.
+- subagents: true lets the agent's steps start their own subagents, agent workflows and skills that use them, which a step otherwise may not. What those use is not counted in the run's limits. Not for a text agent.
 - For "selected", list only results guaranteed to exist when this step starts. A join can read both parallel checks that always run. Exclude any result a router can skip on the way to this step.
 - runtimeMode is one of "approval-required", "auto-accept-edits", "auto", "full-access"; without it the agent gets the parent thread's mode. workspace is "thread" or "isolated" (its own worktree).
 - tone, a step's colour, is one of "blue", "green", "purple", "amber", "muted".
-- At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.`;
+- At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.
+
+How a run behaves:
+- "continue" on an agent's first step in a run starts a new session.
+- A step that work is sent back to runs again with its task, its inputs and the feedback of the steps that sent it back, not the whole chain. With "fresh" it starts a new session, with "compact" a new one from a new summary, with "from-step" it goes on in its source's session, and otherwise in its own.
+- A return waits for the steps already running beside it. Then its target and every step after it run again, parallel ones included. On that lap "selected" reads the latest results.
+- An agent in an "isolated" workspace keeps its thread and worktree after a return with "continue" or "conversation". With "fresh" it gets a new worktree without its earlier commits.
+- A step makes one consult or delegate call per turn and waits for the answer. One side step may serve several callers, each connection has its own limit, and a later call goes on in the side agent's earlier session.
+- A used-up return limit pauses the run for the person; Resume goes on with the work as it is.
+- An output step sees the request (unless "selected"), the conversation with "thread", and the results of the branch that ran. Without an agent it passes the joined results on with no model call. A step with several incoming "next" gets every result under its step's name.
+- A result passed between steps keeps at most ${TEAM_FLOW_TEXT_MAX_CHARS} characters; longer material belongs in a file the result names.`;
 
 const MODEL_RULE =
   '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
+- Set an agent's "subagents" only when the person asks for it.
 - Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
 - Keep each script step as it is, with the same id, task, inputs and connections, and leave out its "script" field. Never add, copy, move or reconnect a script step, and never add a subflow step that runs a subflow with a script in it. You may rename or remove one. When the person asks for a new script, explain that they add it in the editor.
 - Several steps can share one agent. When asked to change one step's model or instructions, give that step a new agent copied from the shared one, with "origin": {"kind": "copy", "agentId": "<shared agent id>"}, and leave the other steps on the shared agent. Change the shared agent only when the person asks to change it everywhere.
