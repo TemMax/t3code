@@ -9804,7 +9804,7 @@
   "f9291b174ad18447": "Une session allégée nécessite un modèle Claude.",
   "a20679117d70d59c": "Une session allégée ne peut pas lancer de sous-agents.",
   "3a72bc45a5ae5da4": "Omet votre liste de skills, les types de sous-agents et les serveurs MCP configurés en dehors de T3 Code. Les skills que cet agent ou ses étapes nomment sont toujours chargés.",
-  "7a925dd1706f73cd": "Omet aussi vos réglages Claude personnels, plugins et règles : seules les skills du projet sont chargées. Les instructions du projet sont toujours chargées.",
+  "cdc3b6aca9154b92": "Omet aussi vos réglages Claude personnels : plugins, règles, hooks et règles d'autorisation. Seules les skills du projet sont chargées. Les instructions du projet sont toujours chargées.",
   "3cd7a7588c5af6ac": "Cet agent se contente de relire ou d'aiguiller. Une session allégée coûterait moins de tokens.",
   "7420219589dedd0e": "T3 Code dans cet environnement ne peut pas exécuter d’agents en texte seul. Mettez-le à jour ou faites-en un agent complet.",
   "4e86b72fe74f9448": "Répond uniquement à partir de ce que lui transmet son étape : ni projet, ni outils, ni skills, ni historique du fil.",

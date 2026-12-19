@@ -9820,7 +9820,7 @@
   "f9291b174ad18447": "Eine schlanke Sitzung braucht ein Claude-Modell.",
   "a20679117d70d59c": "Eine schlanke Sitzung kann keine Subagents starten.",
   "3a72bc45a5ae5da4": "Lässt deine Skills-Liste, Subagent-Typen und außerhalb von T3 Code eingerichtete MCP-Server weg. Skills, die dieser Agent oder seine Schritte nennen, werden weiterhin geladen.",
-  "7a925dd1706f73cd": "Lässt außerdem deine persönlichen Claude-Einstellungen, Plugins und Regeln weg, sodass nur die Skills des Projekts geladen werden. Projektanweisungen werden weiterhin geladen.",
+  "cdc3b6aca9154b92": "Lässt außerdem deine persönlichen Claude-Einstellungen weg: Plugins, Regeln, Hooks und Berechtigungsregeln. Nur die Skills des Projekts werden geladen. Projektanweisungen werden weiterhin geladen.",
   "3cd7a7588c5af6ac": "Dieser Agent prüft oder verteilt nur. Eine schlanke Sitzung würde weniger Tokens kosten.",
   "7420219589dedd0e": "T3 Code in dieser Umgebung kann keine Nur-Text-Agenten ausführen. Aktualisiere es oder mache dies zu einem vollen Agenten.",
   "4e86b72fe74f9448": "Antwortet nur aus dem, was sein Schritt ihm übergibt: kein Projekt, keine Tools, Skills oder Thread-Verlauf.",

@@ -9590,7 +9590,7 @@
   "f9291b174ad18447": "A lean session needs a Claude model.",
   "a20679117d70d59c": "A lean session cannot start subagents.",
   "3a72bc45a5ae5da4": "Leaves out your skills list, subagent types and MCP servers set up outside T3 Code. Skills this agent or its steps name still load.",
-  "7a925dd1706f73cd": "Also leaves out your personal Claude settings, plugins and rules, so only the project's own skills load. Project instructions still load.",
+  "cdc3b6aca9154b92": "Also leaves out your personal Claude settings: plugins, rules, hooks and permission rules. Only the project's own skills load. Project instructions still load.",
   "3cd7a7588c5af6ac": "This agent only reviews or routes. A lean session would cost fewer tokens.",
   "7420219589dedd0e": "T3 Code on this environment can't run text-only agents. Update it, or make this a full agent.",
   "4e86b72fe74f9448": "Answers only from what its step hands it: no project, tools, skills or thread history.",

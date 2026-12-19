@@ -1348,7 +1348,7 @@ function AgentPanel({
       : agent.lean === "tools"
         ? gt`Leaves out your skills list, subagent types and MCP servers set up outside T3 Code. Skills this agent or its steps name still load.`
         : agent.lean === "project"
-          ? gt`Also leaves out your personal Claude settings, plugins and rules, so only the project's own skills load. Project instructions still load.`
+          ? gt`Also leaves out your personal Claude settings: plugins, rules, hooks and permission rules. Only the project's own skills load. Project instructions still load.`
           : suggestsLeanSession(graph, agent)
             ? gt`This agent only reviews or routes. A lean session would cost fewer tokens.`
             : undefined;
@@ -1627,7 +1627,7 @@ function AgentPanel({
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={agent.subagents === true}
-                disabled={readOnly}
+                disabled={readOnly || (agent.lean !== undefined && agent.subagents !== true)}
                 onCheckedChange={(next) => edit({ subagents: next ? true : undefined })}
               />
               <T>May start subagents and other threads</T>
