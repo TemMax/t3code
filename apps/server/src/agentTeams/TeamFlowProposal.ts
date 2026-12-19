@@ -8,7 +8,9 @@ import {
   teamFlowReadableAt,
   validateTeamFlow,
   type ModelSelection,
+  type ProviderOptionDescriptor,
   type RuntimeMode,
+  type ServerProvider,
   type TeamFlowAgent,
   type TeamFlowEditorContext,
   type TeamFlowNode,
@@ -205,6 +207,51 @@ const allowedModels = (context: TeamFlowEditorContext, modelSelection: ModelSele
   ...(context.proposal?.agents ?? []).map((agent) => agent.modelSelection),
 ];
 
+/**
+ * The options a proposal may set on a model. An agent's own session mode can skip approvals, so
+ * only the person chooses it.
+ */
+const settableOptions = (
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): ReadonlyArray<ProviderOptionDescriptor> =>
+  (
+    providers
+      .find((provider) => provider.instanceId === selection.instanceId)
+      ?.models.find(
+        (model) =>
+          model.slug === selection.model || model.aliases?.includes(selection.model) === true,
+      )?.capabilities?.optionDescriptors ?? []
+  ).filter((descriptor) => descriptor.role !== "mode");
+
+const optionValues = (descriptor: ProviderOptionDescriptor): ReadonlyArray<string | boolean> =>
+  descriptor.type === "boolean" ? [true, false] : descriptor.options.map((option) => option.id);
+
+/** Why `selection` is not one of `allowed`, or undefined when it is, options included. */
+function modelProblem(
+  allowed: ReadonlyArray<ModelSelection>,
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): string | undefined {
+  if (allowed.some((model) => modelSelectionsEqual(model, selection))) return undefined;
+  const same = allowed.filter(
+    (model) => model.instanceId === selection.instanceId && model.model === selection.model,
+  );
+  if (same.length === 0) return "uses a model that is not offered here";
+  const settable = settableOptions(providers, selection);
+  for (const { id, value } of selection.options ?? []) {
+    const kept = same.some((model) =>
+      model.options?.some((option) => option.id === id && option.value === value),
+    );
+    const descriptor = settable.find((candidate) => candidate.id === id);
+    if (kept || (descriptor !== undefined && optionValues(descriptor).includes(value))) continue;
+    return descriptor === undefined
+      ? `sets option "${id}", which you cannot set on ${selection.model}`
+      : `sets option "${id}" to ${JSON.stringify(value)}; ${selection.model} offers ${optionValues(descriptor).join(", ")}`;
+  }
+  return undefined;
+}
+
 const isolatedRank = (agent: TeamFlowAgent) => (agent.workspace === "isolated" ? 0 : 1);
 
 /**
@@ -217,7 +264,8 @@ function teamFlowProposalEscalations(
   context: TeamFlowEditorContext,
   modelSelection: ModelSelection,
   graph: TeamFlow,
-  maxRuntimeMode?: RuntimeMode,
+  providers: ReadonlyArray<ServerProvider>,
+  maxRuntimeMode: RuntimeMode | undefined,
 ): ReadonlyArray<string> {
   const problems: string[] = [];
   const models = allowedModels(context, modelSelection);
@@ -243,8 +291,8 @@ function teamFlowProposalEscalations(
     const label = `Agent "${agent.name}"`;
     if (agent.runtimeMode !== undefined && isRuntimeModeAbove(agent.runtimeMode, maxRuntimeMode))
       problems.push(`${label} would get a mode your organization does not allow.`);
-    if (!models.some((model) => modelSelectionsEqual(model, agent.modelSelection)))
-      problems.push(`${label} uses a model or options that are not offered here.`);
+    const modelIssue = modelProblem(models, providers, agent.modelSelection);
+    if (modelIssue !== undefined) problems.push(`${label} ${modelIssue}.`);
     if (previous !== undefined) {
       if (
         previous.runtimeMode !== undefined &&
@@ -314,7 +362,10 @@ export function checkTeamFlowProposalReply(
   context: TeamFlowEditorContext,
   modelSelection: ModelSelection,
   reply: { readonly explanation: string; readonly graph: string },
-  maxRuntimeMode?: RuntimeMode,
+  limits: {
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly maxRuntimeMode?: RuntimeMode | undefined;
+  },
 ): TeamFlowProposalCheck {
   const explanation = reply.explanation.trim().slice(0, TEAM_FLOW_PROPOSAL_LIMITS.explanationChars);
   if (explanation.length === 0)
@@ -351,7 +402,13 @@ export function checkTeamFlowProposalReply(
         issues,
       ),
     };
-  const escalations = teamFlowProposalEscalations(context, modelSelection, graph, maxRuntimeMode);
+  const escalations = teamFlowProposalEscalations(
+    context,
+    modelSelection,
+    graph,
+    limits.providers,
+    limits.maxRuntimeMode,
+  );
   if (escalations.length > 0) return { ok: false, error: fail("unsafe", escalations.join(" ")) };
   if (Equal.equals(graph, context.graph) || Equal.equals(graph, context.proposal))
     return { ok: true, proposal: { explanation, unchanged: true } };
@@ -387,7 +444,7 @@ Rules:
 - At most ${TEAM_FLOW_LIMITS.agents} agents, ${TEAM_FLOW_LIMITS.nodes} steps and ${TEAM_FLOW_LIMITS.edges} connections. Names up to 80 characters, task and instructions up to 4000, labels up to 40.`;
 
 const MODEL_RULE =
-  "- Copy each offered model's instanceId, model and options exactly. Keep an agent's model unless asked to change it.";
+  '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
 - Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
@@ -417,17 +474,17 @@ function editInstructions(base: TeamFlow, refining: boolean) {
   ].join("\n");
 }
 
-const modelLines = (choices: NonNullable<TeamFlowEditorContext["models"]>) =>
-  choices.map(
-    (choice) =>
-      `- ${choice.label}: ${JSON.stringify({
-        instanceId: choice.modelSelection.instanceId,
-        model: choice.modelSelection.model,
-        ...(choice.modelSelection.options === undefined
-          ? {}
-          : { options: choice.modelSelection.options }),
-      })}`,
-  );
+const modelLines = (
+  choices: NonNullable<TeamFlowEditorContext["models"]>,
+  providers: ReadonlyArray<ServerProvider>,
+) =>
+  choices.map(({ label, modelSelection }) => {
+    const { instanceId, model, options } = modelSelection;
+    const offered = settableOptions(providers, modelSelection).map(
+      (descriptor) => `${descriptor.id} = ${optionValues(descriptor).join(" | ")}`,
+    );
+    return `- ${label}: ${JSON.stringify({ instanceId, model, ...(options === undefined ? {} : { options }) })}${offered.length === 0 ? "" : ` options: ${offered.join("; ")}`}`;
+  });
 
 /** What the canvas shows and what the person picked on it. */
 const viewLines = (view: TeamFlowEditorContext) => [
@@ -466,7 +523,10 @@ const evidenceBlock = (evidence: TeamFlowRunEvidence) =>
  * the person sees and picked, and the format and rules of a proposal. It is a tool result, so each
  * call reads the draft as it stands, changes the person made since included.
  */
-export function buildTeamFlowEditorBrief(context: TeamFlowEditorContext): string {
+export function buildTeamFlowEditorBrief(
+  context: TeamFlowEditorContext,
+  providers: ReadonlyArray<ServerProvider>,
+): string {
   const base = context.proposal ?? context.graph;
   return [
     "The draft of one T3 Code agent team: a graph of steps that coding agents run when a person sends a message in a thread. The person sees it on a canvas beside this chat. Nothing you propose is saved or run: it is drawn on the canvas, and only the person applies and publishes it.",
@@ -476,7 +536,7 @@ export function buildTeamFlowEditorBrief(context: TeamFlowEditorContext): string
     EDITOR_POLICY,
     ...((context.models ?? []).length === 0
       ? []
-      : [block("models-you-may-use", modelLines(context.models ?? []).join("\n"))]),
+      : [block("models-you-may-use", modelLines(context.models ?? [], providers).join("\n"))]),
     block("current-team", JSON.stringify(hideScripts(context.graph))),
     ...(context.proposal === undefined
       ? []

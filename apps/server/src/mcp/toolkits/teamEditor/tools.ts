@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as TeamFlowEditor from "../../../agentTeams/TeamFlowEditor.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -38,6 +39,7 @@ const TeamDraftTool = Tool.make("t3_team_draft", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     TeamFlowEditor.TeamFlowEditorDrafts,
+    ProviderRegistry.ProviderRegistry,
   ],
 })
   .annotate(Tool.Title, "Team draft")

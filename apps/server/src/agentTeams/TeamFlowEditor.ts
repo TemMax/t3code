@@ -4,6 +4,7 @@ import {
   isManagedSettingPath,
   type ModelSelection,
   type RuntimeMode,
+  type ServerProvider,
   type TeamFlowEditorContext,
   type TeamFlowEditorEvent,
   type TeamFlowEditorStartInput,
@@ -82,13 +83,18 @@ export class TeamFlowEditorDrafts extends Context.Service<
     /** Keeps the draft for the thread's agent to read, replacing what the editor sent before. */
     readonly put: (threadId: ThreadId, context: TeamFlowEditorContext) => Effect.Effect<void>;
     /** What the agent reads before it answers. */
-    readonly brief: (threadId: ThreadId) => Effect.Effect<string, TeamFlowProposalError>;
+    readonly brief: (
+      threadId: ThreadId,
+      /** What this server's models are set with. */
+      providers: ReadonlyArray<ServerProvider>,
+    ) => Effect.Effect<string, TeamFlowProposalError>;
     /** Checks the agent's change against the draft and shows it to the editors watching. */
     readonly propose: (
       threadId: ThreadId,
       reply: { readonly summary: string; readonly graph: string },
       limits: {
         readonly modelSelection: ModelSelection;
+        readonly providers: ReadonlyArray<ServerProvider>;
         readonly maxRuntimeMode: RuntimeMode | undefined;
       },
     ) => Effect.Effect<TeamFlowProposal, TeamFlowProposalError>;
@@ -118,10 +124,10 @@ const makeDrafts = Effect.gen(function* () {
         contexts.set(threadId, context);
       }),
     ),
-    brief: Effect.fn("TeamFlowEditorDrafts.brief")(function* (threadId) {
+    brief: Effect.fn("TeamFlowEditorDrafts.brief")(function* (threadId, providers) {
       const context = contexts.get(threadId);
       if (context === undefined) return yield* missing();
-      return buildTeamFlowEditorBrief(context);
+      return buildTeamFlowEditorBrief(context, providers);
     }),
     propose: Effect.fn("TeamFlowEditorDrafts.propose")(function* (threadId, reply, limits) {
       const context = contexts.get(threadId);
@@ -131,7 +137,7 @@ const makeDrafts = Effect.gen(function* () {
         context,
         limits.modelSelection,
         { explanation: reply.summary, graph: reply.graph },
-        limits.maxRuntimeMode,
+        limits,
       );
       if (!checked.ok) return yield* checked.error;
       const { proposal } = checked;

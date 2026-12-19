@@ -39,6 +39,7 @@ const draft = Schema.decodeSync(TeamFlow)({
 });
 const limits = {
   modelSelection: { instanceId: codex, model: "gpt-5.5" },
+  providers: [],
   maxRuntimeMode: undefined,
 };
 const patch = (path: string, value: unknown) =>
@@ -59,12 +60,12 @@ it.effect("shows the agent's change to the editor, skills included, and refuses 
   Effect.gen(function* () {
     const drafts = yield* TeamFlowEditor.TeamFlowEditorDrafts;
     assert.strictEqual(
-      (yield* drafts.brief(threadId).pipe(Effect.flip)).reason,
+      (yield* drafts.brief(threadId, []).pipe(Effect.flip)).reason,
       "unavailable",
       "no draft before the editor sends one",
     );
     yield* drafts.put(threadId, { graph: draft });
-    assert.include(yield* drafts.brief(threadId), '"name":"Build"');
+    assert.include(yield* drafts.brief(threadId, []), '"name":"Build"');
     assert.isTrue(TeamFlowEditor.isTeamEditorThread(threadId));
 
     const events = yield* Queue.unbounded<TeamFlowEditorEvent>();
@@ -94,7 +95,7 @@ it.effect("shows the agent's change to the editor, skills included, and refuses 
     assert.deepEqual(shown.graph.agents[0]?.skills, ["deploy"]);
     assert.deepEqual(shown.against, draft);
     // The next edit patches what the agent last proposed.
-    assert.include(yield* drafts.brief(threadId), "<earlier-proposal>");
+    assert.include(yield* drafts.brief(threadId, []), "<earlier-proposal>");
 
     assert.isTrue(yield* drafts.isWatched(threadId));
     yield* Fiber.interrupt(watcher);

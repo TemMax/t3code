@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as TeamFlowEditor from "../../../agentTeams/TeamFlowEditor.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
 import { TeamEditorToolkit } from "./tools.ts";
@@ -18,10 +19,11 @@ export const layer = McpToolAccess.toLayer(TeamEditorToolkit, {
       }
       const threadId = shell.id;
       const drafts = yield* TeamFlowEditor.TeamFlowEditorDrafts;
+      const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
       // The agent wrote the change, so it is told what in it did not fit.
       const refused = (error: { readonly detail: string }) => invalid(error.detail);
       if (input.action === "read") {
-        return { draft: yield* drafts.brief(threadId).pipe(Effect.mapError(refused)) };
+        return { draft: yield* drafts.brief(threadId, providers).pipe(Effect.mapError(refused)) };
       }
       if (input.summary === undefined || input.summary.trim() === "" || input.graph === undefined) {
         return yield* invalid("A proposal needs `summary` and `graph`.");
@@ -30,7 +32,11 @@ export const layer = McpToolAccess.toLayer(TeamEditorToolkit, {
         .propose(
           threadId,
           { summary: input.summary, graph: input.graph },
-          { modelSelection: shell.modelSelection, maxRuntimeMode: scope.runtimeModeCeiling },
+          {
+            modelSelection: shell.modelSelection,
+            providers,
+            maxRuntimeMode: scope.runtimeModeCeiling,
+          },
         )
         .pipe(Effect.mapError(refused));
       return {
