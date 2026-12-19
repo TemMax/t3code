@@ -166,6 +166,17 @@ export function teamFlowScope(graph: TeamFlow, scope: ReadonlyArray<string>): Sc
   return current;
 }
 
+/** The step that runs the subflow a scope is the inside of, or undefined at the top. */
+export function teamFlowSubflowStep(
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  scope: ReadonlyArray<string>,
+): OrchestrationV2TeamFlowStep | undefined {
+  const [nodeId, attempt] = scope.at(-1)?.split("#") ?? [];
+  if (nodeId === undefined) return undefined;
+  const key = teamFlowStepKey(scope.slice(0, -1), nodeId, Number(attempt));
+  return state.steps.find((step) => step.key === key);
+}
+
 export const teamFlowNodeOf = (graph: TeamFlow, step: Pick<Step, "scope" | "nodeId">) =>
   teamFlowScope(graph, step.scope)?.nodes.find((node) => node.id === step.nodeId);
 
@@ -512,7 +523,16 @@ export function teamFlowStepInputs(
     const source = current(edge.from);
     if (source?.status !== "completed") return [];
     const from = scope.nodes.find((candidate) => candidate.id === edge.from);
-    if (from?.kind === "start" || !edgeTaken(state, scope, edge, source)) return [];
+    if (from?.kind === "start") {
+      // The first steps of a called subflow work on the question, not on the user's message.
+      const call = teamFlowSubflowStep(state, step.scope);
+      const caller = state.steps.find((other) => other.key === call?.callerKey);
+      if (caller === undefined) return [];
+      const asks = (graph && teamFlowNodeOf(graph, caller)?.name) ?? caller.nodeId;
+      const what = call?.callKind === "delegate" ? "hands over this part of its work" : "asks this";
+      return [{ name: `${asks} ${what}`, result: source.result ?? "" }];
+    }
+    if (!edgeTaken(state, scope, edge, source)) return [];
     if (from?.kind === "router" && from.agentId === undefined && !source.result) return [];
     return [read(source)];
   });
@@ -825,7 +845,7 @@ class Run {
         const scopeInput =
           scope.length === 0
             ? (this.state.request ?? "")
-            : (this.step(this.subflowStepKey(scope))?.input ?? "");
+            : (teamFlowSubflowStep(this.state, scope)?.input ?? "");
         Object.assign(base, {
           status: "completed",
           result: cut(scopeInput),
@@ -918,23 +938,56 @@ class Run {
           input: inputs.ok ? this.handedOn(inputs.inputs) : "",
         });
         if (!this.push(base)) return undefined;
-        const inner = [...scope, `${node.id}#${attempt}`];
-        const innerScope = teamFlowScope(this.graph, inner);
-        const entry = innerScope?.nodes.find((candidate) => candidate.id === innerScope.entry);
-        if (entry === undefined) {
-          this.fail(`Subflow step "${node.name}" has no start step.`);
-          return undefined;
-        }
-        this.create(inner, entry);
+        this.enter(base, node);
         return base;
       }
     }
   }
 
-  subflowStepKey(scope: ReadonlyArray<string>) {
-    const last = scope.at(-1)!;
-    const [nodeId, attempt] = last.split("#");
-    return teamFlowStepKey(scope.slice(0, -1), nodeId!, Number(attempt));
+  /** Starts the inside of a subflow step that runs. */
+  enter(step: Step, node: TeamFlowNode) {
+    const inner = [...step.scope, `${step.nodeId}#${step.attempt}`];
+    const scope = teamFlowScope(this.graph, inner);
+    const entry = scope?.nodes.find((candidate) => candidate.id === scope.entry);
+    if (entry === undefined) return this.fail(`Subflow step "${node.name}" has no start step.`);
+    this.create(inner, entry);
+  }
+
+  /** Starts the side step `caller` waits for: an agent's turn, or a subflow whose steps count. */
+  call(
+    caller: Step,
+    target: TeamFlowNode,
+    asked: { readonly callKind?: Step["callKind"]; readonly input?: string | undefined },
+  ) {
+    const subflow = target.kind === "subflow";
+    if (!subflow && !this.countLaunch()) return;
+    const attempt = this.nextAttempt(caller.scope, target.id);
+    const side: Step = {
+      key: teamFlowStepKey(caller.scope, target.id, attempt),
+      nodeId: target.id,
+      kind: target.kind,
+      scope: [...caller.scope],
+      attempt,
+      status: subflow ? "running" : "pending",
+      current: true,
+      callerKey: caller.key,
+      ...(asked.callKind === undefined ? {} : { callKind: asked.callKind }),
+      ...(asked.input === undefined ? {} : { input: asked.input }),
+      ...(subflow ? { startedAt: this.now } : {}),
+    };
+    if (!this.push(side)) return;
+    caller.waitingOn = side.key;
+    if (subflow) this.enter(side, target);
+  }
+
+  /** Completes a step that only hands its result on; a call's result goes back to its caller. */
+  complete(step: Step, name: string, result: string) {
+    Object.assign(step, { status: "completed", result, completedAt: this.now });
+    const caller = step.callerKey === undefined ? undefined : this.step(step.callerKey);
+    if (caller?.current !== true || caller.waitingOn !== step.key) return;
+    delete caller.waitingOn;
+    caller.status = "pending";
+    caller.resume = headed(`${name} answered:`, result);
   }
 
   /** Nodes of `scope` whose predecessors have all settled, with at least one taken edge. */
@@ -1035,13 +1088,13 @@ class Run {
         if (outputs.length === 0) {
           this.hold(step, "failed", "The subflow ended without reaching an output step.");
         } else {
-          Object.assign(step, {
-            status: "completed",
-            completedAt: this.now,
-            result: this.joined(
+          this.complete(
+            step,
+            teamFlowNodeOf(this.graph, step)?.name ?? step.nodeId,
+            this.joined(
               outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
             ),
-          });
+          );
         }
       }
       // Sent-back work starts over last, once the steps beside it can go no further.
@@ -1096,8 +1149,7 @@ class Run {
         other.callerKey === step.key ||
         (inner !== undefined && (sameScope(other.scope, inner) || insideScope(other.scope, inner)))
       ) {
-        other.current = false;
-        this.cancel(other);
+        this.invalidate(other);
       }
     }
   }
@@ -1253,22 +1305,7 @@ class Run {
     this.invalidate(step);
     if (step.callerKey !== undefined) {
       const caller = this.step(step.callerKey);
-      if (caller === undefined || !caller.current) return;
-      if (!this.countLaunch()) return;
-      const attempt = this.nextAttempt(step.scope, step.nodeId);
-      const call: Step = {
-        key: teamFlowStepKey(step.scope, step.nodeId, attempt),
-        nodeId: step.nodeId,
-        kind: step.kind,
-        scope: [...step.scope],
-        attempt,
-        status: "pending",
-        current: true,
-        callerKey: step.callerKey,
-        ...(step.callKind === undefined ? {} : { callKind: step.callKind }),
-        ...(step.input === undefined ? {} : { input: step.input }),
-      };
-      if (this.push(call)) caller.waitingOn = call.key;
+      if (caller?.current === true) this.call(caller, node, step);
       return;
     }
     this.create(step.scope, node, step.feedback === undefined ? {} : { feedback: step.feedback });
@@ -1322,13 +1359,7 @@ class Run {
       return;
     }
     if (step.callerKey !== undefined) {
-      Object.assign(step, { status: "completed", result, completedAt: this.now });
-      const caller = this.step(step.callerKey);
-      if (caller?.current === true && caller.waitingOn === step.key) {
-        delete caller.waitingOn;
-        caller.status = "pending";
-        caller.resume = headed(`${node.name} answered:`, result);
-      }
+      this.complete(step, node.name, result);
       return;
     }
     if (outcome.call !== undefined && teamFlowStepExecution(this.graph, step) !== "thread") {
@@ -1355,22 +1386,11 @@ class Run {
         this.countLaunch();
         return;
       }
-      if (!this.countLaunch()) return;
       use.used += 1;
-      const attempt = this.nextAttempt(step.scope, target.id);
-      const side: Step = {
-        key: teamFlowStepKey(step.scope, target.id, attempt),
-        nodeId: target.id,
-        kind: target.kind,
-        scope: [...step.scope],
-        attempt,
-        status: "pending",
-        current: true,
-        callerKey: step.key,
+      this.call(step, target, {
         callKind: edge.kind === "delegate" ? "delegate" : "consult",
         input: cut(call.question),
-      };
-      if (this.push(side)) step.waitingOn = side.key;
+      });
       return;
     }
     if (node.fields !== undefined && node.fields.length > 0) {

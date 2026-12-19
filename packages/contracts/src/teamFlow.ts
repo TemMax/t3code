@@ -98,8 +98,8 @@ export type TeamFlowContext = typeof TeamFlowContext.Type;
 
 /**
  * `next` hands the result on: several from one step run in parallel, a step with several waits
- * for those that ran. `return` sends work back to an earlier step, `consult` asks a side agent
- * and `delegate` hands it a subtask; all three are bounded by `limit`.
+ * for those that ran. `return` sends work back to an earlier step, `consult` asks a side agent or
+ * subflow and `delegate` hands it a subtask; all three are bounded by `limit`.
  */
 export const TeamFlowEdgeKind = Schema.Literals(["next", "consult", "delegate", "return"]);
 export type TeamFlowEdgeKind = typeof TeamFlowEdgeKind.Type;
@@ -723,7 +723,8 @@ function validateScope(
           path,
           `A text-only agent has no session to wait in, so it cannot ${edge.kind}.`,
         );
-      if (to.kind !== "agent") issue("edge", path, `A ${edge.kind} target is an agent step.`);
+      if (to.kind !== "agent" && to.kind !== "subflow")
+        issue("edge", path, `A ${edge.kind} target is an agent or subflow step.`);
       sideSources.add(edge.from);
       sideTargets.add(edge.to);
     }
@@ -1179,7 +1180,12 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
   if (graph.agents.some((agent) => agent.subagents !== undefined)) return true;
   return [graph, ...(graph.subflows ?? [])].some(
     ({ nodes, edges }) =>
-      edges.some((edge) => edge.match !== undefined) ||
+      edges.some(
+        (edge) =>
+          edge.match !== undefined ||
+          ((edge.kind === "consult" || edge.kind === "delegate") &&
+            nodes.some((node) => node.id === edge.to && node.kind === "subflow")),
+      ) ||
       nodes.some(
         (node) =>
           node.context === "conversation" ||

@@ -2978,6 +2978,94 @@ const verdicts: TeamFlow = {
   ],
 };
 
+/** Build may hand a question to a subflow of two steps, or ask the expert inside it. */
+const calling: TeamFlow = {
+  name: "Calls",
+  agents,
+  entry: "start",
+  nodes: [
+    { id: "start", name: "Start", kind: "start" },
+    { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+    { id: "study", name: "Study", kind: "subflow", subflowId: "research" },
+    { id: "out", name: "Answer", kind: "output" },
+  ],
+  edges: [
+    { from: "start", to: "build", kind: "next" },
+    { from: "build", to: "out", kind: "next" },
+    { from: "build", to: "study", kind: "consult", limit: 2 },
+  ],
+  subflows: [
+    {
+      id: "research",
+      name: "Research",
+      entry: "s",
+      nodes: [
+        { id: "s", name: "Start", kind: "start" },
+        { id: "find", name: "Find", kind: "agent", agentId: "tester" },
+        { id: "ask", name: "Expert", kind: "agent", agentId: "reviewer" },
+        { id: "o", name: "Done", kind: "output" },
+      ],
+      edges: [
+        { from: "s", to: "find", kind: "next" },
+        { from: "find", to: "o", kind: "next" },
+        { from: "find", to: "ask", kind: "consult", limit: 1 },
+      ],
+    },
+  ],
+};
+
+describe("applyTeamFlowInput with a called subflow", () => {
+  const find = "study#1/find#1";
+  const ask = "study#1/ask#1";
+  const called = () => {
+    const run = play(calling);
+    run.finish("build#1", { call: { to: "study", question: "Which parser?" } });
+    return run;
+  };
+
+  it("runs the subflow on the question and hands its output back to the caller", () => {
+    const run = called();
+    assert.equal(run.step("build#1")?.waitingOn, "study#1");
+    assert.deepEqual(run.busy, ["build#1", "study#1", find]);
+    assert.deepEqual(teamFlowStepInputs(run.state, run.step(find)!), {
+      ok: true,
+      inputs: [{ name: "Build asks this", result: "Which parser?" }],
+    });
+    run.finish(find, { result: "The small one." });
+    assert.equal(run.step("study#1")?.status, "completed");
+    assert.include(run.step("build#1")?.resume ?? "", "Study answered:\n\nThe small one.");
+    assert.deepEqual(run.busy, ["build#1"]);
+    run.finish("build#1");
+    assert.equal(run.last.ended?.status, "completed");
+    assert.equal(run.used("build", "study"), 1);
+  });
+
+  it("pauses on a failure inside, and a retry there still answers the caller", () => {
+    const run = called();
+    run.start(find);
+    run.apply({
+      type: "finished",
+      key: find,
+      turnId: run.step(find)!.turnId!,
+      outcome: { ok: false, error: "Died." },
+    });
+    assert.equal(run.state.status, "paused");
+    run.apply({ type: "control", action: "retry", key: find });
+    run.finish("study#1/find#2", { result: "Second try." });
+    assert.include(run.step("build#1")?.resume ?? "", "Second try.");
+  });
+
+  it("stops everything inside, calls included, when the caller is stopped", () => {
+    const run = called();
+    run.finish(find, { call: { to: "ask", question: "Sure?" } });
+    run.start(ask);
+    run.apply({ type: "settle" });
+    for (const key of ["build#1", "study#1", find, ask])
+      assert.equal(run.step(key)?.status, "cancelled", key);
+    assert.include(run.state.pendingStops ?? [], ask);
+  });
+});
+
 describe("applyTeamFlowInput with fields and conditions", () => {
   const pass = { fields: { verdict: "pass", why: "clean" } };
 

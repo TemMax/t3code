@@ -1153,6 +1153,26 @@ describe("the control format", () => {
         edge.when === "Question" ? { ...edge, match: { request: "command", text: "/ask" } } : edge,
       ),
     },
+    "a consulted subflow": {
+      ...starter(),
+      nodes: starter().nodes.map((node) =>
+        node.id === "consult"
+          ? { id: "consult", name: "Study", kind: "subflow", subflowId: "study" }
+          : node,
+      ),
+      subflows: [
+        {
+          id: "study",
+          name: "Study",
+          entry: "s",
+          nodes: [
+            { id: "s", name: "Start", kind: "start" },
+            { id: "o", name: "Done", kind: "output", agentId: "rev" },
+          ],
+          edges: [{ from: "s", to: "o", kind: "next" }],
+        },
+      ],
+    },
     conversation: changeNode(starter(), "build", (node) => ({ ...node, context: "conversation" })),
     subagents: {
       ...starter(),
