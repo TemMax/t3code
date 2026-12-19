@@ -636,6 +636,19 @@ export function teamFlowHasWorkToRecover(state: OrchestrationV2TeamFlowRunState)
   );
 }
 
+/** Whether an earlier attempt's approval covers this script attempt, so it asks no one. */
+const approvedEarlier = (
+  state: Pick<OrchestrationV2TeamFlowRunState, "steps">,
+  step: Pick<Step, "scope" | "nodeId" | "attempt">,
+) =>
+  state.steps.some(
+    (other) =>
+      other.approved === true &&
+      other.nodeId === step.nodeId &&
+      other.attempt < step.attempt &&
+      sameScope(other.scope, step.scope),
+  );
+
 /** What clients see: statuses, attempts, threads and short summaries, never prompts. */
 export function teamFlowProgress(
   state: OrchestrationV2TeamFlowRunState,
@@ -653,7 +666,7 @@ export function teamFlowProgress(
       ...(step.waitingOn === undefined ? {} : { waitingOn: step.waitingOn }),
       ...(step.branch === undefined ? {} : { branch: step.branch }),
       ...(step.threadId === undefined ? {} : { threadId: step.threadId }),
-      ...((step.kind === "approval" || step.kind === "script") && step.callerKey === undefined
+      ...((step.kind === "approval" || step.kind === "script") && !approvedEarlier(state, step)
         ? { runtimeRequestId: teamFlowApprovalRequestId(runId, step.key) }
         : {}),
       ...(step.startedAt === undefined ? {} : { startedAt: step.startedAt }),
@@ -902,7 +915,7 @@ class Run {
         });
         return base;
       case "script": {
-        // Every attempt asks a person first, retries and send-backs included; nothing approves it.
+        // A person approves every attempt, or the first one for all of this step in this run.
         const script = node.script;
         if (script === undefined) {
           this.fail(`Script step "${node.name}" names no file to run.`);
@@ -917,15 +930,23 @@ class Run {
           return undefined;
         }
         if (!this.countLaunch()) return undefined;
+        if (script.approval === "run" && approvedEarlier(this.state, base))
+          return this.push(base) ? base : undefined;
         Object.assign(base, { status: "waiting-approval", startedAt: this.now });
         if (!this.push(base)) return undefined;
+        const names = teamFlowScope(this.graph, scope)?.nodes ?? [];
         this.opened.push({
           key: base.key,
           nodeName: node.name,
-          question: teamFlowScriptApprovalQuestion(script, sha256),
+          question: teamFlowScriptApprovalQuestion(
+            script,
+            sha256,
+            node.inputs?.map((id) => names.find((other) => other.id === id)?.name ?? id),
+          ),
           script: {
             path: script.path,
             ...(script.args === undefined ? {} : { args: [...script.args] }),
+            ...(script.approval === undefined ? {} : { approval: script.approval }),
           },
           ...(sha256 === undefined ? {} : { sha256 }),
         });
@@ -1460,9 +1481,9 @@ class Run {
     const said = note?.trim() ? `: ${cut(note, TEXT_MAX / 2)}` : "";
     if (step.kind === "script") {
       if (approve) {
-        // Approved for this attempt only: the runtime may now start it, once.
         this.closed.push({ key: step.key, outcome: "accepted" });
         step.status = "pending";
+        if (node.script?.approval === "run") step.approved = true;
         return;
       }
       this.closed.push({ key: step.key, outcome: "declined" });

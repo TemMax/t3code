@@ -1111,6 +1111,8 @@ export const OrchestrationV2TeamFlowStep = Schema.Struct({
   resume: Schema.optional(TeamFlowText),
   /** The call this step waits for. */
   waitingOn: Schema.optional(TeamFlowStepKey),
+  /** A person approved this script attempt, and with it every later one of its step and scope. */
+  approved: Schema.optional(Schema.Literal(true)),
   /** A call past its limit was refused once; the step's next answer is final. */
   callsRefused: Schema.optional(Schema.Literal(true)),
   branch: TeamFlowStepProgress.fields.branch,

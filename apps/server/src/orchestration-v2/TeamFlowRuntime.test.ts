@@ -2147,6 +2147,77 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
     assert.deepStrictEqual(teamFlowStepsToLaunch(resumed.state), []);
   });
 
+  it("asks once per run and subflow call for a script approved for the run", () => {
+    const script = { path: "scripts/lint.sh", approval: "run" as const };
+    const checks: TeamFlow = {
+      name: "Checks",
+      agents,
+      entry: "start",
+      nodes: [
+        { id: "start", name: "Start", kind: "start" },
+        { id: "build", name: "Build", kind: "agent", agentId: "builder" },
+        { id: "lint", name: "Lint", kind: "script", script, inputs: ["build"] },
+        { id: "review", name: "Review", kind: "agent", agentId: "reviewer" },
+        { id: "out", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "start", to: "build", kind: "next" },
+        { from: "build", to: "lint", kind: "next" },
+        { from: "lint", to: "review", kind: "next" },
+        { from: "review", to: "out", kind: "next" },
+        { from: "review", to: "build", kind: "return", limit: 2 },
+      ],
+    };
+    const run = play(checks);
+    run.finish("build#1");
+    assert.include(run.last.opened[0]?.question ?? "", "covers every later run of this step");
+    assert.include(run.last.opened[0]?.question ?? "", 'can differ in each run: ["Build"]');
+    run.apply({ type: "decision", key: "lint#1", approve: true });
+    run.finish("lint#1");
+    run.finish("review#1", { returnTo: "build" });
+    run.finish("build#2");
+    assert.deepStrictEqual(run.last.opened, []);
+    assert.strictEqual(run.step("lint#2")?.status, "pending");
+    const shown = teamFlowProgress(run.state, "run:1").steps;
+    assert.isDefined(shown.find((entry) => entry.key === "lint#1")?.runtimeRequestId);
+    assert.isUndefined(shown.find((entry) => entry.key === "lint#2")?.runtimeRequestId);
+    // A failed attempt retries on the same approval.
+    run.start("lint#2");
+    run.apply({
+      type: "finished",
+      key: "lint#2",
+      turnId: run.step("lint#2")!.turnId!,
+      outcome: { ok: false, error: "Exit 1." },
+    });
+    run.apply({ type: "control", action: "retry", key: "lint#2" });
+    assert.strictEqual(run.step("lint#3")?.status, "pending");
+
+    const inside = play({
+      ...checks,
+      entry: "s",
+      nodes: [
+        { id: "s", name: "Start", kind: "start" },
+        { id: "part", name: "Part", kind: "subflow", subflowId: "checks" },
+        { id: "gate", name: "Gate", kind: "agent", agentId: "reviewer" },
+        { id: "o", name: "Answer", kind: "output" },
+      ],
+      edges: [
+        { from: "s", to: "part", kind: "next" },
+        { from: "part", to: "gate", kind: "next" },
+        { from: "gate", to: "o", kind: "next" },
+        { from: "gate", to: "part", kind: "return", limit: 1 },
+      ],
+      subflows: [{ ...checks, id: "checks" }],
+    });
+    inside.finish("part#1/build#1");
+    inside.apply({ type: "decision", key: "part#1/lint#1", approve: true });
+    inside.finish("part#1/lint#1");
+    inside.finish("part#1/review#1");
+    inside.finish("gate#1", { returnTo: "part" });
+    inside.finish("part#2/build#1");
+    assert.strictEqual(inside.step("part#2/lint#1")?.status, "waiting-approval");
+  });
+
   it("holds a script a restart interrupted while the run was paused", () => {
     const approved = must(toScript().state, { type: "decision", key: "lint#1", approve: true });
     const launched = must(approved.state, { type: "launched", key: "lint#1", turnId: turn("l1") });

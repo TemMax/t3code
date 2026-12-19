@@ -1173,6 +1173,10 @@ describe("the control format", () => {
         },
       ],
     },
+    "a script approved once per run": changeNode(execution(), "lint", (node) => ({
+      ...node,
+      script: { ...node.script!, approval: "run" },
+    })),
     conversation: changeNode(starter(), "build", (node) => ({ ...node, context: "conversation" })),
     subagents: {
       ...starter(),

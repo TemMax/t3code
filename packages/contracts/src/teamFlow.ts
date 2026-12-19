@@ -152,12 +152,14 @@ const ScriptArg = Schema.String.check(
 );
 
 /**
- * A project executable a `script` step runs after a person approves each attempt: a path inside
- * the project, never a command line, and arguments passed as they are, never expanded.
+ * A project executable a `script` step runs after a person approves it: a path inside the
+ * project, never a command line, and arguments passed as they are, never expanded. `approval`
+ * says what one approval covers: `each` attempt, the default, or every one in the same `run`.
  */
 export const TeamFlowScript = Schema.Struct({
   path: ScriptPath,
   args: Schema.optionalKey(Schema.Array(ScriptArg).check(Schema.isMaxLength(SCRIPT_MAX_ARGS))),
+  approval: Schema.optionalKey(Schema.Literals(["each", "run"])),
 });
 export type TeamFlowScript = typeof TeamFlowScript.Type;
 
@@ -165,13 +167,15 @@ export type TeamFlowScript = typeof TeamFlowScript.Type;
 export const TeamFlowScriptSha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
 /**
- * The question a script attempt's approval asks, built only from the pinned path, file digest and
- * arguments. Each is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
- * Simulations and questions saved by older servers omit the digest.
+ * The question a script attempt's approval asks, built only from the pinned graph and file digest.
+ * Each value is quoted as JSON, so spaces, quotes and empty arguments read as they will run.
+ * `reads` names the steps whose results the script gets, which an approval for the whole run says
+ * can differ. Simulations and questions saved by older servers omit the digest.
  */
 export function teamFlowScriptApprovalQuestion(
   script: TeamFlowScript,
   sha256?: string | undefined,
+  reads: ReadonlyArray<string> = [],
 ): string {
   const args = script.args ?? [];
   return [
@@ -179,6 +183,14 @@ export function teamFlowScriptApprovalQuestion(
     `Executable: ${JSON.stringify(script.path)}`,
     ...(sha256 === undefined ? [] : [`SHA-256: ${sha256}`]),
     `Arguments (${args.length}): ${JSON.stringify(args)}`,
+    ...(script.approval === "run"
+      ? [
+          "This approval covers every later run of this step in this team run. They start without asking, with this file and these arguments.",
+          reads.length === 0
+            ? "Standard input: your message, the same in each run."
+            : `Standard input: your message, and the results of these steps, which can differ in each run: ${JSON.stringify(reads)}`,
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -1107,6 +1119,7 @@ const pickNode = (node: TeamFlowNode): TeamFlowNode => ({
         script: {
           path: node.script.path,
           ...(node.script.args === undefined ? {} : { args: [...node.script.args] }),
+          ...(node.script.approval === undefined ? {} : { approval: node.script.approval }),
         },
       }),
   ...(node.fields === undefined
@@ -1190,6 +1203,7 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
         (node) =>
           node.context === "conversation" ||
           node.fields !== undefined ||
+          node.script?.approval !== undefined ||
           (node.kind === "router" && node.agentId === undefined),
       ),
   );

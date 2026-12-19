@@ -368,6 +368,16 @@ describe("teamFlowScriptApproval", () => {
     expect(teamFlowScriptApproval(`${question}\n`)).toBeUndefined();
   });
 
+  it("reads back what an approval for the whole run covers", () => {
+    const script = { path: "scripts/lint.sh", args: ["--fix"], approval: "run" as const };
+    const sha256 = "ab".repeat(32);
+    for (const reads of [["Draft", 'The "big" one'], []]) {
+      const question = teamFlowScriptApprovalQuestion(script, sha256, reads);
+      expect(teamFlowScriptApproval(question)).toEqual({ ...script, sha256, reads });
+      expect(teamFlowScriptApproval(question.replace("every later", "one"))).toBeUndefined();
+    }
+  });
+
   it("shows the largest script question whole", () => {
     const longest = {
       path: `${"d/".repeat(119)}x`,

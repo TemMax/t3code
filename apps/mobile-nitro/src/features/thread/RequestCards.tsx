@@ -184,7 +184,7 @@ export function PendingApprovalCard(props: {
     structure === null
       ? undefined
       : teamFlowApprovalStepName(structure.projection.turnItems, approval.requestId);
-  // A script step's question names the exact executable and arguments; approving runs it once.
+  // A script step's question names the exact executable, its arguments and what approving covers.
   const script =
     teamFlow && approval.detail !== undefined ? teamFlowScriptApproval(approval.detail) : undefined;
   const [note, setNote] = useState("");
@@ -199,7 +199,13 @@ export function PendingApprovalCard(props: {
           label:
             script === undefined
               ? m(msg({ context: "button: approve a team step" })`Approve`)
-              : m(msg({ context: "button: approve one run of a team script" })`Run script once`),
+              : script.approval === "run"
+                ? m(
+                    msg({
+                      context: "button: approve every run of a team script",
+                    })`Allow for this team run`,
+                  )
+                : m(msg({ context: "button: approve one run of a team script" })`Run script once`),
         },
         decline,
       ]
@@ -261,13 +267,17 @@ export function PendingApprovalCard(props: {
       {script !== undefined ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
           {m(
-            script.sha256 === undefined
+            script.approval === "run"
               ? msg(
-                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+                  "Approving runs this executable on the machine that runs T3 Code, now and each later time this step runs in this team run, with exactly the arguments above and only while its file still has the SHA-256 above. It does not ask again.",
                 )
-              : msg(
-                  "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
-                ),
+              : script.sha256 === undefined
+                ? msg(
+                    "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above. A retry asks again.",
+                  )
+                : msg(
+                    "Approving runs this executable once, on the machine that runs T3 Code, with exactly the arguments above, and only while its file still has the SHA-256 above. A retry asks again.",
+                  ),
           )}
         </Text>
       ) : null}
