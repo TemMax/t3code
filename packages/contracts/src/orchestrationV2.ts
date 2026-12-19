@@ -1073,7 +1073,11 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
-const TEAM_FLOW_TEXT_MAX_CHARS = 8_000;
+/**
+ * The most one text between a team flow's steps keeps. Every applied input stores the whole run
+ * state again, so a higher limit multiplies what one run writes.
+ */
+export const TEAM_FLOW_TEXT_MAX_CHARS = 32_000;
 const TEAM_FLOW_REQUEST_MAX_CHARS = 120_000;
 const TeamFlowText = Schema.String.check(Schema.isMaxLength(TEAM_FLOW_TEXT_MAX_CHARS));
 const TeamFlowStepKey = TeamFlowStepProgress.fields.key;

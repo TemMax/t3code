@@ -79,8 +79,8 @@ export class TeamFlowRuntime extends Context.Service<
 >()("t3/orchestration-v2/TeamFlowRuntime") {}
 
 const LAUNCH_CONCURRENCY = 4;
-const TRANSCRIPT_MESSAGES = 20;
-const TRANSCRIPT_MAX_CHARS = 12_000;
+const TRANSCRIPT_MESSAGES = 40;
+const TRANSCRIPT_MAX_CHARS = 60_000;
 
 const isActive = (run: Pick<OrchestrationV2Run, "status">) =>
   run.status === "preparing" || run.status === "starting" || run.status === "running";

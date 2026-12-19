@@ -1,3 +1,4 @@
+import { TEAM_FLOW_TEXT_MAX_CHARS } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,8 +14,9 @@ import * as NodeBuffer from "node:buffer";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a one-shot sha256 of bytes already read
 import * as NodeCrypto from "node:crypto";
 
-export const TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS = 8000;
-const TEAM_FLOW_SCRIPT_MAX_STDIN_BYTES = 256 * 1024;
+export const TEAM_FLOW_SCRIPT_MAX_RESULT_CHARS = TEAM_FLOW_TEXT_MAX_CHARS;
+// Room for the request and every result a step may name, each at its own limit.
+const TEAM_FLOW_SCRIPT_MAX_STDIN_BYTES = 2 * 1024 * 1024;
 const TEAM_FLOW_SCRIPT_MAX_ARGS = 64;
 const TEAM_FLOW_SCRIPT_MAX_ARG_CHARS = 4096;
 const TEAM_FLOW_SCRIPT_MAX_PATH_CHARS = 1024;

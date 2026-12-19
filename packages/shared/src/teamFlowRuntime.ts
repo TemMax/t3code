@@ -14,6 +14,7 @@ import {
   type TeamFlowProgress,
   type TeamFlowScript,
   type TeamFlowStepProgress,
+  TEAM_FLOW_TEXT_MAX_CHARS,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
   teamFlowApprovalRequestId,
@@ -26,7 +27,8 @@ const TEAM_FLOW_MAX_LAUNCHES = 128;
 /** Restarts during active work. A pause or a wait for input alone costs no retries. */
 export const TEAM_FLOW_MAX_RESTARTS = 5;
 const MAX_STEPS = 512;
-const TEXT_MAX = 8_000;
+const TEXT_MAX = TEAM_FLOW_TEXT_MAX_CHARS;
+const REASON_MAX = 8_000;
 const SUMMARY_MAX = 500;
 const ENDED_RESULT_MAX = SUMMARY_MAX;
 
@@ -101,6 +103,38 @@ const TERMINAL_RUN = new Set(["completed", "failed", "cancelled"]);
 const clip = (text: string, max: number) => {
   const trimmed = text.trim();
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+};
+const cutMarker = (count: number) =>
+  `\n\n[… ${count} characters were cut here: a text between steps keeps at most ${TEXT_MAX} …]\n\n`;
+/** A step's text within `max`: a longer one keeps its head and tail around a note of the cut. */
+const cut = (text: string, max: number = TEXT_MAX) => {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const room = Math.max(0, max - cutMarker(trimmed.length).length);
+  const tail = Math.floor(room * 0.4);
+  return `${trimmed.slice(0, room - tail)}${cutMarker(trimmed.length - room)}${trimmed.slice(trimmed.length - tail)}`;
+};
+const headed = (heading: string, text: string) =>
+  `${heading}\n\n${cut(text, TEXT_MAX - heading.length - 2)}`;
+
+interface Section {
+  readonly title: string;
+  readonly text: string;
+}
+/** Texts under their titles within the limit; when they do not fit, they share the room evenly. */
+const sections = (parts: ReadonlyArray<Section>, max: number = TEXT_MAX) => {
+  const heading = (part: Section) => `## ${part.title}\n\n`;
+  let room =
+    max - parts.reduce((sum, part) => sum + heading(part).length, 0) - 2 * (parts.length - 1);
+  let left = parts.length;
+  const rooms = new Map<Section, number>();
+  for (const part of [...parts].sort((a, b) => a.text.length - b.text.length)) {
+    const given = Math.min(part.text.length, Math.floor(room / left));
+    rooms.set(part, given);
+    room -= given;
+    left -= 1;
+  }
+  return parts.map((part) => `${heading(part)}${cut(part.text, rooms.get(part))}`).join("\n\n");
 };
 // Stands in for the graph of a run that ended before it read its version.
 const NO_GRAPH: TeamFlow = { name: "-", agents: [], entry: "start", nodes: [], edges: [] };
@@ -591,7 +625,7 @@ class Run {
   }
 
   fail(reason: string) {
-    this.ended ??= { status: "failed", reason: clip(reason, TEXT_MAX) };
+    this.ended ??= { status: "failed", reason: clip(reason, REASON_MAX) };
   }
 
   push(step: Step) {
@@ -615,9 +649,15 @@ class Run {
     return true;
   }
 
-  joined(inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>) {
-    if (inputs.length === 1) return inputs[0]!.result;
-    return inputs.map((input) => `## ${input.name}\n\n${input.result}`).join("\n\n");
+  joined(
+    inputs: ReadonlyArray<{ readonly name: string; readonly result: string }>,
+    max: number = TEXT_MAX,
+  ) {
+    if (inputs.length === 1) return cut(inputs[0]!.result, max);
+    return sections(
+      inputs.map((input) => ({ title: input.name, text: input.result })),
+      max,
+    );
   }
 
   /** Starts `node` in `scope` as a new current attempt. */
@@ -635,8 +675,8 @@ class Run {
       attempt,
       status: "pending",
       current: true,
-      ...(fields.feedback === undefined ? {} : { feedback: clip(fields.feedback, TEXT_MAX) }),
-      ...(fields.input === undefined ? {} : { input: clip(fields.input, TEXT_MAX) }),
+      ...(fields.feedback === undefined ? {} : { feedback: cut(fields.feedback) }),
+      ...(fields.input === undefined ? {} : { input: cut(fields.input) }),
     };
     const inputs = teamFlowStepInputs(this.state, base);
     if (!inputs.ok && node.kind !== "start") {
@@ -657,7 +697,7 @@ class Run {
             : (this.step(this.subflowStepKey(scope))?.input ?? "");
         Object.assign(base, {
           status: "completed",
-          result: clip(scopeInput, TEXT_MAX),
+          result: cut(scopeInput),
           startedAt: this.now,
           completedAt: this.now,
         });
@@ -674,7 +714,7 @@ class Run {
         }
         Object.assign(base, {
           status: "completed",
-          result: clip(joined, TEXT_MAX),
+          result: joined,
           startedAt: this.now,
           completedAt: this.now,
         });
@@ -722,7 +762,7 @@ class Run {
         Object.assign(base, {
           status: "running",
           startedAt: this.now,
-          input: clip(joined, TEXT_MAX),
+          input: joined,
         });
         if (!this.push(base)) return undefined;
         const inner = [...scope, `${node.id}#${attempt}`];
@@ -848,11 +888,8 @@ class Run {
           Object.assign(step, {
             status: "completed",
             completedAt: this.now,
-            result: clip(
-              this.joined(
-                outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
-              ),
-              TEXT_MAX,
+            result: this.joined(
+              outputs.map((output) => ({ name: output.nodeId, result: output.result ?? "" })),
             ),
           });
         }
@@ -873,6 +910,8 @@ class Run {
           name: names.get(output.nodeId) ?? output.nodeId,
           result: output.result ?? "",
         })),
+        // Each is within the limit already, and the answer leaves the run's state.
+        Number.POSITIVE_INFINITY,
       ),
     };
   }
@@ -1005,7 +1044,7 @@ class Run {
     }
     if (outcome.tokens !== undefined)
       step.tokens = Math.min(Number.MAX_SAFE_INTEGER, (step.tokens ?? 0) + outcome.tokens);
-    const result = clip(outcome.result, TEXT_MAX);
+    const result = cut(outcome.result);
     // A compact handoff runs before the receiving thread exists. Keep the summary private
     // and record its usage before a pause or restart can separate it from the agent's turn.
     if (
@@ -1029,7 +1068,7 @@ class Run {
       if (caller?.current === true && caller.waitingOn === step.key) {
         delete caller.waitingOn;
         caller.status = "pending";
-        caller.resume = clip(`${node.name} answered:\n\n${result}`, TEXT_MAX);
+        caller.resume = headed(`${node.name} answered:`, result);
       }
       return;
     }
@@ -1070,7 +1109,7 @@ class Run {
         current: true,
         callerKey: step.key,
         callKind: edge.kind === "delegate" ? "delegate" : "consult",
-        input: clip(call.question, TEXT_MAX),
+        input: cut(call.question),
       };
       if (this.push(side)) step.waitingOn = side.key;
       return;
@@ -1114,7 +1153,7 @@ class Run {
       }
       use.used += 1;
       Object.assign(step, { status: "completed", result, completedAt: this.now });
-      return this.rework(step.scope, edge.to, `${node.name} sent the work back:\n\n${result}`);
+      return this.rework(step.scope, edge.to, headed(`${node.name} sent the work back:`, result));
     }
     Object.assign(step, { status: "completed", result, completedAt: this.now });
   }
@@ -1124,7 +1163,7 @@ class Run {
     const node = scope?.nodes.find((candidate) => candidate.id === step.nodeId);
     if (scope === undefined || node === undefined)
       return this.fail(`Step ${step.key} left the graph.`);
-    const said = note?.trim() ? `: ${clip(note.trim(), TEXT_MAX - 40)}` : "";
+    const said = note?.trim() ? `: ${cut(note, TEXT_MAX / 2)}` : "";
     if (step.kind === "script") {
       if (approve) {
         // Approved for this attempt only: the runtime may now start it, once.
@@ -1144,14 +1183,11 @@ class Run {
       this.closed.push({ key: step.key, outcome: "accepted" });
       // The approved work goes on to the steps after the gate, with what the person added.
       const inputs = teamFlowStepInputs(this.state, step);
-      const work = inputs.ok ? this.joined(inputs.inputs) : "";
       const note = said === "" ? "" : `Approved${said}`;
+      const work = inputs.ok ? this.joined(inputs.inputs, TEXT_MAX - note.length - 2) : "";
       Object.assign(step, {
         status: "completed",
-        result: clip(
-          [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
-          TEXT_MAX,
-        ),
+        result: [work, note].filter((part) => part !== "").join("\n\n") || "Approved",
         completedAt: this.now,
       });
       return;
@@ -1206,7 +1242,7 @@ const finish = (run: Run): TeamFlowApplyResult => {
           ? "failed"
           : "cancelled",
     );
-    if (run.ended.status !== "completed") run.state.failure = clip(run.ended.reason, TEXT_MAX);
+    if (run.ended.status !== "completed") run.state.failure = clip(run.ended.reason, REASON_MAX);
   }
   run.state.updatedAt = run.now;
   return {

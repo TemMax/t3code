@@ -2369,6 +2369,101 @@ describe("applyTeamFlowInput with scripts, text-only agents and usage", () => {
   });
 });
 
+/** Plays one graph through the reducer: `finish` starts a step that waits and ends its turn. */
+const play = (graph: TeamFlow, request = "Ship it.") => {
+  type Applied = Extract<ReturnType<typeof applyTeamFlowInput>, { ok: true }>;
+  type Outcome = Extract<
+    Parameters<typeof applyTeamFlowInput>[1],
+    { readonly type: "finished" }
+  >["outcome"];
+  const now = "2026-12-15T00:00:00.000Z";
+  let last: Applied | undefined;
+  let turns = 0;
+  const apply = (input: Parameters<typeof applyTeamFlowInput>[1]) => {
+    const next = applyTeamFlowInput(
+      last?.state ?? teamFlowAccepted({ flowId: "play", version: 1, now }),
+      input,
+      now,
+    );
+    if (!next.ok) throw new Error(`Refused ${input.type}: ${next.reason}`);
+    last = next;
+    return next;
+  };
+  apply({ type: "begin", graph, request, agentThreads: [] });
+  const step = (key: string) => last!.state.steps.find((candidate) => candidate.key === key);
+  const start = (key: string) => {
+    turns += 1;
+    const threaded = teamFlowStepExecution(graph, step(key)!) === "thread";
+    return apply({
+      type: "launched",
+      key,
+      ...(threaded ? { threadId: step(key)?.threadId ?? ThreadId.make(`thread:${key}`) } : {}),
+      turnId: RunId.make(`turn:${turns}`),
+    });
+  };
+  return {
+    apply,
+    step,
+    start,
+    get last() {
+      return last!;
+    },
+    get state() {
+      return last!.state;
+    },
+    /** The steps that wait to start or still run. */
+    get busy() {
+      return last!.state.steps
+        .filter(
+          (candidate) =>
+            candidate.current && (candidate.status === "pending" || candidate.status === "running"),
+        )
+        .map((candidate) => candidate.key);
+    },
+    used: (from: string, to: string) =>
+      last!.state.edges.find((edge) => edge.from === from && edge.to === to)?.used ?? 0,
+    finish: (key: string, outcome: Partial<Extract<Outcome, { ok: true }>> = {}) => {
+      if (step(key)?.status === "pending") start(key);
+      return apply({
+        type: "finished",
+        key,
+        turnId: step(key)!.turnId!,
+        outcome: { ok: true, result: `${key} done`, ...outcome },
+      });
+    },
+  };
+};
+
+describe("applyTeamFlowInput texts between steps", () => {
+  it("shows where a long text was cut and shares the room of a join evenly", () => {
+    const long = (name: string) => `${name}-HEAD ${"x".repeat(60_000)} ${name}-TAIL`;
+    const run = play({
+      ...forkJoin,
+      nodes: forkJoin.nodes.map((node) =>
+        node.id === "review" ? { id: "review", name: "Gate", kind: "approval" as const } : node,
+      ),
+    });
+    run.finish("build#1", { result: long("BUILD") });
+    const kept = run.step("build#1")!.result!;
+    assert.isAtMost(kept.length, 32_000);
+    assert.match(
+      kept,
+      /^BUILD-HEAD .*\[… \d+ characters were cut here: .*32000 …\].* BUILD-TAIL$/s,
+    );
+    run.finish("test#1", { result: long("TEST") });
+    const { ended } = run.apply({
+      type: "decision",
+      key: "review#1",
+      approve: true,
+      note: "Go.",
+    });
+    const work = ended?.status === "completed" ? ended.output : "";
+    assert.isAtMost(work.length, 32_000);
+    for (const part of ["BUILD-HEAD", "BUILD-TAIL", "TEST-HEAD", "TEST-TAIL", "Approved: Go."])
+      assert.include(work, part);
+  });
+});
+
 /** What the WebSocket route does with a person's command, with `person` from their session. */
 const intakeFor = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;

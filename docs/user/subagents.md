@@ -146,7 +146,7 @@ A script step runs one executable file from the project and hands what it prints
    }
    ```
 
-Its standard output, at most 8,000 characters, becomes the step's result. The step fails if the output exceeds that limit or contains invalid UTF-8. A nonzero exit fails the step. A failure shows only how the script ended, never what it wrote to standard error. A script has a minute to finish and is then stopped. It gets a minimal environment, without your tokens or T3 Code's own credentials. A script step can't send work back.
+Its standard output, at most 32,000 characters, becomes the step's result. The step fails if the output exceeds that limit or contains invalid UTF-8. A nonzero exit fails the step. A failure shows only how the script ended, never what it wrote to standard error. A script has a minute to finish and is then stopped. It gets a minimal environment, without your tokens or T3 Code's own credentials. A script step can't send work back.
 
 This example checks the selected results for `TODO`. Pass another word as the first argument to check for it instead. A match fails the step.
 

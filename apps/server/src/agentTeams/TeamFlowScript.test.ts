@@ -153,7 +153,7 @@ describe("TeamFlowScript", () => {
         { cwd: path.join(root, "nope"), script: { path: "ok.sh" }, stdin: "{}" },
         { cwd: path.join(root, "ok.sh"), script: { path: "ok.sh" }, stdin: "{}" },
         { cwd: root, script: { path: "ok.sh" }, stdin: "not json" },
-        { cwd: root, script: { path: "ok.sh" }, stdin: JSON.stringify("x".repeat(300_000)) },
+        { cwd: root, script: { path: "ok.sh" }, stdin: JSON.stringify("x".repeat(2_100_000)) },
         { cwd: root, script: { path: "ok.sh", args: ["a\u0000b"] }, stdin: "{}" },
         { cwd: root, script: { path: "ok.sh", args: Array(65).fill("a") }, stdin: "{}" },
         { cwd: root, script: { path: "ok.sh" }, stdin: "{}", timeoutMs: 0 },
