@@ -14,6 +14,7 @@ import {
   type RuntimeMode,
   type TeamFlowUsage,
   ThreadId,
+  type ThreadLeanSession,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import {
@@ -76,6 +77,8 @@ export interface TeamFlowStepStart {
   readonly workspace: OrchestrationV2ThreadLaunchWorkspaceStrategy;
   /** The step's agent may start subagents and other threads. */
   readonly subagents: boolean;
+  /** The step's agent opens its sessions lean. Used when the step creates its thread. */
+  readonly leanSession?: ThreadLeanSession | undefined;
 }
 
 /** A thread's latest turn, and the latest one sent to it: its own subagents can wake it again. */
@@ -281,6 +284,7 @@ const make = Effect.gen(function* () {
           interactionMode: "default",
           // A step does its own part; the graph, not the agent, decides who works next.
           ...(input.subagents ? {} : { agentTeamId: AGENT_TEAM_SOLO }),
+          ...(input.leanSession === undefined ? {} : { leanSession: input.leanSession }),
           workspaceStrategy: input.workspace,
           initialMessage: {
             messageId,

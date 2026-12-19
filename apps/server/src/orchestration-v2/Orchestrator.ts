@@ -5178,6 +5178,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(command.leanSession === undefined ? {} : { leanSession: command.leanSession }),
       ...(yield* storedAgentTeamChoice(command)),
       ...(group === undefined ? {} : { group }),
       activeProviderThreadId: null,

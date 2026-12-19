@@ -429,7 +429,7 @@ export function checkTeamFlowProposalReply(
 
 const FORMAT = `A team is JSON:
 {"name", "description"?, "agents": [Agent], "entry": "<start step id>", "nodes": [Step], "edges": [Connection], "subflows"?: [{"id", "name", "entry", "nodes", "edges"}], "budget"?: {"tokens"}}
-Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?}
+Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?, "lean"?}
 Step: {"id", "name", "kind", "agentId"?, "task"?, "context"?, "inputs"?, "sourceStepId"?, "subflowId"?, "fields"?: [{"name", "values"?, "description"?}], "skills"?, "workspaceFrom"?, "position"?: {"x", "y"}, "icon"?, "tone"?}
 Connection: {"from", "to", "kind", "when"?, "limit"?, "match"?}
 
@@ -447,6 +447,7 @@ Rules:
 - context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent), "conversation" (the session this agent used last, earlier messages of the same parent thread included; use it for an agent that must remember the conversation; where there is none it sees the parent thread). Two "conversation" steps of one agent never run at the same time. Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
 - execution: "full" or absent is an agent with the project, tools and skills. "text" only answers from the data its step hands it: no project, tools, skills, worktree or thread. A text agent's steps use "fresh", "selected" or "compact" context, never consult or delegate, and no step goes on in a text agent's session.
 - subagents: true lets the agent's steps start their own subagents, agent workflows and skills that use them, which a step otherwise may not. What those use is not counted in the run's limits. Not for a text agent.
+- lean: "tools" opens the agent's Claude sessions without the person's skills list, subagent types and MCP servers set up outside T3 Code; skills the agent or its steps name still load. "project" also leaves out their personal Claude settings, plugins and rules. Claude models only. Not for a text agent or one with subagents.
 - skills of a step replace its agent's skills for that step. workspaceFrom names an earlier full agent's step that always finishes before this one: the step works in that step's worktree, so it can test or fix what an "isolated" agent changed. Use it only for a full agent with "thread", "fresh", "selected" or "compact" context.
 - budget: after its steps used this many input and output tokens, the run pauses before more work; each Resume allows as many again. Providers that report no usage count nothing.
 - For "selected", list only results guaranteed to exist when this step starts. A join can read both parallel checks that always run. Exclude any result a router can skip on the way to this step.
@@ -468,7 +469,7 @@ const MODEL_RULE =
   '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
-- Set an agent's "subagents" or the team's "budget" only when the person asks for it.
+- Set an agent's "subagents", "lean" or the team's "budget" only when the person asks for it.
 - When a later step depends on a short judgement, prefer a field with "values" and a match over a label an agent must interpret.
 - Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
 - Keep each script step as it is, with the same id, task, inputs and connections, and leave out its "script" field. Never add, copy, move or reconnect a script step, and never add a subflow step that runs a subflow with a script in it. You may rename or remove one. When the person asks for a new script, explain that they add it in the editor.
