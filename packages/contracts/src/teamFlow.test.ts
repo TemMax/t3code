@@ -1177,6 +1177,7 @@ describe("the control format", () => {
       ...node,
       workspaceFrom: "build",
     })),
+    "skills of a step": changeNode(starter(), "build", (node) => ({ ...node, skills: ["tdd"] })),
     "a script approved once per run": changeNode(execution(), "lint", (node) => ({
       ...node,
       script: { ...node.script!, approval: "run" },

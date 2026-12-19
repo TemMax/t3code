@@ -210,7 +210,9 @@ export function teamFlowStepPrompt(input: {
   const withRoutes = [fields, routes].flatMap((part) => (part.length === 0 ? [] : ["", ...part]));
   if (!textOnly && input.resumes && step.resume !== undefined)
     return [step.resume, ...withRoutes, "", finish].join("\n");
-  const skills = textOnly ? "" : (agent.skills ?? []).map((skill) => `$${skill}`).join(" ");
+  const skills = textOnly
+    ? ""
+    : (node.skills ?? agent.skills ?? []).map((skill) => `$${skill}`).join(" ");
   const lines: string[] = [];
   if (skills !== "") lines.push(skills, "");
   if (textOnly) {

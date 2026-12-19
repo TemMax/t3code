@@ -259,6 +259,8 @@ export const TeamFlowNode = Schema.Struct({
   workspaceFrom: Schema.optionalKey(TeamFlowKey),
   /** For `script`: the project executable it runs. */
   script: Schema.optionalKey(TeamFlowScript),
+  /** For a full agent's step: the skills it loads in place of the agent's own. */
+  skills: TeamFlowAgent.fields.skills,
   /** For `agent` and `router` steps with an agent: what it submits besides its result. */
   fields: Schema.optionalKey(
     Schema.Array(TeamFlowField).check(Schema.isMaxLength(MAX_TEAM_FLOW_FIELDS)),
@@ -631,6 +633,8 @@ function validateScope(
     } else if (node.sourceStepId !== undefined) {
       issue("context", path, "Only compact or from-step context names a source step.");
     }
+    if (node.skills !== undefined && (node.agentId === undefined || textOnly))
+      issue("agent", path, "Only a step with a full agent uses skills.");
     if (node.workspaceFrom !== undefined) {
       if (node.agentId === undefined || textOnly)
         issue("context", path, "Only a step with a full agent works in another step's worktree.");
@@ -1157,6 +1161,7 @@ const pickNode = (node: TeamFlowNode): TeamFlowNode => ({
           ...(node.script.approval === undefined ? {} : { approval: node.script.approval }),
         },
       }),
+  ...(node.skills === undefined ? {} : { skills: [...node.skills] }),
   ...(node.fields === undefined
     ? {}
     : {
@@ -1238,6 +1243,7 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
         (node) =>
           node.context === "conversation" ||
           node.fields !== undefined ||
+          node.skills !== undefined ||
           node.workspaceFrom !== undefined ||
           node.script?.approval !== undefined ||
           (node.kind === "router" && node.agentId === undefined),

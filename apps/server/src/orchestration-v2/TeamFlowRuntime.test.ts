@@ -299,13 +299,22 @@ const stale: TeamFlow = {
 const shared: TeamFlow = {
   name: "Shared",
   agents: agents.map((agent) =>
-    agent.id === "builder" ? { ...agent, workspace: "isolated" as const } : agent,
+    agent.id === "builder"
+      ? { ...agent, workspace: "isolated" as const, skills: ["planning"] }
+      : { ...agent, skills: ["general"] },
   ),
   entry: "start",
   nodes: [
     { id: "start", name: "Start", kind: "start" },
     { id: "plan", name: "Plan", kind: "agent", agentId: "builder" },
-    { id: "test", name: "Test", kind: "agent", agentId: "tester", workspaceFrom: "plan" },
+    {
+      id: "test",
+      name: "Test",
+      kind: "agent",
+      agentId: "tester",
+      workspaceFrom: "plan",
+      skills: ["tdd"],
+    },
     { id: "out", name: "Answer", kind: "output" },
   ],
   edges: [
@@ -1624,40 +1633,44 @@ describe("TeamFlowRuntime", () => {
     ).pipe(Effect.provide(layerHarness)),
   );
 
-  it.effect("works in another step's worktree, and fails the run once it is gone", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const script = makeScript();
-        const quiet = makeController();
-        const runtime = yield* buildRuntime(script, quiet);
-        const { threadId, runId } = yield* send("shared", "shared", "Plan.");
-        yield* runtime.reconcile(threadId, runId);
-        const plan = script.started[0]!;
-        assert.equal(plan.input.workspace.type, "worktree");
-        script.worktrees.set(plan.turn.threadId, "/worktrees/plan");
-        yield* answer(plan, { result: "Planned." });
-        yield* quiet.awaitIdle;
-        const test = script.started[1]!;
-        assert.deepEqual(test.input.workspace, {
-          type: "existing_worktree",
-          worktreePath: "/worktrees/plan",
-        });
-        assert.include(test.input.prompt, 'the same worktree as "Plan"');
+  it.effect(
+    "works in another step's worktree with its own skills, and fails the run once it is gone",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const script = makeScript();
+          const quiet = makeController();
+          const runtime = yield* buildRuntime(script, quiet);
+          const { threadId, runId } = yield* send("shared", "shared", "Plan.");
+          yield* runtime.reconcile(threadId, runId);
+          const plan = script.started[0]!;
+          assert.equal(plan.input.workspace.type, "worktree");
+          assert.isTrue(plan.input.prompt.startsWith("$planning\n"));
+          script.worktrees.set(plan.turn.threadId, "/worktrees/plan");
+          yield* answer(plan, { result: "Planned." });
+          yield* quiet.awaitIdle;
+          const test = script.started[1]!;
+          assert.deepEqual(test.input.workspace, {
+            type: "existing_worktree",
+            worktreePath: "/worktrees/plan",
+          });
+          assert.include(test.input.prompt, 'the same worktree as "Plan"');
+          assert.isTrue(test.input.prompt.startsWith("$tdd\n"), "in place of the agent's own");
 
-        yield* answer(test, { result: "Tested." });
-        yield* quiet.awaitIdle;
-        const again = yield* sendAgain(threadId, "again", "Plan again.");
-        yield* runtime.reconcile(threadId, again);
-        const second = script.started[2];
-        assert.isDefined(second, "the next message started over");
-        script.gone.add(second!.turn.threadId);
-        yield* answer(second!, { result: "Planned." });
-        yield* quiet.awaitIdle;
-        assert.lengthOf(script.started, 3);
-        const failed = yield* readRun(threadId, again);
-        assert.include(failed.teamFlowRun?.failure ?? "", "which no longer exists");
-      }),
-    ).pipe(Effect.provide(layerHarness)),
+          yield* answer(test, { result: "Tested." });
+          yield* quiet.awaitIdle;
+          const again = yield* sendAgain(threadId, "again", "Plan again.");
+          yield* runtime.reconcile(threadId, again);
+          const second = script.started[2];
+          assert.isDefined(second, "the next message started over");
+          script.gone.add(second!.turn.threadId);
+          yield* answer(second!, { result: "Planned." });
+          yield* quiet.awaitIdle;
+          assert.lengthOf(script.started, 3);
+          const failed = yield* readRun(threadId, again);
+          assert.include(failed.teamFlowRun?.failure ?? "", "which no longer exists");
+        }),
+      ).pipe(Effect.provide(layerHarness)),
   );
 
   it.effect("answers a text-only router in strict form and never takes a call from it", () =>
