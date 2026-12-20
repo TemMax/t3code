@@ -477,14 +477,18 @@ export interface TeamFlowStepInput {
 export const TEAM_FLOW_OVERRIDDEN =
   "This step asked for another round; the limit was used up and a person chose to go on.";
 
-/** The earlier results a step reads, or why it cannot run. */
-export function teamFlowStepInputs(
+/** The walk behind `teamFlowStepInputs` and `teamFlowStepInputKeys`. */
+function stepInputSources(
   state: OrchestrationV2TeamFlowRunState,
-  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "input">,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey">,
 ):
   | {
       readonly ok: true;
-      readonly inputs: ReadonlyArray<TeamFlowStepInput>;
+      readonly inputs: ReadonlyArray<{
+        readonly input: TeamFlowStepInput;
+        /** The attempt the result came from, when that alone decides what the step is given. */
+        readonly key: string | undefined;
+      }>;
     }
   | { readonly ok: false; readonly reason: string } {
   const graph = state.graph;
@@ -497,15 +501,18 @@ export function teamFlowStepInputs(
   const current = (nodeId: string) => currentStep(state, step.scope, nodeId);
   const nameOf = (nodeId: string) =>
     scope.nodes.find((candidate) => candidate.id === nodeId)?.name ?? nodeId;
-  const read = (source: OrchestrationV2TeamFlowStep): TeamFlowStepInput => ({
-    name: nameOf(source.nodeId),
-    result: source.result ?? "",
-    ...(source.fields === undefined ? {} : { fields: source.fields }),
-    ...(source.returnOverridden === true ? { note: TEAM_FLOW_OVERRIDDEN } : {}),
-  });
+  const read = (source: OrchestrationV2TeamFlowStep) => {
+    const input: TeamFlowStepInput = {
+      name: nameOf(source.nodeId),
+      result: source.result ?? "",
+      ...(source.fields === undefined ? {} : { fields: source.fields }),
+      ...(source.returnOverridden === true ? { note: TEAM_FLOW_OVERRIDDEN } : {}),
+    };
+    return { input, key: source.key };
+  };
   // A script reads exactly the results it names, none when it names none.
   if (node.context === "selected" || node.kind === "script") {
-    const inputs: TeamFlowStepInput[] = [];
+    const inputs: Array<ReturnType<typeof read>> = [];
     for (const input of node.inputs ?? []) {
       const source = current(input);
       if (source?.status !== "completed") {
@@ -532,13 +539,46 @@ export function teamFlowStepInputs(
       if (caller === undefined) return [];
       const asks = (graph && teamFlowNodeOf(graph, caller)?.name) ?? caller.nodeId;
       const what = call?.callKind === "delegate" ? "hands over this part of its work" : "asks this";
-      return [{ name: `${asks} ${what}`, result: source.result ?? "" }];
+      return [{ input: { name: `${asks} ${what}`, result: source.result ?? "" }, key: undefined }];
     }
     if (!edgeTaken(state, scope, edge, source)) return [];
     if (from?.kind === "router" && from.agentId === undefined && !source.result) return [];
-    return [read(source)];
+    // Such a connection can be taken or dropped without its source being redone.
+    const { match } = edge;
+    const elsewhere =
+      match !== undefined &&
+      "field" in match &&
+      match.step !== undefined &&
+      match.step !== edge.from;
+    return [elsewhere ? { ...read(source), key: undefined } : read(source)];
   });
   return { ok: true, inputs };
+}
+
+/** The earlier results a step reads, or why it cannot run. */
+export function teamFlowStepInputs(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "input">,
+):
+  | {
+      readonly ok: true;
+      readonly inputs: ReadonlyArray<TeamFlowStepInput>;
+    }
+  | { readonly ok: false; readonly reason: string } {
+  const found = stepInputSources(state, step);
+  return found.ok ? { ok: true, inputs: found.inputs.map(({ input }) => input) } : found;
+}
+
+/**
+ * For each of `teamFlowStepInputs`' inputs, in order, the key of the step attempt it came from.
+ * Undefined when the key alone cannot tell that the input is the same as before.
+ */
+export function teamFlowStepInputKeys(
+  state: OrchestrationV2TeamFlowRunState,
+  step: Pick<Step, "scope" | "nodeId" | "callerKey" | "input">,
+): ReadonlyArray<string | undefined> {
+  const found = stepInputSources(state, step);
+  return found.ok ? found.inputs.map(({ key }) => key) : [];
 }
 
 /**
