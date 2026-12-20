@@ -6832,7 +6832,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   );
 
   const settingsFilesByPrecedence = Effect.fn("ClaudeAdapterV2.settingsFilesByPrecedence")(
-    function* (cwd: string | null) {
+    // `personal` is false for a lean session that keeps to the project: Claude does not read the
+    // person's settings there, so neither may what is derived from them here.
+    function* (cwd: string | null, personal: boolean) {
       const localDirectory =
         cwd === null
           ? null
@@ -6848,7 +6850,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(localDirectory === cwd ? [] : [path.join(cwd, ".claude", "settings.local.json")]),
               path.join(cwd, ".claude", "settings.json"),
             ]),
-        path.join(homePath, "settings.json"),
+        ...(personal ? [path.join(homePath, "settings.json")] : []),
       ];
     },
   );
@@ -6857,9 +6859,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const readSettingsSnapshot = Effect.fn("ClaudeAdapterV2.readSettingsSnapshot")(function* (
     cwd: string | null,
     launchArgSettings: ClaudeSdkSettings | undefined,
+    personal: boolean,
   ) {
     const rawFiles = yield* Effect.forEach(
-      yield* settingsFilesByPrecedence(cwd),
+      yield* settingsFilesByPrecedence(cwd, personal),
       (filePath) => fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
       { concurrency: "unbounded" },
     );
@@ -6879,10 +6882,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     return { contents, readEnv };
   });
   const resolveToolSearchOverride = Effect.fn("ClaudeAdapterV2.resolveToolSearchOverride")(
-    function* (cwd: string | null, launchArgSettings: ClaudeSdkSettings | undefined) {
+    function* (
+      cwd: string | null,
+      launchArgSettings: ClaudeSdkSettings | undefined,
+      personal: boolean,
+    ) {
       const launchValue = launchArgSettings?.env?.ENABLE_TOOL_SEARCH;
       if (typeof launchValue === "string") return claudeToolSearchOverride(launchValue);
-      const { readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings);
+      const { readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings, personal);
       return claudeToolSearchOverride(readEnv("ENABLE_TOOL_SEARCH"));
     },
   );
@@ -6891,6 +6898,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     cwd: string | null,
     modelSelection: ModelSelection,
     launchArgSettings: ClaudeSdkSettings | undefined,
+    personal: boolean,
   ) {
     const launchEnvString = (name: string) => {
       const value = launchArgSettings?.env?.[name];
@@ -6904,7 +6912,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     ) {
       return "";
     }
-    const { contents, readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings);
+    const { contents, readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings, personal);
     // With auto-compaction off Claude never compacts, so there is no threshold to report.
     if (
       isClaudeEnvTruthy(readEnv("DISABLE_COMPACT")) ||
@@ -15402,7 +15410,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 fileSystem,
                 path,
               }),
-              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveToolSearchOverride(
+                turnInput.runtimePolicy.cwd,
+                launchArgSettings,
+                turnInput.appThread.leanSession?.level !== "project",
+              ),
             ],
             { concurrency: "unbounded" },
           );
@@ -15946,6 +15958,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               querySession.settingsCwd,
               turnInput.modelSelection,
               querySession.launchArgSettings,
+              turnInput.appThread.leanSession?.level !== "project",
             );
             const context: ActiveClaudeTurnContext = {
               input:
