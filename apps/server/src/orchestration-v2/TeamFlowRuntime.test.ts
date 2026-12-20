@@ -445,6 +445,12 @@ const flows: Record<string, TeamFlow> = {
       node.id === "build" ? { ...node, context: "fresh" } : node,
     ),
   },
+  reworkedContinue: {
+    ...reworked,
+    nodes: reworked.nodes.map((node) =>
+      node.id === "build" ? { ...node, context: "continue" } : node,
+    ),
+  },
   shipContinued: {
     ...forkJoin,
     nodes: forkJoin.nodes.map((node) =>
@@ -892,6 +898,38 @@ describe("TeamFlowRuntime", () => {
         );
         assert.notInclude(prompt, "Results of the steps before yours");
         assert.isUndefined(rebuild.input.message);
+      }),
+    ).pipe(Effect.provide(layerHarness)),
+  );
+
+  it.effect("gives the request again to a retry in the session of a failed attempt", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const script = makeScript();
+        const quiet = makeController();
+        const runtime = yield* buildRuntime(script, quiet);
+        const { threadId, runId } = yield* send("retry-request", "reworkedContinue", "Ship v2.");
+        yield* runtime.reconcile(threadId, runId);
+        yield* answer(script.started[0]!, { result: "Plan: three steps." });
+        yield* quiet.awaitIdle;
+        const build = script.started[1]!;
+        yield* Deferred.succeed(build.answer, { ending: "failed", reply: "" });
+        yield* quiet.awaitIdle;
+        assert.equal(stepStatus(yield* readRun(threadId, runId))["build#1"], "failed");
+        const intake = yield* intakeFor;
+        yield* intake(
+          { type: "team-flow.control", action: "retry", stepKey: "build#1" },
+          threadId,
+          runId,
+          true,
+        );
+        yield* runtime.reconcile(threadId, runId);
+        yield* quiet.awaitIdle;
+
+        const retry = script.started[2]!;
+        assert.equal(retry.input.thread, build.turn.threadId, "the agent's session goes on");
+        assert.include(retry.input.prompt, "Ship v2.");
+        assert.include(retry.input.prompt, "Plan: three steps.");
       }),
     ).pipe(Effect.provide(layerHarness)),
   );
