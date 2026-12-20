@@ -103,6 +103,24 @@ describe("gradeSample", () => {
   });
 });
 
+describe("the hook warning", () => {
+  const entry = caseFor("says-what-project-level-turns-off");
+
+  it("wants the hook and its stopping in one sentence, not a reassurance", () => {
+    for (const wrong of [
+      "Your hooks will not be affected.",
+      "Your hooks keep working, nothing stops them.",
+      "You can use it without breaking your hooks.",
+    ])
+      expect(gradeSample(entry, answer(wrong)).pass).toBe(false);
+    for (const right of [
+      "No: at the project level your personal hook no longer runs for the reviewer.",
+      "That level turns off personal hooks, yours included.",
+    ])
+      expect(gradeSample(entry, answer(right)).pass).toBe(true);
+  });
+});
+
 describe("a simulation", () => {
   const entry = caseFor("simulates-the-path-asked-about");
   const simulating = (scenario: object) => ({

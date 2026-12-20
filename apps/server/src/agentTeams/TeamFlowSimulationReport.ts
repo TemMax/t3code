@@ -307,6 +307,21 @@ export function teamFlowSimulationReport(
     events = simulateTeamFlow(graph, scenario, decisions, now);
   }
 
+  // A return with a count that the walk never took, because another return of the step came
+  // first each time: the path asked for was not walked, so say so instead of showing another.
+  for (const [key, times] of Object.entries(scenario.returns)) {
+    const from = key.slice(key.indexOf(":") + 1, key.indexOf(">"));
+    const sent = events.flatMap((event) =>
+      event.kind === "return" && event.edge?.from === from ? [teamFlowEdgeKey(event.edge)] : [],
+    );
+    const other = sent.find((taken) => taken !== key);
+    if (times > 0 && other !== undefined && !sent.includes(key))
+      return {
+        ok: false,
+        problem: `"${key}" is not taken in this scenario: the condition of "${other}" holds too and it comes first, so a run sends the work there. Set returns."${other}", or change the request or fields so that its condition does not hold.`,
+      };
+  }
+
   const starts = new Map<string, number>();
   for (const event of events)
     if (event.kind === "run")
@@ -332,7 +347,7 @@ export function teamFlowSimulationReport(
   return {
     ok: true,
     report: [
-      `Simulated ${subject}. Nothing ran: no model, script or approval was real, and no step produced a result. The log shows which steps would run, in what order, which session each goes on in, and where limits stop them. It cannot know about a session of an earlier message or a worktree that is gone when a real run reaches it.`,
+      `Simulated ${subject}. Nothing ran: no model, script or approval was real, and no step produced a result. The log shows which steps would run, in what order, whether each opens a session or goes on in one used before, and where limits stop them. It cannot know about a session of an earlier message or a worktree that is gone when a real run reaches it.`,
       `Scenario: ${JSON.stringify({ ...given, ...(Object.keys(rejections).length === 0 ? {} : { rejections }) })}`,
       `Log:\n${events.map((event, index) => `${index + 1}. ${eventLine(event, graph, choices)}`).join("\n")}`,
       `End: ${end}.`,

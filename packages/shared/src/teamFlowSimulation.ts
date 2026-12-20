@@ -336,8 +336,9 @@ export function simulateTeamFlow(
         | { readonly step: OrchestrationV2TeamFlowStep; readonly reason: string }
         | undefined;
       const sessions = new Map<string, "new" | "earlier" | "none">();
-      for (const step of pending) {
-        const session = sessionFor(step);
+      // A real run starts the batch from one snapshot: no step sees a session its sibling opens.
+      const planned = pending.map((step) => ({ step, session: sessionFor(step) }));
+      for (const { step, session } of planned) {
         if (!session.ok) {
           refusal = { step, reason: session.reason };
           break;

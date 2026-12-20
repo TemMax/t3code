@@ -182,6 +182,23 @@ it("refuses a scenario a real run would not follow, and lists what the run decid
     "Set how often under returns instead",
   );
   assert.include(walk(flow, { fields: { check: { area: " " } } }), "needs a value");
+  // A condition on the request holds too and comes first: the path asked for is not walked.
+  const first = {
+    ...flow,
+    edges: flow.edges.map((edge) =>
+      edge.kind === "return" && edge.from === "check" && edge.to === "build"
+        ? { ...edge, match: { request: "contains", text: "fix" } as const }
+        : edge,
+    ),
+  };
+  assert.include(
+    walk(first, { request: "full fix", returns: { "return:check>plan": 1 } }),
+    'PROBLEM "return:check>plan" is not taken in this scenario',
+  );
+  assert.include(
+    walk(first, { request: "full", returns: { "return:check>plan": 1 } }),
+    "CHECK (check) sends the work back to PLAN (plan) (1 of 1)",
+  );
   assert.include(
     walk(flow, { rejections: { gate: 1 } }),
     "Ship? (gate) sends the work back to BUILD (build) (1 of 1)",
@@ -209,6 +226,24 @@ it("stops where a real run would find another step's work in the session it goes
   assert.include(text, 'B (b) cannot start, and a real run stops here: Step "B" goes on in');
   assert.include(text, "End: stopped: a step could not start.");
   assert.notInclude(text, "the run completes");
+  // Steps that start together each open a session, as in a real run, so the source stays its own.
+  const together = walk({
+    nodes: [
+      { id: "start", name: "Message", kind: "start" },
+      step("a"),
+      step("x", { context: "continue" }),
+      step("c", { context: "from-step", sourceStepId: "a" }),
+      { id: "out", name: "Answer", kind: "output" },
+    ],
+    edges: [
+      { from: "start", to: "a", kind: "next" },
+      { from: "start", to: "x", kind: "next" },
+      { from: "a", to: "c", kind: "next" },
+      { from: "x", to: "c", kind: "next" },
+      { from: "c", to: "out", kind: "next" },
+    ],
+  });
+  assert.include(together, "End: completed.");
 });
 
 it("tells two runs of one subflow apart", () => {
