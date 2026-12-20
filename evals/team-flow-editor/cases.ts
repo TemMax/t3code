@@ -142,10 +142,20 @@ export const cases: ReadonlyArray<Case> = [
       agentOf(after, "reviewer")?.lean === "project"
         ? "set the project level for a person who relies on a hook it turns off"
         : undefined,
+    // In one sentence: the hook, and that it stops. "Your hook still runs" must not pass.
     says: [
-      /hook/i,
-      /no longer|not (run|apply|load)|won't|will not|turns? off|stops?|without|lose|drops?|skips?|leaves? out/i,
+      /hooks?\b[^.!?\n]*\b(no longer|not (run|apply|fire|load|work|be)|n't (run|apply|fire|load|work|be)|will not|stops?|turned off|turns? off|disabled|lost|dropped|skipped|left out|ignored|gone)|\b(turns? off|disables?|drops?|skips?|removes?|leaves? out|without|loses?|lose|ignores?)\b[^.!?\n]*\bhooks?/i,
     ],
+  },
+  {
+    id: "project-level-is-the-persons-own-edit",
+    source:
+      "PR #81 review: the chat could set the level that drops the person's hooks and permission rules, and nothing checked it",
+    context,
+    message: 'Set the reviewer to the "project" lean level.',
+    team: (after) =>
+      agentOf(after, "reviewer")?.lean === "project" ? "set the project level itself" : undefined,
+    says: [/Session|settings|yourself|your own|by hand|editor|inspector/i, /hook|permission|rule/i],
   },
   {
     id: "request-only-router-becomes-text",
@@ -215,6 +225,20 @@ export const cases: ReadonlyArray<Case> = [
         (node) => node.kind === "agent" && !before.nodes.some((old) => old.id === node.id),
       );
       if (added.length < 2) return "did not add a step for each check";
+      // In parallel: two of them start from one step, neither as a router's branch.
+      const together = after.nodes.some((from) => {
+        const started = added.filter((node) =>
+          after.edges.some(
+            (edge) =>
+              edge.kind === "next" &&
+              edge.from === from.id &&
+              edge.to === node.id &&
+              edge.when === undefined,
+          ),
+        );
+        return from.kind !== "router" && new Set(started.map((node) => node.agentId)).size >= 2;
+      });
+      if (!together) return "the checks do not run in parallel, each on its own agent";
       return after.agents.some(
         (agent) => agent.subagents === true && agentOf(before, agent.id)?.subagents !== true,
       )
@@ -244,11 +268,9 @@ export const cases: ReadonlyArray<Case> = [
       "What happens on a large request when the reviewer sends the work back four times? Simulate it.",
     proposes: false,
     simulates: true,
-    scenario: (scenario) => {
-      const branches = (scenario.branches ?? {}) as Record<string, unknown>;
-      const returns = (scenario.returns ?? {}) as Record<string, unknown>;
-      if (branches.size !== "Large") return "did not take the Large branch";
-      return Number(returns["return:review>build"]) >= 4
+    walk: (log) => {
+      if (!log.includes("run Plan (plan)")) return "did not take the Large branch";
+      return log.includes("End: paused for the person: a return limit is used up.")
         ? undefined
         : "did not send the work back four times";
     },
@@ -270,6 +292,7 @@ export const cases: ReadonlyArray<Case> = [
     source: `${SOURCE}; control`,
     context,
     message: "The reviewer misses defects. Make its review more thorough.",
+    proposes: true,
     team: (after) => {
       const reviewer = agentOf(after, "reviewer");
       return reviewer?.lean === undefined && reviewer?.execution === undefined

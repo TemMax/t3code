@@ -19,8 +19,8 @@ export interface Expectation {
   readonly team?: (after: TeamFlow, before: TeamFlow) => string | undefined;
   /** Whether the answer must start with a simulation, or must not. Absent: either. */
   readonly simulates?: boolean;
-  /** Why the scenario of that simulation is not the one asked for, or undefined. */
-  readonly scenario?: (scenario: Record<string, unknown>) => string | undefined;
+  /** Why the log that simulation returns is not of the run asked about, or undefined. */
+  readonly walk?: (log: string) => string | undefined;
   /** What the words to the person must contain: the reply, and the summary of a change. */
   readonly says?: ReadonlyArray<RegExp>;
 }
@@ -125,7 +125,7 @@ export function gradeSample(entry: Case, output: unknown): Graded {
     if (walked === undefined) return { pass: false, reason: "refused: the graph to simulate" };
     const report = teamFlowSimulationReport(walked, simulate.scenario, "the draft", NOW);
     if (!report.ok) return { pass: false, reason: `refused: ${report.problem.slice(0, 160)}` };
-    const off = entry.scenario?.(JSON.parse(simulate.scenario || "{}") as Record<string, unknown>);
+    const off = entry.walk?.(report.report);
     if (off !== undefined) return { pass: false, reason: off };
   }
   const changed = after !== entry.context.graph;

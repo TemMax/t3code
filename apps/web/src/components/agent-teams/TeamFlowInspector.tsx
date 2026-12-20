@@ -1440,7 +1440,13 @@ function AgentPanel({
               selection={agent.modelSelection}
               hiddenModels="usable"
               {...(textOnly ? { drivers: TEAM_FLOW_EDITOR_DRIVERS } : {})}
-              onChange={(modelSelection) => edit({ modelSelection })}
+              onChange={(modelSelection) =>
+                edit(
+                  agent.lean !== undefined && !models.isClaude(modelSelection)
+                    ? { modelSelection, lean: undefined }
+                    : { modelSelection },
+                )
+              }
             />
           )}
         </div>

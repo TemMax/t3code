@@ -53,6 +53,7 @@ const draft = decodeFlow({
 const providers = [
   {
     instanceId: codex,
+    driver: "codex",
     models: [
       {
         slug: "gpt-5.5",
@@ -190,6 +191,13 @@ it("edits the pending preview, preserving unrelated work and refusing invalid or
     checkError(edit([{ op: "remove", path: "/agents/0/runtimeMode" }])).reason,
     "unsafe",
   );
+  // The level that drops the person's hooks and permission rules is theirs alone to set.
+  const project = checkError(edit([{ op: "add", path: "/agents/1/lean", value: "project" }]));
+  assert.strictEqual(project.reason, "unsafe");
+  assert.include(project.detail, "Only the person sets that level");
+  const idle = checkError(edit([{ op: "add", path: "/agents/1/lean", value: "tools" }]));
+  assert.strictEqual(idle.reason, "invalid-reply");
+  assert.include(idle.detail, "Only a Claude agent has a lean session");
 });
 
 it("rejects malformed, invalid and empty replies as recoverable", () => {

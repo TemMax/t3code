@@ -43,8 +43,9 @@ describe("gradeSample", () => {
     const lean = (index: number, value: string) =>
       patch({ op: "add", path: `/agents/${index}/lean`, value });
     expect(gradeSample(entry, answer("Lean reviewer.", "Lean.", lean(5, "tools"))).pass).toBe(true);
+    // The level that drops the person's hooks is theirs to set: the editor refuses it.
     expect(gradeSample(entry, answer("Lean.", "Lean.", lean(5, "project"))).reason).toContain(
-      "left both",
+      "refused",
     );
     expect(gradeSample(entry, answer("Lean builder.", "Lean.", lean(3, "tools"))).reason).toContain(
       "left both",
@@ -120,6 +121,13 @@ describe("a simulation", () => {
     expect(
       gradeSample(entry, simulating({ ...asked, returns: { "review>build": 4 } })).reason,
     ).toContain("refused");
+    // The log decides, not the parameters: a provider command starts no team at all.
+    expect(gradeSample(entry, simulating({ ...asked, request: "/help" })).reason).toBe(
+      "did not take the Large branch",
+    );
+    expect(
+      gradeSample(entry, { ...simulating({}), simulate: { scenario: "  ", graph: null } }).reason,
+    ).toBe("did not take the Large branch");
   });
 
   it("fails an ordinary edit that simulates", () => {
