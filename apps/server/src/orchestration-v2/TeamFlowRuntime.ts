@@ -23,6 +23,7 @@ import {
   type ThreadId,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
+  teamFlowAgentLeanSession,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -275,7 +276,10 @@ const make = Effect.gen(function* () {
         old !== undefined &&
         old.modelSelection.instanceId === agent.modelSelection.instanceId &&
         (old.workspace ?? "thread") === (agent.workspace ?? "thread") &&
-        old.subagents === agent.subagents
+        old.subagents === agent.subagents &&
+        // A lean session fixes its skills when the thread is created.
+        JSON.stringify(teamFlowAgentLeanSession(before.value.graph, old)) ===
+          JSON.stringify(teamFlowAgentLeanSession(graph, agent))
         ? [{ agentId: agent.id, threadId }]
         : [];
     });
@@ -902,6 +906,7 @@ const make = Effect.gen(function* () {
         runtimeMode: modeFor(thread, agent),
         workspace: place.workspace,
         subagents: agent.subagents === true,
+        leanSession: teamFlowAgentLeanSession(graph, agent),
       })
       .pipe(Effect.result);
     if (started._tag === "Failure") {

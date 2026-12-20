@@ -54,6 +54,8 @@ export function useDescribeChange(environmentId: EnvironmentId) {
         return gt({ context: "changed field of a team agent" })`subagents`;
       case "execution":
         return gt({ context: "changed field of a team agent" })`how it works`;
+      case "lean":
+        return gt({ context: "changed field of a team agent" })`session`;
       case "model":
         return gt({ context: "changed field of a team agent" })`model`;
       case "instructions":
@@ -230,6 +232,12 @@ function useChangeValue(environmentId: EnvironmentId) {
         return kinds.execution(isTextOnlyTeamFlowAgent(agent));
       case "skills":
         return agent.skills?.join(", ");
+      case "lean":
+        return agent.lean === "tools"
+          ? gt`Lean`
+          : agent.lean === "project"
+            ? gt`Lean, project settings only`
+            : gt`Full`;
       case "subagents":
         return agent.subagents ? gt`May start subagents` : gt`Starts no subagents`;
       case "origin":

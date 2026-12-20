@@ -27,6 +27,8 @@ import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import { SIMULATION_SCENARIO_FORMAT } from "./TeamFlowSimulationReport.ts";
+
 /** Who asks. Only a session a person signed in or paired may draft, as only they may publish. */
 export interface TeamFlowProposer {
   readonly person?: true;
@@ -312,6 +314,11 @@ function teamFlowProposalEscalations(
     ) {
       problems.push(`${label} would get a looser permission mode than any agent had.`);
     }
+    // The person's hooks and permission rules stop applying to the agent, so only they turn it on.
+    if (agent.lean === "project" && previous?.lean !== "project")
+      problems.push(
+        `${label} would stop following the person's hooks and permission rules (lean "project"). Only the person sets that level, under Session in the agent's settings; you may set lean "tools".`,
+      );
     const origin = agent.origin;
     if (origin !== undefined) {
       const kept = sameId?.origin !== undefined && sameOrigin(origin, sameId.origin);
@@ -349,6 +356,21 @@ function keepPositions(graph: TeamFlow, base: TeamFlow): TeamFlow {
           })),
         }),
   };
+}
+
+/**
+ * The team a `graph` text stands for against the draft, or its pending proposal, without the
+ * checks of a proposal: for a simulation, which runs nothing and reports what is not valid.
+ */
+export function decodeTeamFlowCandidate(
+  context: TeamFlowEditorContext,
+  raw: string,
+): TeamFlow | undefined {
+  const base = context.proposal ?? context.graph;
+  const decoded = decodeProposal(raw.trim(), base);
+  return decoded._tag === "Failure"
+    ? undefined
+    : restoreScripts(keepPositions(decoded.success, base), context.graph);
 }
 
 export type TeamFlowProposalCheck =
@@ -413,6 +435,29 @@ export function checkTeamFlowProposalReply(
     limits.maxRuntimeMode,
   );
   if (escalations.length > 0) return { ok: false, error: fail("unsafe", escalations.join(" ")) };
+  // Only the Claude driver has a lean session; elsewhere the setting would promise a saving and do nothing.
+  const earlierAgents = [...(context.proposal?.agents ?? []), ...context.graph.agents];
+  const idle = graph.agents.find((agent) => {
+    const driver = limits.providers.find(
+      (provider) => provider.instanceId === agent.modelSelection.instanceId,
+    )?.driver;
+    const previous = earlierAgents.findLast((candidate) => candidate.id === agent.id);
+    return (
+      agent.lean !== undefined &&
+      driver !== undefined &&
+      driver !== "claudeAgent" &&
+      (previous?.lean !== agent.lean ||
+        previous.modelSelection.instanceId !== agent.modelSelection.instanceId)
+    );
+  });
+  if (idle !== undefined)
+    return {
+      ok: false,
+      error: fail(
+        "invalid-reply",
+        `Agent "${idle.name}" has "lean" and a model that is not Claude. Only a Claude agent has a lean session: leave "lean" out, or keep the agent on a Claude model.`,
+      ),
+    };
   if (Equal.equals(graph, context.graph) || Equal.equals(graph, context.proposal))
     return { ok: true, proposal: { explanation, unchanged: true } };
   // An older editor would decode a text-only agent as a full one and save it that way.
@@ -429,7 +474,7 @@ export function checkTeamFlowProposalReply(
 
 const FORMAT = `A team is JSON:
 {"name", "description"?, "agents": [Agent], "entry": "<start step id>", "nodes": [Step], "edges": [Connection], "subflows"?: [{"id", "name", "entry", "nodes", "edges"}], "budget"?: {"tokens"}}
-Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?}
+Agent: {"id", "name", "modelSelection": {"instanceId", "model", "options"?}, "instructions"?, "runtimeMode"?, "skills"?, "workspace"?, "origin"?, "execution"?, "subagents"?, "lean"?}
 Step: {"id", "name", "kind", "agentId"?, "task"?, "context"?, "inputs"?, "sourceStepId"?, "subflowId"?, "fields"?: [{"name", "values"?, "description"?}], "skills"?, "workspaceFrom"?, "position"?: {"x", "y"}, "icon"?, "tone"?}
 Connection: {"from", "to", "kind", "when"?, "limit"?, "match"?}
 
@@ -447,6 +492,7 @@ Rules:
 - context: "thread" (sees the parent thread), "fresh" (a new session), "continue" (the session this agent used last in the run), "selected" (only the results of the earlier steps listed in "inputs"), "compact" (a new session that starts from a summary of the work of the step in "sourceStepId", which any agent may have run), "from-step" (goes on in the session of the step in "sourceStepId", an earlier step run by the same agent), "conversation" (the session this agent used last, earlier messages of the same parent thread included; use it for an agent that must remember the conversation; where there is none it sees the parent thread). Two "conversation" steps of one agent never run at the same time. Only steps with an agent have context, and only "compact" and "from-step" have a sourceStepId. Like inputs, a source step finishes on every route before this step.
 - execution: "full" or absent is an agent with the project, tools and skills. "text" only answers from the data its step hands it: no project, tools, skills, worktree or thread. A text agent's steps use "fresh", "selected" or "compact" context, never consult or delegate, and no step goes on in a text agent's session.
 - subagents: true lets the agent's steps start their own subagents, agent workflows and skills that use them, which a step otherwise may not. What those use is not counted in the run's limits. Not for a text agent.
+- lean: "tools" opens the agent's Claude sessions without the person's skills list, subagent types and MCP servers set up outside T3 Code; skills the agent or its steps name still load. "project" also leaves out their personal Claude settings, plugins and rules. Claude models only. Not for a text agent or one with subagents.
 - skills of a step replace its agent's skills for that step. workspaceFrom names an earlier full agent's step that always finishes before this one: the step works in that step's worktree, so it can test or fix what an "isolated" agent changed. Use it only for a full agent with "thread", "fresh", "selected" or "compact" context.
 - budget: after its steps used this many input and output tokens, the run pauses before more work; each Resume allows as many again. Providers that report no usage count nothing.
 - For "selected", list only results guaranteed to exist when this step starts. A join can read both parallel checks that always run. Exclude any result a router can skip on the way to this step.
@@ -464,13 +510,30 @@ How a run behaves:
 - An output step sees the request (unless "selected"), the conversation with "thread", and the results of the branch that ran. Without an agent it passes the joined results on with no model call. A step with several incoming "next" gets every result under its step's name.
 - A result passed between steps keeps at most ${TEAM_FLOW_TEXT_MAX_CHARS} characters; longer material belongs in a file the result names.`;
 
+const CHOOSING = `What each choice costs and when it pays. Use it to answer questions and to pick settings:
+- A full agent's session opens with the person's whole provider setup (skills list, MCP servers, subagent types, personal instructions) before it reads its task. That start is a large share of a short step, such as a router, a verdict or a check that runs again after each return, and a few percent of a long building step.
+- execution "text" is the cheapest agent: no session, only model calls on the data handed to the step. It fits a step whose task needs nothing but the request and earlier results: a router, a judge of a result, a summary, the final answer. It does not fit a step that must read files, run commands or check anything itself.
+- A router without an agent, a "match" on a connection and an output step without an agent cost no model call. Prefer them when the decision is already a field value or a word of the request.
+- lean "tools" keeps the project, the tools and the named skills, and cuts the start of every session the agent opens. It pays for a Claude agent whose steps are short or run again: a reviewer or verifier with a return, a router that must read the project. It gives little to an agent that does one long step. The agent gives up choosing a skill by itself (list what it needs in "skills"), MCP servers set up outside T3 Code, the project's own included, and starting subagents.
+- lean "project" saves only a little more than "tools" and turns off the person's own Claude settings: plugins and their skills, even named ones, personal instructions, hooks, permission rules and the environment variables set there. A hook or deny rule the person relies on for safety stops applying to that agent. "tools" leaves all of those in place.
+- subagents: true suits one step that must fan out inside itself, such as a wide search or a skill built on subagents. That work is not counted in the run's limits or budget and shows as one step. When the parts should be seen, counted or run on their own models, use parallel "next" branches or a "delegate" connection instead.
+- context: "selected" sends only the listed results and is the cheapest start for a full agent. "thread" adds the parent conversation, so it costs more as the thread grows. "continue", "from-step" and "conversation" go on in a session, which keeps growing. A lap after a return is sent the feedback and only the results that changed, not the ones it already has; when the step has to open a new session it is sent everything again. "compact" costs one more call for the summary and pays only after long work.
+- workspace "isolated" gives the agent its own worktree. Two agents that change files at the same time need it; a later step reaches those files with workspaceFrom.
+- budget pauses a run that loops or grows. Suggest it when the person worries about a runaway cost.`;
+
+const SIMULATING = `To see how the team would run, call this tool with action "simulate". It walks the graph with the scheduling, joins and limits of a real run and returns the whole log: every step that would start, each branch, call and send-back with its count, where the person is asked, and how the run ends. Nothing runs: no model, script or approval is real, so it shows routing and limits, not how good an answer would be.
+- Without \`graph\` it walks what the canvas holds: the pending proposal when there is one, otherwise the draft. With \`graph\`, in the form a proposal takes, it walks that team and proposes nothing: use it to check a change to routes, returns, limits or conditions before you propose it.
+- ${SIMULATION_SCENARIO_FORMAT}
+- One scenario is one path. The log says for each step whether it opens a session or goes on in one used before, and stops where a real run would refuse to start a step in a session that did other work since. Simulate when the person asks, and once per path that matters when a question is about what happens: the usual path, each branch, a loop that reaches its limit. The result lists what a scenario can set in this team. Tell the person what the log showed, not only that you simulated.
+- The person has a Simulate panel of their own in the editor. You do not see what they chose there; ask for the scenario when they refer to it.`;
+
 const MODEL_RULE =
   '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
-- Set an agent's "subagents" or the team's "budget" only when the person asks for it.
+- Set an agent's "subagents", "lean" or the team's "budget" when the person asks for it or for what it gives: a cheaper run, helpers inside a step, a cap on spending. Say in your answer what the agent gives up. Otherwise leave them as they are, and name the one that would help when it bears on the question. Never set lean "project": it takes the person's hooks and permission rules away from the agent, so they choose it themselves, under Session in the agent's settings. When they ask for it, set nothing and tell them where it is and what stops applying.
 - When a later step depends on a short judgement, prefer a field with "values" and a match over a label an agent must interpret.
-- Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
+- Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked, or when the person asks for a cheaper run and every step of that agent needs only the data handed to it; say that only they can make it full again.
 - Keep each script step as it is, with the same id, task, inputs and connections, and leave out its "script" field. Never add, copy, move or reconnect a script step, and never add a subflow step that runs a subflow with a script in it. You may rename or remove one. When the person asks for a new script, explain that they add it in the editor.
 - Several steps can share one agent. When asked to change one step's model or instructions, give that step a new agent copied from the shared one, with "origin": {"kind": "copy", "agentId": "<shared agent id>"}, and leave the other steps on the shared agent. Change the shared agent only when the person asks to change it everywhere.
 - Keep the ids, names and positions of steps you do not change. Place new steps near the steps they connect to.
@@ -555,7 +618,9 @@ export function buildTeamFlowEditorBrief(
     "The draft of one T3 Code agent team: a graph of steps that coding agents run when a person sends a message in a thread. The person sees it on a canvas beside this chat. Nothing you propose is saved or run: it is drawn on the canvas, and only the person applies and publishes it.",
     'To propose a change, call this tool with action "propose", a one-sentence `summary` of the difference, and `graph`.',
     editInstructions(base, context.proposal !== undefined),
+    SIMULATING,
     FORMAT,
+    CHOOSING,
     EDITOR_POLICY,
     ...((context.models ?? []).length === 0
       ? []

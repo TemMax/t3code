@@ -275,6 +275,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * that needs it.
    */
   teamFlowControl: Schema.optionalKey(Schema.Boolean),
+  /** Keeps team format 4 and opens a lean agent's sessions lean. Where absent, refuse to save or import a lean agent. */
+  teamFlowLean: Schema.optionalKey(Schema.Boolean),
   teamFlowMigration: Schema.optionalKey(Schema.Boolean),
   /** Serves `teamFlows.editor*`: the team editor's chat is a thread. Where absent, it has no chat. */
   teamFlowEditorChat: Schema.optionalKey(Schema.Boolean),

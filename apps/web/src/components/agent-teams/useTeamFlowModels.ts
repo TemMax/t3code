@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isTextOnlyTeamFlowAgent,
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT_VERSION,
   ProviderDriverKind,
@@ -39,6 +40,7 @@ export function useTeamFlowExecutionSupported(environmentId: EnvironmentId): boo
 export function useTeamFlowFormat(environmentId: EnvironmentId): number {
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
     .capabilities;
+  if (capabilities?.teamFlowLean === true) return TEAM_FLOW_FILE_LEAN_FORMAT_VERSION;
   if (capabilities?.teamFlowControl === true) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
   return capabilities?.teamFlowExecution === true
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
@@ -72,6 +74,10 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
     return entry !== undefined && TEAM_FLOW_EDITOR_DRIVERS.includes(entry.driverKind);
   };
+  /** Whether the model runs on the Claude driver, the only one with a lean session. */
+  const isClaude = (selection: ModelSelection) =>
+    entries.find((candidate) => candidate.instanceId === selection.instanceId)?.driverKind ===
+    "claudeAgent";
   /** Text-only agents on a provider that can't answer without tools, which publishing refuses. */
   const textUnsupportedAgents = (graph: TeamFlow) =>
     graph.agents.filter(
@@ -94,6 +100,7 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
     describe,
     unavailableAgents,
     textCapable,
+    isClaude,
     textUnsupportedAgents,
     defaultModel,
     matchHint,

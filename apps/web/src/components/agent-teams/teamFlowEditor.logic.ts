@@ -14,6 +14,7 @@ import {
   teamFlowReliableInputs,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { teamFlowEdgeKey } from "@t3tools/shared/teamFlowSimulation";
 import * as Equal from "effect/Equal";
 
 /** The graph the canvas shows: the team's own steps, or one subflow's. */
@@ -811,6 +812,7 @@ export function makeAgentTextOnly(graph: TeamFlow, agentId: string): TeamFlow {
     execution: "text",
     skills: undefined,
     subagents: undefined,
+    lean: undefined,
     ...(effects.leavesWorktree ? { workspace: undefined } : {}),
   });
   for (const use of agentUses(next, agentId))
@@ -856,7 +858,8 @@ export type AgentField =
   | "workspace"
   | "origin"
   | "execution"
-  | "subagents";
+  | "subagents"
+  | "lean";
 export type EdgeField = "kind" | "when" | "limit" | "match";
 
 export type TeamFlowChange =
@@ -929,10 +932,11 @@ function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] 
   // Absent and "full" both run a full agent, so only a real change of mode is one.
   if (isTextOnlyTeamFlowAgent(before) !== isTextOnlyTeamFlowAgent(after)) fields.push("execution");
   if (before.subagents !== after.subagents) fields.push("subagents");
+  if (before.lean !== after.lean) fields.push("lean");
   return fields;
 }
 
-const edgeKey = (edge: TeamFlowEdge) => `${edge.kind}:${edge.from}>${edge.to}`;
+const edgeKey = teamFlowEdgeKey;
 const endpoints = (edge: TeamFlowEdge) => `${edge.from}>${edge.to}`;
 
 // Different connection types can share endpoints. Pair a type change only when unambiguous.

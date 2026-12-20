@@ -76,6 +76,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlow,
@@ -90,6 +91,7 @@ import {
   TeamFlowStepProgress,
   TeamFlowStepStatus,
   TeamFlowUsage,
+  ThreadLeanSession,
   teamFlowFormatVersion,
 } from "./teamFlow.ts";
 import {
@@ -756,6 +758,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Set at creation for a team flow step whose agent runs lean; read by the Claude adapter. */
+  leanSession: Schema.optional(ThreadLeanSession),
   /** `auto`, `solo`, or the id of one of the environment's `agentTeams`. Absent reads as `auto`. */
   agentTeamId: Schema.optional(ThreadAgentTeamId),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -1193,6 +1197,7 @@ const TeamFlowRunStateInLaterFormat = Schema.Struct({
   format: Schema.Literals([
     TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
     TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+    TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   ]),
   state: OrchestrationV2TeamFlowRunState,
 });
@@ -1210,8 +1215,13 @@ function teamFlowRunFormat(state: OrchestrationV2TeamFlowRunState) {
         (text) => text !== undefined && text.length > EARLIER_TEXT_MAX_CHARS,
       ),
   );
-  if (beyondEarlier) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
-  if (state.graph !== undefined) return teamFlowFormatVersion(state.graph);
+  const graphFormat =
+    state.graph === undefined ? TEAM_FLOW_FILE_FORMAT_VERSION : teamFlowFormatVersion(state.graph);
+  if (beyondEarlier)
+    return graphFormat === TEAM_FLOW_FILE_LEAN_FORMAT_VERSION
+      ? graphFormat
+      : TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
+  if (state.graph !== undefined) return graphFormat;
   return state.steps.some((step) => step.kind === "script")
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
     : TEAM_FLOW_FILE_FORMAT_VERSION;
@@ -4341,6 +4351,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    leanSession: Schema.optional(ThreadLeanSession),
     agentTeamId: Schema.optional(ThreadAgentTeamId),
     /** The group the new thread starts in. Ignored while Thread groups is off. */
     group: Schema.optional(ThreadGroup),

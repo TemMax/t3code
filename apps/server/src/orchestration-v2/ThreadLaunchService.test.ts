@@ -1222,6 +1222,29 @@ it.effect("renames a temporary branch with a configured prefix when generation s
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("creates the thread with the lean session it was launched with", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const lean = { level: "project" as const, skills: ["review"] };
+    const leanLaunch = yield* launches.launch({
+      ...launchInput({ command: "command:lean", thread: "thread:lean" }),
+      leanSession: lean,
+    });
+    const plainLaunch = yield* launches.launch(
+      launchInput({ command: "command:not-lean", thread: "thread:not-lean" }),
+    );
+    assert.deepEqual(
+      (yield* threads.getThreadProjection(leanLaunch.threadId)).thread.leanSession,
+      lean,
+    );
+    assert.isUndefined(
+      (yield* threads.getThreadProjection(plainLaunch.threadId)).thread.leanSession,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
 function scheduledTaskInput(id: string, targetProjectId: ProjectId) {
   return {
     id: ScheduledTaskId.make(id),

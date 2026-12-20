@@ -7,6 +7,7 @@ import { OrchestrationV2RunJson, OrchestrationV2TeamFlowRunState } from "./orche
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+  TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT,
   TEAM_FLOW_FILE_FORMAT_VERSION,
@@ -26,6 +27,7 @@ import {
   isReservedAgentTeamId,
   parseTeamFlowPick,
   resolveThreadAgentTeamChoice,
+  teamFlowAgentLeanSession,
   teamFlowFormatVersion,
   teamFlowPick,
   teamFlowReadableAt,
@@ -871,7 +873,7 @@ describe("portable files", () => {
       ok: false,
       missingAgentIds: ["lead", "dev", "adv", "rev"],
     });
-    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 4 }))).toThrow();
+    expect(() => decodeFile(JSON.stringify({ ...file, formatVersion: 5 }))).toThrow();
     expect(() => decodeFile(JSON.stringify({ ...file, format: "other" }))).toThrow();
   });
 });
@@ -1196,6 +1198,95 @@ describe("the control format", () => {
     },
   };
 
+  it("refuses a lean agent that may start subagents", () => {
+    const graph = starter();
+    const withAgent = (change: Partial<TeamFlow["agents"][number]>): TeamFlow => ({
+      ...graph,
+      agents: graph.agents.map((agent) => (agent.id === "dev" ? { ...agent, ...change } : agent)),
+    });
+    expect(validateTeamFlow(withAgent({ lean: "tools", subagents: true }))).toContainEqual(
+      expect.objectContaining({
+        code: "agent",
+        path: "agents.dev",
+        message: "A lean session cannot start subagents.",
+      }),
+    );
+    expect(validateTeamFlow(withAgent({ lean: "tools" }))).toEqual([]);
+  });
+
+  it("refuses a lean text-only agent", () => {
+    const graph = execution();
+    const withAgent = (change: Partial<TeamFlow["agents"][number]>): TeamFlow => ({
+      ...graph,
+      agents: graph.agents.map((agent) =>
+        agent.id === "writer" ? { ...agent, ...change } : agent,
+      ),
+    });
+    expect(validateTeamFlow(withAgent({ lean: "tools" }))).toContainEqual(
+      expect.objectContaining({
+        code: "agent",
+        path: "agents.writer",
+        message: "A text-only agent has no session to make lean.",
+      }),
+    );
+    expect(validateTeamFlow(withAgent({}))).toEqual([]);
+  });
+
+  it("gathers the skills a lean session keeps", () => {
+    const graph = starter();
+    const withSkills = (id: string, skills: ReadonlyArray<string>) => (node: TeamFlowNode) =>
+      node.id === id ? { ...node, skills } : node;
+    const flow: TeamFlow = {
+      ...graph,
+      agents: graph.agents.map((agent) =>
+        agent.id === "dev" ? { ...agent, skills: ["a", "b"], lean: "project" as const } : agent,
+      ),
+      nodes: graph.nodes
+        .map(withSkills("build", ["b", "c"]))
+        .map(withSkills("test", ["d"]))
+        .map(withSkills("consult", ["x"])),
+    };
+    const dev = flow.agents.find((agent) => agent.id === "dev")!;
+    expect(teamFlowAgentLeanSession(flow, dev)).toEqual({
+      level: "project",
+      skills: ["a", "b", "c", "d"],
+    });
+    const nested: TeamFlow = {
+      ...flow,
+      subflows: [
+        {
+          id: "checks",
+          name: "Checks",
+          entry: "build",
+          nodes: [{ ...flow.nodes.find((node) => node.id === "build")!, skills: ["e"] }],
+          edges: [],
+        },
+      ],
+    };
+    expect(teamFlowAgentLeanSession(nested, dev)?.skills).toEqual(["a", "b", "c", "d", "e"]);
+    const { lean: _lean, ...plain } = dev;
+    expect(teamFlowAgentLeanSession(flow, plain)).toBeUndefined();
+    expect(teamFlowAgentLeanSession(flow, { ...dev, execution: "text" })).toBeUndefined();
+  });
+
+  it("carries a lean agent through a file of its own format, which a format 3 reader refuses", () => {
+    const graph: TeamFlow = {
+      ...starter(),
+      agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
+    };
+    expect(teamFlowReadableAt(graph, TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION)).toBe(false);
+    expect(teamFlowReadableAt(graph, TEAM_FLOW_FILE_LEAN_FORMAT_VERSION)).toBe(true);
+    const file = decodeFile(encodeFile(exportTeamFlowFile(graph)));
+    expect(file.formatVersion).toBe(TEAM_FLOW_FILE_LEAN_FORMAT_VERSION);
+    const imported = importTeamFlowFile(
+      file,
+      Object.fromEntries(graph.agents.map((agent) => [agent.id, chosen])),
+    );
+    expect(imported.ok && imported.graph.agents.map((agent) => agent.lean)).toEqual(
+      graph.agents.map(() => "tools"),
+    );
+  });
+
   it.each(Object.entries(uses))(
     "carries %s through a file, and an older reader refuses it",
     (_, graph) => {
@@ -1291,6 +1382,19 @@ describe("readers of the first format", () => {
     expect(decodeOldRun(raw).teamFlowRun).toMatchObject({ status: "paused", steps: [], edges: [] });
     expect(decodeOldRun(raw).teamFlowRun).not.toHaveProperty("pendingStops");
     expect(decodeStored(raw).teamFlowRun).toEqual(state);
+
+    // A long step text alone needs format 3, but a lean agent in the graph still needs format 4.
+    const lean: OrchestrationV2TeamFlowRunState = {
+      ...state,
+      graph: {
+        ...starter(),
+        agents: starter().agents.map((agent) => ({ ...agent, lean: "tools" as const })),
+      },
+      steps: [{ ...state.steps[0]!, nodeId: "build", kind: "agent", result: "x".repeat(9_000) }],
+    };
+    const leanRaw = JSON.parse(JSON.stringify(encodeStored({ teamFlowRun: lean })));
+    expect(leanRaw.teamFlowRun.executionRun.format).toBe(TEAM_FLOW_FILE_LEAN_FORMAT_VERSION);
+    expect(decodeStored(leanRaw).teamFlowRun).toEqual(lean);
   });
 
   it("lets a client name its format to new servers and still reach older ones", () => {

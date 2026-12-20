@@ -119,6 +119,9 @@ export type TeamFlowTone = typeof TeamFlowTone.Type;
 export const TeamFlowAgentExecution = Schema.Literals(["full", "text"]);
 export type TeamFlowAgentExecution = typeof TeamFlowAgentExecution.Type;
 
+export const TeamFlowAgentLean = Schema.Literals(["tools", "project"]);
+export type TeamFlowAgentLean = typeof TeamFlowAgentLean.Type;
+
 const SCRIPT_PATH_MAX_CHARS = 240;
 const SCRIPT_ARG_MAX_CHARS = 500;
 const SCRIPT_MAX_ARGS = 16;
@@ -216,6 +219,8 @@ export const TeamFlowAgent = Schema.Struct({
   execution: Schema.optionalKey(TeamFlowAgentExecution),
   /** Its steps may start subagents and other threads, within the step thread's own mode. */
   subagents: Schema.optionalKey(Schema.Literal(true)),
+  /** Its Claude sessions open without the user's skills list, outside MCP servers and subagent types; "project" also leaves out user-level settings. */
+  lean: Schema.optionalKey(TeamFlowAgentLean),
 });
 export type TeamFlowAgent = typeof TeamFlowAgent.Type;
 
@@ -556,6 +561,24 @@ const BOUNDED_KINDS: ReadonlySet<TeamFlowEdgeKind> = new Set(["return", "consult
 /** Whether `agent` runs only as a tool-free text answer. */
 export const isTextOnlyTeamFlowAgent = (agent: Pick<TeamFlowAgent, "execution"> | undefined) =>
   agent?.execution === "text";
+
+export const ThreadLeanSession = Schema.Struct({
+  level: TeamFlowAgentLean,
+  skills: Schema.Array(Schema.String),
+});
+export type ThreadLeanSession = typeof ThreadLeanSession.Type;
+
+export const teamFlowAgentLeanSession = (
+  graph: TeamFlow,
+  agent: TeamFlowAgent,
+): ThreadLeanSession | undefined => {
+  if (agent.lean === undefined || isTextOnlyTeamFlowAgent(agent)) return undefined;
+  const skills = new Set(agent.skills);
+  for (const scope of [graph, ...(graph.subflows ?? [])])
+    for (const node of scope.nodes)
+      if (node.agentId === agent.id) for (const skill of node.skills ?? []) skills.add(skill);
+  return { level: agent.lean, skills: [...skills].sort() };
+};
 
 /** Contexts that read a session or the parent thread, which a text-only agent does not have. */
 const SESSION_CONTEXTS: ReadonlySet<TeamFlowContext> = new Set([
@@ -1005,6 +1028,18 @@ export function validateTeamFlow(graph: TeamFlow): ReadonlyArray<TeamFlowIssue> 
           message: "A text-only agent has no tools, so it cannot start subagents.",
         });
     }
+    if (agent.lean !== undefined && agent.subagents === true)
+      issues.push({
+        code: "agent",
+        path: `agents.${agent.id}`,
+        message: "A lean session cannot start subagents.",
+      });
+    if (agent.lean !== undefined && agent.execution === "text")
+      issues.push({
+        code: "agent",
+        path: `agents.${agent.id}`,
+        message: "A text-only agent has no session to make lean.",
+      });
   }
   const subflows = graph.subflows ?? [];
   const subflowIds = new Set<string>();
@@ -1102,6 +1137,8 @@ export const TEAM_FLOW_FILE_FORMAT_VERSION = 1;
 export const TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION = 2;
 /** The version of a file that uses any field added since: an older reader would drop it. */
 export const TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION = 3;
+/** The version of a file with a lean agent. Readers of version 3 would drop `lean` and run the agent full. */
+export const TEAM_FLOW_FILE_LEAN_FORMAT_VERSION = 4;
 
 const PortableOptionValue = Schema.Union([
   Schema.Boolean,
@@ -1132,6 +1169,7 @@ export const TeamFlowPortableAgent = Schema.Struct({
   workspace: Schema.optionalKey(TeamFlowWorkspace),
   execution: Schema.optionalKey(TeamFlowAgentExecution),
   subagents: TeamFlowAgent.fields.subagents,
+  lean: TeamFlowAgent.fields.lean,
 });
 export type TeamFlowPortableAgent = typeof TeamFlowPortableAgent.Type;
 
@@ -1141,6 +1179,7 @@ export const TeamFlowFile = Schema.Struct({
     TEAM_FLOW_FILE_FORMAT_VERSION,
     TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
     TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
+    TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   ]),
   flow: Schema.Struct({
     ...TeamFlow.fields,
@@ -1234,7 +1273,7 @@ export function teamFlowUsesExecution(
 }
 
 type FormatGraph = Pick<TeamFlow, "nodes" | "edges" | "subflows" | "budget"> & {
-  readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution" | "subagents">>;
+  readonly agents: ReadonlyArray<Pick<TeamFlowAgent, "execution" | "subagents" | "lean">>;
 };
 
 /** Whether a graph uses a field of the control format, which `teamFlowControl` servers keep. */
@@ -1263,6 +1302,8 @@ function teamFlowUsesControl(graph: FormatGraph): boolean {
 
 /** The oldest format that carries everything the graph uses. */
 export function teamFlowFormatVersion(graph: FormatGraph): TeamFlowFile["formatVersion"] {
+  if (graph.agents.some((agent) => agent.lean !== undefined))
+    return TEAM_FLOW_FILE_LEAN_FORMAT_VERSION;
   if (teamFlowUsesControl(graph)) return TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION;
   return teamFlowUsesExecution(graph)
     ? TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION
@@ -1320,6 +1361,7 @@ export function exportTeamFlowFile(graph: TeamFlow): TeamFlowFile {
           ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
           ...(agent.execution === undefined ? {} : { execution: agent.execution }),
           ...(agent.subagents === undefined ? {} : { subagents: agent.subagents }),
+          ...(agent.lean === undefined ? {} : { lean: agent.lean }),
         };
       }),
       ...pickSteps(graph),
@@ -1359,6 +1401,7 @@ export function importTeamFlowFile(
       ...(agent.workspace === undefined ? {} : { workspace: agent.workspace }),
       ...(agent.execution === undefined ? {} : { execution: agent.execution }),
       ...(agent.subagents === undefined ? {} : { subagents: agent.subagents }),
+      ...(agent.lean === undefined ? {} : { lean: agent.lean }),
     })),
   };
   return { ok: true, graph, issues: validateTeamFlow(graph) };
@@ -1501,7 +1544,7 @@ export const TeamFlowHistoryResult = Schema.Struct({
 export type TeamFlowHistoryResult = typeof TeamFlowHistoryResult.Type;
 
 /**
- * The newest team format the client keeps whole (`TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION` for one
+ * The newest team format the client keeps whole (`TEAM_FLOW_FILE_LEAN_FORMAT_VERSION` for one
  * that knows every field here). Older clients send none, so the
  * server refuses them a team that needs a later format (`forbidden`) instead of letting them drop
  * fields; servers that predate this field ignore it.

@@ -19,9 +19,10 @@ export const editorChatsOnly = (): boolean => {
 
 const TeamDraftTool = Tool.make("t3_team_draft", {
   description:
-    "The agent team draft open in the team editor beside this chat. read: the draft as it stands now, what the person selected, and the format and rules of a change; read it before answering about the team and again before each change, since the person edits it too. propose: draw a change on the canvas for the person to apply or reject, with `summary` (one sentence on what differs) and `graph` (a JSON Patch array against the draft, or a whole team, as JSON text). Nothing is saved or run. A refusal says what did not fit: fix it and propose again.",
+    "The agent team draft open in the team editor beside this chat. read: the draft as it stands now, what the person selected, and the format and rules of a change; read it before answering about the team and again before each change, since the person edits it too. propose: draw a change on the canvas for the person to apply or reject, with `summary` (one sentence on what differs) and `graph` (a JSON Patch array against the draft, or a whole team, as JSON text). simulate: walk the team on the canvas, or the one a `graph` stands for, as a run would, and get the log of every step, branch, send-back and limit; `scenario` (JSON text, its form is in what read returns) picks the path. Nothing is saved or run. A refusal says what did not fit: fix it and call again.",
   parameters: Schema.Struct({
-    action: Schema.Literals(["read", "propose"]),
+    action: Schema.Literals(["read", "propose", "simulate"]),
+    scenario: Schema.optional(Schema.String.check(Schema.isMaxLength(8000))),
     summary: Schema.optional(
       Schema.String.check(Schema.isMaxLength(TEAM_FLOW_PROPOSAL_LIMITS.explanationChars)),
     ),

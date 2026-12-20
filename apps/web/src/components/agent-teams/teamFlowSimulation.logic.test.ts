@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   addStep,
+  diffTeamFlows,
   makeAgentTextOnly,
   removeStep,
   stepsBefore,
@@ -22,7 +23,7 @@ import {
   simulateTeamFlow,
   simulationChoices,
   simulationFields,
-} from "./teamFlowSimulation.logic";
+} from "@t3tools/shared/teamFlowSimulation";
 
 const isProgress = Schema.is(TeamFlowProgress);
 const now = "2026-12-15T00:00:00.000Z";
@@ -393,6 +394,26 @@ describe("team simulation", () => {
       ["completed", "end"],
     ]);
     expect(returning(3).some((event) => event.kind === "exhausted")).toBe(true);
+    // Of two returns with one condition the run takes the first, and the log names that one.
+    const twoWays = simulateTeamFlow(
+      {
+        ...team,
+        edges: [
+          ...team.edges,
+          {
+            kind: "return",
+            from: "review",
+            to: "size",
+            limit: 2,
+            match: { field: "verdict", equals: "fail" },
+          },
+        ],
+      },
+      { ...EMPTY_SCENARIO, returns: { "return:review>size": 1 } },
+      {},
+      now,
+    );
+    expect(twoWays.find((event) => event.kind === "return")?.nodeIds).toEqual(["review", "build"]);
     expect(
       simulateTeamFlow(team, EMPTY_SCENARIO, {}, now).some((event) =>
         event.nodeIds.includes("docs"),
@@ -419,5 +440,10 @@ describe("team simulation", () => {
     });
     expect(validateTeamFlow(tooled)).toEqual([]);
     expect(validateTeamFlow(makeAgentTextOnly(tooled, "builder"))).toEqual([]);
+
+    // A lean level drops the person's hooks: the comparison shows it, and text-only clears it.
+    const lean = updateAgent(team, "builder", { lean: "project" });
+    expect(diffTeamFlows(team, lean)).toMatchObject([{ type: "agent", fields: ["lean"] }]);
+    expect(validateTeamFlow(makeAgentTextOnly(lean, "builder"))).toEqual([]);
   });
 });

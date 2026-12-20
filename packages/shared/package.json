@@ -40,6 +40,10 @@
       "types": "./src/teamFlowRuntime.ts",
       "import": "./src/teamFlowRuntime.ts"
     },
+    "./teamFlowSimulation": {
+      "types": "./src/teamFlowSimulation.ts",
+      "import": "./src/teamFlowSimulation.ts"
+    },
     "./delimitedPreview": {
       "types": "./src/delimitedPreview.ts",
       "import": "./src/delimitedPreview.ts"

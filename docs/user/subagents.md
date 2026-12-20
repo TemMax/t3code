@@ -132,6 +132,8 @@ Text-only calls and **Compact** summaries run in an empty folder. Claude skips y
 
 Select **May start subagents and other threads** to let a full agent hand out work on its own, for example to run a skill that uses subagents. They work within the agent's permissions. What they use doesn't count toward the team's limits or token budget.
 
+Choose **Lean** under **Session** for a Claude agent that only reviews, routes or plans. Its sessions open without your skills list, subagent types and MCP servers set up outside T3 Code, so every step it does costs fewer tokens. Skills the agent or its steps name still load. **Lean, project settings only** also leaves out your personal Claude settings: plugins, rules, hooks, permission rules and environment variables set there. Only skills that live in the project load, and a hook or deny rule you rely on for safety no longer applies to that agent. A lean agent can't start subagents. The editor's chat can turn on **Lean** for you, and leaves **Lean, project settings only** for you to choose. The saving is a fixed part of each session's start: large for a short step that runs often, such as a review after each send-back, and a few percent of one long step.
+
 A step uses its agent's skills. To load others for one step, choose **Only for this step** under its skills. An empty list means no skills.
 
 A step can also work in the worktree of an earlier step. Choose that step under where this one works, for example to let a reviewer run the tests on the builder's uncommitted changes. Both steps see and change the same files. If that worktree is gone when the step starts, the run stops and names the step.
@@ -214,6 +216,8 @@ An agent can run several steps. Editing it changes every step it runs. To change
 The side panel's **Chat** is a full chat with an agent, like any thread. Pick the project it works in and choose **Start chat**. The agent can read that project, search the web, open links and use skills and MCP servers, on any provider and model you choose in the message box. It has no team menu and always works on **Auto**. It also reads the draft you are editing and can propose changes to it.
 
 Discuss the team in plain words, such as "add a second review", "use another model for this step" or "build a team around this skill". Select a step, agent or connection to ask about it.
+
+The agent can also simulate the team, or a change before it proposes it. Ask "what happens when the review fails three times?" and it walks that path and reads the whole log: each step that would start, each branch and send-back, and where a limit stops the run. Like **Simulate**, this runs no model. It doesn't see the choices you make in the **Simulate** panel.
 
 When the agent proposes changes, choose **Before** for the current draft or **After** for the proposal. The comparison above the canvas highlights the words that changed, even when every step stays in place. Select a change in the proposal to see it on the canvas. Further requests build on the proposal.
 
