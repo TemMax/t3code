@@ -465,13 +465,24 @@ How a run behaves:
 - An output step sees the request (unless "selected"), the conversation with "thread", and the results of the branch that ran. Without an agent it passes the joined results on with no model call. A step with several incoming "next" gets every result under its step's name.
 - A result passed between steps keeps at most ${TEAM_FLOW_TEXT_MAX_CHARS} characters; longer material belongs in a file the result names.`;
 
+const CHOOSING = `What each choice costs and when it pays. Use it to answer questions and to pick settings:
+- A full agent's session opens with the person's whole provider setup (skills list, MCP servers, subagent types, personal instructions) before it reads its task. That start is a large share of a short step, such as a router, a verdict or a check that runs again after each return, and a few percent of a long building step.
+- execution "text" is the cheapest agent: no session, only model calls on the data handed to the step. It fits a step whose task needs nothing but the request and earlier results: a router, a judge of a result, a summary, the final answer. It does not fit a step that must read files, run commands or check anything itself.
+- A router without an agent, a "match" on a connection and an output step without an agent cost no model call. Prefer them when the decision is already a field value or a word of the request.
+- lean "tools" keeps the project, the tools and the named skills, and cuts the start of every session the agent opens. In one measurement a review step cost about a tenth less with the same findings. It pays for a Claude agent whose steps are short or run again: a reviewer or verifier with a return, a router that must read the project. It gives little to an agent that does one long step. The agent gives up choosing a skill by itself (list what it needs in "skills"), MCP servers set up outside T3 Code, the project's own included, and starting subagents.
+- lean "project" saves only a little more than "tools" and turns off everything personal: plugins and their skills, even named ones, personal instructions, hooks, permission rules and environment variables. A hook or deny rule the person relies on for safety stops applying to that agent. "tools" leaves all of those in place.
+- subagents: true suits one step that must fan out inside itself, such as a wide search or a skill built on subagents. That work is not counted in the run's limits or budget and shows as one step. When the parts should be seen, counted or run on their own models, use parallel "next" branches or a "delegate" connection instead.
+- context: "selected" sends only the listed results and is the cheapest start for a full agent. "thread" adds the parent conversation, so it costs more as the thread grows. "continue", "from-step" and "conversation" go on in a session: a lap after a return reads nothing again, and the session keeps growing. "compact" costs one more call for the summary and pays only after long work.
+- workspace "isolated" gives the agent its own worktree. Two agents that change files at the same time need it; a later step reaches those files with workspaceFrom.
+- budget pauses a run that loops or grows. Suggest it when the person worries about a runaway cost.`;
+
 const MODEL_RULE =
   '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
 const SHARED_POLICY = `- Never loosen an agent's runtimeMode, never remove a runtimeMode an agent has, never move an agent from "isolated" to "thread", and never tie an agent to another team. These need the person's own edit.
-- Set an agent's "subagents", "lean" or the team's "budget" only when the person asks for it.
+- Set an agent's "subagents", "lean" or the team's "budget" when the person asks for it or for what it gives: a cheaper run, helpers inside a step, a cap on spending. Say in your answer what the agent gives up. Otherwise leave them as they are, and name the one that would help when it bears on the question. Set lean "project" only when the person asks for that level by name.
 - When a later step depends on a short judgement, prefer a field with "values" and a match over a label an agent must interpret.
-- Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked.
+- Never turn a "text" agent into a full one, and never give a step that runs a "text" agent a full agent instead. You may make a full agent "text" when asked, or when the person asks for a cheaper run and every step of that agent needs only the data handed to it; say that only they can make it full again.
 - Keep each script step as it is, with the same id, task, inputs and connections, and leave out its "script" field. Never add, copy, move or reconnect a script step, and never add a subflow step that runs a subflow with a script in it. You may rename or remove one. When the person asks for a new script, explain that they add it in the editor.
 - Several steps can share one agent. When asked to change one step's model or instructions, give that step a new agent copied from the shared one, with "origin": {"kind": "copy", "agentId": "<shared agent id>"}, and leave the other steps on the shared agent. Change the shared agent only when the person asks to change it everywhere.
 - Keep the ids, names and positions of steps you do not change. Place new steps near the steps they connect to.
@@ -557,6 +568,7 @@ export function buildTeamFlowEditorBrief(
     'To propose a change, call this tool with action "propose", a one-sentence `summary` of the difference, and `graph`.',
     editInstructions(base, context.proposal !== undefined),
     FORMAT,
+    CHOOSING,
     EDITOR_POLICY,
     ...((context.models ?? []).length === 0
       ? []
