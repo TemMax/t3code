@@ -154,7 +154,8 @@ const readsRequest = (step: OrchestrationV2TeamFlowStep, node: TeamFlowNode) =>
 
 /**
  * Whether the prompt of a step's turn in `thread`, a new one when undefined, carries the user's
- * message. A session that got it from an earlier step of this run does not again.
+ * message. A session that got it from an earlier step of this run does not again. Only a step
+ * that finished its turn counts: one that failed or was stopped may never have sent it.
  */
 export const teamFlowPromptHasRequest = (
   graph: TeamFlow,
@@ -168,7 +169,12 @@ export const teamFlowPromptHasRequest = (
   if (step.threadId === thread && step.resume !== undefined) return false;
   return !state.steps.some((other) => {
     const before = other.threadId === thread ? teamFlowNodeOf(graph, other) : undefined;
-    return other.key !== step.key && before !== undefined && readsRequest(other, before);
+    return (
+      other.key !== step.key &&
+      (other.status === "completed" || other.status === "exhausted") &&
+      before !== undefined &&
+      readsRequest(other, before)
+    );
   });
 };
 
