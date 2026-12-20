@@ -14,8 +14,10 @@ import { opensWithSlashCommand } from "./composerTrigger.ts";
 import {
   applyTeamFlowInput,
   teamFlowAccepted,
+  teamFlowNodeOf,
   teamFlowProgress,
   teamFlowScope,
+  teamFlowSourceStep,
   teamFlowStepExecution,
   teamFlowStepsExecuting,
   teamFlowStepsRunning,
@@ -67,6 +69,7 @@ export type SimulationEventKind =
   | "rejected"
   | "completed"
   | "stuck"
+  | "refused"
   | "limit";
 
 export interface SimulationEvent {
@@ -74,6 +77,18 @@ export interface SimulationEvent {
   readonly seq: number;
   readonly kind: SimulationEventKind;
   readonly nodeIds: ReadonlyArray<string>;
+  /**
+   * For each of `nodeIds`, the subflow steps it runs under, outermost first. Two runs of one
+   * subflow share its step ids and differ only here.
+   */
+  readonly paths?: ReadonlyArray<ReadonlyArray<string>>;
+  /**
+   * For `run`, for each of `nodeIds`: whether the step opens a session, goes on in one an earlier
+   * step used, or has none (a step without tools, a script).
+   */
+  readonly sessions?: ReadonlyArray<"new" | "earlier" | "none">;
+  /** For `refused`: why a real run would stop at this step. */
+  readonly reason?: string;
   /** For `call` and `return`: the connection taken, and how often it was by then. */
   readonly edge?: TeamFlowEdge;
   readonly used?: number;
@@ -197,12 +212,18 @@ export function simulateTeamFlow(
   const emit = (
     kind: SimulationEventKind,
     nodeIds: ReadonlyArray<string>,
-    detail: Pick<SimulationEvent, "edge" | "used" | "branch" | "decisionKey" | "issue"> = {},
+    detail: Pick<
+      SimulationEvent,
+      "edge" | "used" | "branch" | "decisionKey" | "issue" | "reason" | "sessions"
+    > = {},
+    steps: ReadonlyArray<OrchestrationV2TeamFlowStep> = [],
   ) => {
+    const paths = steps.map((step) => step.scope.map((part) => part.split("#")[0]!));
     events.push({
       seq: events.length,
       kind,
       nodeIds,
+      ...(paths.some((path) => path.length > 0) ? { paths } : {}),
       ...detail,
       progress: teamFlowProgress(state, "simulation"),
     });
@@ -219,7 +240,7 @@ export function simulateTeamFlow(
         continue;
       if (announced.has(step.key)) continue;
       announced.add(step.key);
-      emit("route", [idOf(step)], { branch: step.branch });
+      emit("route", [idOf(step)], { branch: step.branch }, [step]);
     }
   };
   const uses = (edge: TeamFlowEdge, step: OrchestrationV2TeamFlowStep) =>
@@ -228,14 +249,77 @@ export function simulateTeamFlow(
     const scoped = localEdge(teamFlowScope(graph, step.scope)?.id, edge);
     const used = uses(edge, step);
     const current = state.steps.find((item) => item.key === step.key);
-    if (current?.status === "exhausted") emit("exhausted", [scoped.from]);
+    if (current?.status === "exhausted") emit("exhausted", [scoped.from], {}, [step]);
     else if (current?.callsRefused && edge.kind !== "return")
-      emit("limit", [scoped.from], { edge: scoped, used });
+      emit("limit", [scoped.from], { edge: scoped, used }, [step]);
     else
-      emit(edge.kind === "return" ? "return" : "call", [scoped.from, scoped.to], {
-        edge: scoped,
-        used,
-      });
+      emit(
+        edge.kind === "return" ? "return" : "call",
+        [scoped.from, scoped.to],
+        { edge: scoped, used },
+        [step, step],
+      );
+  };
+
+  // The sessions of a real run: which thread each step goes on in, and the last turn sent to it.
+  const lastTurn = new Map<string, string>();
+  const sessionFor = (
+    step: OrchestrationV2TeamFlowStep,
+  ):
+    | { readonly ok: true; readonly threadId: ThreadId | undefined }
+    | { readonly ok: false; readonly reason: string } => {
+    if (teamFlowStepExecution(graph, step) !== "thread") {
+      const found = teamFlowSourceStep(state, step);
+      return found.ok ? { ok: true, threadId: undefined } : found;
+    }
+    const node = teamFlowNodeOf(graph, step);
+    const fresh = ThreadId.make("simulation:" + step.key);
+    if (step.threadId !== undefined) return { ok: true, threadId: step.threadId };
+    const agentThread = state.agentThreads.find(
+      (entry) => entry.agentId === node?.agentId,
+    )?.threadId;
+    if (step.callerKey !== undefined || node?.context === "continue")
+      return { ok: true, threadId: agentThread ?? fresh };
+    if (node?.context === "compact" || node?.context === "from-step") {
+      const found = teamFlowSourceStep(state, step);
+      if (!found.ok) return found;
+      if (node.context === "compact") return { ok: true, threadId: fresh };
+      const source = found.source;
+      const threadId = source?.threadId;
+      if (source === undefined || threadId === undefined)
+        return { ok: false, reason: `Step "${node.name}" has no session to go on in.` };
+      const own = state.steps.some(
+        (attempt) =>
+          (attempt.key === source.key ||
+            (attempt.nodeId === step.nodeId &&
+              attempt.callerKey === undefined &&
+              attempt.threadId === threadId &&
+              attempt.scope.join("/") === step.scope.join("/"))) &&
+          attempt.turnId === lastTurn.get(threadId),
+      );
+      const sourceName = teamFlowNodeOf(graph, source)?.name ?? source.nodeId;
+      return own
+        ? { ok: true, threadId }
+        : {
+            ok: false,
+            reason: `Step "${node.name}" goes on in the session of "${sourceName}", which has done other work since, so it is not the session this step goes on from. Change the step's context, then send the message again.`,
+          };
+    }
+    if (step.feedback !== undefined && node?.context !== "fresh") {
+      const earlier = state.steps.findLast(
+        (candidate) =>
+          candidate.nodeId === step.nodeId &&
+          candidate.callerKey === undefined &&
+          candidate.key !== step.key &&
+          candidate.threadId !== undefined &&
+          candidate.scope.join("/") === step.scope.join("/"),
+      )?.threadId;
+      return { ok: true, threadId: earlier ?? fresh };
+    }
+    return {
+      ok: true,
+      threadId: (node?.context === "conversation" ? agentThread : undefined) ?? fresh,
+    };
   };
 
   if (opensWithSlashCommand(scenario.request)) {
@@ -248,17 +332,48 @@ export function simulateTeamFlow(
   while (state.status === "running") {
     const pending = teamFlowStepsToLaunch(state);
     if (pending.length > 0) {
+      let refusal:
+        | { readonly step: OrchestrationV2TeamFlowStep; readonly reason: string }
+        | undefined;
+      const sessions = new Map<string, "new" | "earlier" | "none">();
       for (const step of pending) {
-        const threadless = teamFlowStepExecution(graph, step) !== "thread";
+        const session = sessionFor(step);
+        if (!session.ok) {
+          refusal = { step, reason: session.reason };
+          break;
+        }
+        const turnId = RunId.make("simulation:" + step.key + ":" + events.length);
+        if (session.threadId !== undefined) lastTurn.set(session.threadId, turnId);
+        sessions.set(
+          step.key,
+          session.threadId === undefined
+            ? "none"
+            : session.threadId === "simulation:" + step.key
+              ? "new"
+              : "earlier",
+        );
         apply({
           type: "launched",
           key: step.key,
-          ...(threadless ? {} : { threadId: ThreadId.make("simulation:" + step.key) }),
-          turnId: RunId.make("simulation:" + step.key + ":" + events.length),
+          ...(session.threadId === undefined ? {} : { threadId: session.threadId }),
+          turnId,
         });
       }
-      const starting = pending.filter((step) => step.resume === undefined);
-      if (starting.length > 0) emit("run", starting.map(idOf));
+      const starting = pending.filter(
+        (step) => step.resume === undefined && step.key !== refusal?.step.key,
+      );
+      if (refusal === undefined) {
+        if (starting.length > 0)
+          emit(
+            "run",
+            starting.map(idOf),
+            { sessions: starting.map((step) => sessions.get(step.key) ?? "none") },
+            starting,
+          );
+      } else {
+        emit("refused", [idOf(refusal.step)], { reason: refusal.reason }, [refusal.step]);
+        return events;
+      }
     }
     const running = [...teamFlowStepsRunning(state), ...teamFlowStepsExecuting(state)];
     if (running.length > 0) {
@@ -312,18 +427,18 @@ export function simulateTeamFlow(
           })
         )
           continue;
+        // The run decides which connection is taken: the first return whose condition holds, not
+        // necessarily the one the scenario asked for.
+        const after = state.steps.find((item) => item.key === step.key);
+        const stopped = after?.status === "exhausted" || after?.callsRefused === true;
         const sent =
-          chosen ??
-          edges.find(
-            (edge, index) =>
-              edge.kind === "return" &&
-              edge.match !== undefined &&
-              (uses(edge, step) > before[index]! ||
-                state.steps.find((item) => item.key === step.key)?.status === "exhausted"),
-          );
+          edges.find((edge, index) => edge.kind !== "next" && uses(edge, step) > before[index]!) ??
+          (stopped
+            ? (chosen ?? edges.find((edge) => edge.kind === "return" && edge.match !== undefined))
+            : undefined);
         if (sent) taken(sent, step);
         else if (step.kind !== "output" || step.scope.length > 0)
-          emit("finish", [id], route === undefined ? {} : { branch: route });
+          emit("finish", [id], route === undefined ? {} : { branch: route }, [step]);
         routed();
         if (state.status !== "running") break;
       }
@@ -332,7 +447,7 @@ export function simulateTeamFlow(
     const gate = state.steps.find((step) => step.current && step.status === "waiting-approval");
     if (gate === undefined) break;
     const ids = [idOf(gate)];
-    emit("approval", ids, { decisionKey: gate.key });
+    emit("approval", ids, { decisionKey: gate.key }, [gate]);
     const decision = decisions[gate.key];
     if (decision === undefined) return events;
     const edge = teamFlowScope(graph, gate.scope)?.edges.find(
@@ -340,7 +455,7 @@ export function simulateTeamFlow(
     );
     if (!apply({ type: "decision", key: gate.key, approve: decision === "approve" })) break;
     if (decision === "reject" && edge !== undefined) taken(edge, gate);
-    else emit(decision === "approve" ? "approved" : "rejected", ids);
+    else emit(decision === "approve" ? "approved" : "rejected", ids, {}, [gate]);
     routed();
   }
   if (state.status === "completed")
@@ -356,7 +471,11 @@ export function simulateTeamFlow(
         )
         .map(idOf),
     );
-  else if (events.at(-1)?.kind !== "exhausted" && state.status !== "cancelled") {
+  else if (
+    events.at(-1)?.kind !== "exhausted" &&
+    events.at(-1)?.kind !== "refused" &&
+    state.status !== "cancelled"
+  ) {
     const issue = validateTeamFlow(graph)[0];
     if (issue === undefined) emit("stuck", []);
     else emit("invalid", [], { issue });

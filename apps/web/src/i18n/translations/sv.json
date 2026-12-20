@@ -9987,6 +9987,7 @@
   "c90b4680af8a90e7": "Du godkände. Körningen fortsätter.",
   "350e35d693f9d9bc": "Du nekade. Körningen stoppar här.",
   "74a4ab4f5fa8634b": ["Klart: ", ["step"], " lämnar resultatet."],
+  "636814906d2d4bb6": [["step"], " kan inte starta, så körningen stoppas. ", ["reason"]],
   "e6ebb534e379eed5": "Inget steg kan köras härnäst, så körningen stoppar. Kontrollera vägarna till utdata.",
   "321867b518abe931": "Lokal simulering",
   "13f102d25218468e": "Stäng simuleringen",

@@ -10056,6 +10056,11 @@
   "c90b4680af8a90e7": "Aprobaste. La ejecución continúa.",
   "350e35d693f9d9bc": "Rechazaste. La ejecución se detiene aquí.",
   "74a4ab4f5fa8634b": ["Hecho: ", ["step"], " entrega el resultado."],
+  "636814906d2d4bb6": [
+    ["step"],
+    " no puede empezar, así que la ejecución se detiene. ",
+    ["reason"]
+  ],
   "e6ebb534e379eed5": "Ningún paso puede ejecutarse a continuación, así que la ejecución se detiene. Revisa las rutas hacia la salida.",
   "321867b518abe931": "Simulación local",
   "13f102d25218468e": "Cerrar la simulación",

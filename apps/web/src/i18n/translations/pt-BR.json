@@ -10076,6 +10076,7 @@
   "c90b4680af8a90e7": "Você aprovou. A execução continua.",
   "350e35d693f9d9bc": "Você recusou. A execução para aqui.",
   "74a4ab4f5fa8634b": ["Concluído: ", ["step"], " entrega o resultado."],
+  "636814906d2d4bb6": [["step"], " não pode começar, então a execução para. ", ["reason"]],
   "e6ebb534e379eed5": "Nenhuma etapa pode rodar em seguida, então a execução para. Verifique os caminhos até a saída.",
   "321867b518abe931": "Simulação local",
   "13f102d25218468e": "Fechar a simulação",

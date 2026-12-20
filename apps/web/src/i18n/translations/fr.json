@@ -10124,6 +10124,7 @@
   "c90b4680af8a90e7": "Vous avez validé. L’exécution continue.",
   "350e35d693f9d9bc": "Vous avez refusé. L’exécution s’arrête ici.",
   "74a4ab4f5fa8634b": ["Terminé : ", ["step"], " fournit le résultat."],
+  "636814906d2d4bb6": [["step"], " ne peut pas démarrer, donc l'exécution s'arrête. ", ["reason"]],
   "e6ebb534e379eed5": "Aucune étape ne peut s’exécuter ensuite, l’exécution s’arrête donc. Vérifiez les chemins vers la sortie.",
   "321867b518abe931": "Simulation locale",
   "13f102d25218468e": "Fermer la simulation",

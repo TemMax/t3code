@@ -10145,6 +10145,7 @@
   "c90b4680af8a90e7": "Du hast freigegeben. Der Lauf geht weiter.",
   "350e35d693f9d9bc": "Du hast abgelehnt. Der Lauf stoppt hier.",
   "74a4ab4f5fa8634b": ["Fertig: ", ["step"], " liefert das Ergebnis."],
+  "636814906d2d4bb6": [["step"], " kann nicht starten, daher stoppt der Lauf. ", ["reason"]],
   "e6ebb534e379eed5": "Kein Schritt kann als Nächstes laufen, daher stoppt der Lauf. Prüfe die Wege zur Ausgabe.",
   "321867b518abe931": "Lokale Simulation",
   "13f102d25218468e": "Simulation schließen",

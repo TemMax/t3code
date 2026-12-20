@@ -11011,6 +11011,11 @@
   "c90b4680af8a90e7": "Zatwierdzono. Przebieg trwa dalej.",
   "350e35d693f9d9bc": "Odmówiono. Przebieg zatrzymuje się tutaj.",
   "74a4ab4f5fa8634b": ["Gotowe: ", ["step"], " podaje wynik."],
+  "636814906d2d4bb6": [
+    ["step"],
+    " nie może się rozpocząć, więc przebieg się zatrzymuje. ",
+    ["reason"]
+  ],
   "e6ebb534e379eed5": "Żaden krok nie może ruszyć dalej, więc przebieg się zatrzymuje. Sprawdź ścieżki do wyjścia.",
   "321867b518abe931": "Symulacja lokalna",
   "13f102d25218468e": "Zamknij symulację",

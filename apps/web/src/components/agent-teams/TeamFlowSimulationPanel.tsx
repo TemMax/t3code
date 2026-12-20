@@ -172,6 +172,8 @@ export function TeamFlowSimulationPanel({
         return gt`You declined. The run stops here.`;
       case "completed":
         return gt`Done: ${{ step: names(entry.nodeIds) }} gives the result.`;
+      case "refused":
+        return gt`${{ step: names(entry.nodeIds) }} can't start, so the run stops. ${{ reason: entry.reason ?? "" }}`;
       case "stuck":
         return gt`No step can run next, so the run stops. Check the routes into the output.`;
     }
@@ -502,6 +504,7 @@ export function TeamFlowSimulationPanel({
                     position === index && "bg-info/8",
                     (entry.kind === "exhausted" ||
                       entry.kind === "stuck" ||
+                      entry.kind === "refused" ||
                       entry.kind === "ignored" ||
                       entry.kind === "invalid" ||
                       entry.kind === "rejected") &&

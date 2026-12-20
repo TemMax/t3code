@@ -46,15 +46,47 @@ interface Choices {
     readonly id: string;
     readonly name: string;
     readonly values: ReadonlyArray<string>;
+    /** Values that send the step's own work back: set through `returns`, never here. */
+    readonly sendsBack: ReadonlyArray<string>;
   }>;
+  /** Connections the run itself decides, from the request or another step's field. */
+  readonly decided: ReadonlyArray<string>;
   readonly returns: ReadonlyArray<TeamFlowEdge>;
+  /** A return the run never takes, by its key, with the key of the one it takes instead. */
+  readonly shadowed: ReadonlyMap<string, string>;
   readonly calls: ReadonlyArray<TeamFlowEdge>;
   readonly gates: ReadonlyArray<string>;
 }
 
 function choicesOf(graph: TeamFlow): Choices {
   const { nodes, edges } = simulationChoices(graph);
+  // The person decides an approval's return, and a field of another step or the request decides
+  // the rest with a condition: none of those has a count to set.
+  const counted = edges.filter(
+    (edge) =>
+      edge.kind === "return" &&
+      (edge.match === undefined || returningField(edge) !== undefined) &&
+      !nodes.some(
+        (node) => node.id === edge.from && (node.kind === "approval" || node.kind === "script"),
+      ),
+  );
+  // Of two returns of one step with the same condition a run takes the first, whatever is asked.
+  const shadowed = new Map<string, string>();
+  counted.forEach((edge, index) => {
+    const match = returningField(edge);
+    const first = counted.slice(0, index).find((other) => {
+      const earlier = returningField(other);
+      return (
+        match !== undefined &&
+        other.from === edge.from &&
+        earlier?.field === match.field &&
+        sameValue(earlier.equals, match.equals)
+      );
+    });
+    if (first !== undefined) shadowed.set(teamFlowEdgeKey(edge), teamFlowEdgeKey(first));
+  });
   return {
+    shadowed,
     names: new Map(nodes.map((node) => [node.id, node.name])),
     routers: nodes
       .filter((node) => node.kind === "router" && node.agentId !== undefined)
@@ -70,12 +102,29 @@ function choicesOf(graph: TeamFlow): Choices {
       id: node.id,
       name,
       values,
+      sendsBack: edges.flatMap((edge) => {
+        const match = edge.from === node.id ? returningField(edge) : undefined;
+        return match?.field === name ? [match.equals] : [];
+      }),
     })),
-    // A return that another step's field decides follows that field, so it has no count to set.
-    returns: edges.filter(
-      (edge) =>
-        edge.kind === "return" && (edge.match === undefined || returningField(edge) !== undefined),
-    ),
+    returns: counted.filter((edge) => !shadowed.has(teamFlowEdgeKey(edge))),
+    decided: edges.flatMap((edge) => {
+      const taken = shadowed.get(teamFlowEdgeKey(edge));
+      if (taken !== undefined)
+        return [
+          `- "${teamFlowEdgeKey(edge)}" is never taken: "${taken}" has the same condition and comes first`,
+        ];
+      const match = edge.match;
+      if (match === undefined || returningField(edge) !== undefined) return [];
+      const key = teamFlowEdgeKey(edge);
+      return "request" in match
+        ? [
+            `- "${key}" is taken when the request ${match.request === "command" ? "has the first word" : match.request === "starts-with" ? "starts with" : "contains"} "${match.text}": set \`request\``,
+          ]
+        : [
+            `- "${key}" is taken when field "${match.field}" of step "${match.step ?? edge.from}" is "${match.equals}": set that field`,
+          ];
+    }),
     calls: edges.filter((edge) => edge.kind === "consult" || edge.kind === "delegate"),
     gates: nodes
       .filter((node) => node.kind === "approval" || node.kind === "script")
@@ -100,6 +149,7 @@ function choiceLines(choices: Choices): ReadonlyArray<string> {
     ),
     ...choices.calls.map((edge) => `- calls."${teamFlowEdgeKey(edge)}": 0 to ${edge.limit ?? 0}`),
     ...choices.gates.map((id) => `- rejections.${id}: times the person rejects before approving`),
+    ...choices.decided,
   ];
   return lines.length === 0 ? ["- none: this team has one path"] : lines;
 }
@@ -122,12 +172,23 @@ function scenarioProblem(
         (candidate) => candidate.id === id && candidate.name === name,
       );
       if (field === undefined) return `Step "${id}" has no field "${name}".`;
+      if (value.trim() === "") return `Field "${name}" of step "${id}" needs a value.`;
+      if (field.sendsBack.some((candidate) => sameValue(candidate, value)))
+        return `"${value}" in field "${name}" sends the work of step "${id}" back. Set how often under returns instead.`;
       if (
         !field.values.includes(OTHER_FIELD_VALUE) &&
         !field.values.some((candidate) => sameValue(candidate, value))
       )
         return `Field "${name}" of step "${id}" cannot be "${value}" here. Use ${quoted(field.values)}; a value that sends the work back is set under returns.`;
     }
+  for (const key of Object.keys(scenario.returns)) {
+    const from = key.slice(key.indexOf(":") + 1, key.indexOf(">"));
+    if (choices.gates.includes(from))
+      return `"${key}" leaves an approval or script step, where the person decides: set rejections.${from} instead.`;
+    const taken = choices.shadowed.get(key);
+    if (taken !== undefined)
+      return `"${key}" is never taken: "${taken}" has the same condition and comes first, so a run sends the work there. Set returns."${taken}", or change one of the conditions.`;
+  }
   for (const [part, used, known] of [
     ["returns", scenario.returns, choices.returns],
     ["calls", scenario.calls, choices.calls],
@@ -141,10 +202,27 @@ function scenarioProblem(
   return undefined;
 }
 
+/** A step as the log names it. Two runs of one subflow differ by the subflow step they run under. */
+function stepLabel(event: SimulationEvent, index: number, choices: Choices): string {
+  const id = event.nodeIds[index]!;
+  const path = event.paths?.[index] ?? [];
+  return `${choices.names.get(id) ?? id} (${id})${path.length === 0 ? "" : ` under ${path.map((part) => choices.names.get(part) ?? part).join(" › ")}`}`;
+}
+
 function eventLine(event: SimulationEvent, graph: TeamFlow, choices: Choices): string {
-  const name = (id: string) => `${choices.names.get(id) ?? id} (${id})`;
-  const steps = event.nodeIds.map(name).join(", ");
-  const how = (id: string) => {
+  const name = (_id: string, index = 0) => stepLabel(event, index, choices);
+  const steps = event.nodeIds.map((id, index) => name(id, index)).join(", ");
+  const how = (id: string, index: number) => {
+    const session = event.sessions?.[index];
+    const where =
+      session === "new"
+        ? ", new session"
+        : session === "earlier"
+          ? ", goes on in a session used before"
+          : "";
+    return `${mode(id)}${where}`;
+  };
+  const mode = (id: string) => {
     const node = simulationChoices(graph).nodes.find((candidate) => candidate.id === id);
     if (node?.kind === "script") return "a script, which the person approves first";
     const agent = graph.agents.find((candidate) => candidate.id === node?.agentId);
@@ -160,25 +238,27 @@ function eventLine(event: SimulationEvent, graph: TeamFlow, choices: Choices): s
     case "invalid":
       return `the team cannot run: ${event.issue?.message ?? "it is not valid"} (${event.issue?.path ?? ""})`;
     case "run":
-      return `run ${event.nodeIds.map((id) => `${name(id)} [${how(id)}]`).join(" and ")}${event.nodeIds.length > 1 ? ", in parallel" : ""}`;
+      return `run ${event.nodeIds.map((id, index) => `${name(id, index)} [${how(id, index)}]`).join(" and ")}${event.nodeIds.length > 1 ? ", in parallel" : ""}`;
     case "finish":
       return `finish ${steps}${event.branch === undefined ? "" : `, taking branch "${event.branch}"`}`;
     case "route":
       return `${steps} takes branch "${event.branch}" by its conditions, with no model call`;
     case "call":
-      return `${name(event.nodeIds[0]!)} ${event.edge?.kind === "delegate" ? "delegates to" : "consults"} ${name(event.nodeIds[1]!)}${limit}`;
+      return `${name(event.nodeIds[0]!)} ${event.edge?.kind === "delegate" ? "delegates to" : "consults"} ${name(event.nodeIds[1]!, 1)}${limit}`;
     case "return":
-      return `${name(event.nodeIds[0]!)} sends the work back to ${name(event.nodeIds[1]!)}${limit}`;
+      return `${name(event.nodeIds[0]!)} sends the work back to ${name(event.nodeIds[1]!, 1)}${limit}`;
     case "exhausted":
       return `${steps} wants to send the work back again, and its return limit is used up: the run pauses for the person`;
     case "limit":
-      return `${steps} may not call ${event.edge === undefined ? "again" : name(event.edge.to)} again: that limit is used up, so it goes on without`;
+      return `${steps} may not call ${event.edge === undefined ? "another step" : `${choices.names.get(event.edge.to) ?? event.edge.to} (${event.edge.to})`} again: that limit is used up, so it goes on without`;
     case "approval":
       return `${steps} waits for the person`;
     case "approved":
       return `the person approves ${steps}`;
     case "rejected":
       return `the person rejects ${steps}`;
+    case "refused":
+      return `${steps} cannot start, and a real run stops here: ${event.reason ?? ""}`;
     case "completed":
       return `the run completes at ${steps === "" ? "its output" : steps}`;
     case "stuck":
@@ -230,7 +310,10 @@ export function teamFlowSimulationReport(
   const starts = new Map<string, number>();
   for (const event of events)
     if (event.kind === "run")
-      for (const id of event.nodeIds) starts.set(id, (starts.get(id) ?? 0) + 1);
+      event.nodeIds.forEach((_, index) => {
+        const label = stepLabel(event, index, choices);
+        starts.set(label, (starts.get(label) ?? 0) + 1);
+      });
   const last = events.at(-1);
   const end =
     last?.kind === "completed"
@@ -239,22 +322,24 @@ export function teamFlowSimulationReport(
         ? "paused for the person: a return limit is used up"
         : last?.kind === "approval"
           ? `cut short after ${MAX_DECISIONS} decisions of the person`
-          : last?.kind === "invalid"
-            ? "did not start: the team is not valid"
-            : last?.kind === "ignored"
-              ? "did not start"
-              : "stopped before an output";
+          : last?.kind === "refused"
+            ? "stopped: a step could not start"
+            : last?.kind === "invalid"
+              ? "did not start: the team is not valid"
+              : last?.kind === "ignored"
+                ? "did not start"
+                : "stopped before an output";
   return {
     ok: true,
     report: [
-      `Simulated ${subject}. Nothing ran: no model, script or approval was real, and no step produced a result. The log shows which steps would run, in what order, and where limits stop them.`,
+      `Simulated ${subject}. Nothing ran: no model, script or approval was real, and no step produced a result. The log shows which steps would run, in what order, which session each goes on in, and where limits stop them. It cannot know about a session of an earlier message or a worktree that is gone when a real run reaches it.`,
       `Scenario: ${JSON.stringify({ ...given, ...(Object.keys(rejections).length === 0 ? {} : { rejections }) })}`,
       `Log:\n${events.map((event, index) => `${index + 1}. ${eventLine(event, graph, choices)}`).join("\n")}`,
       `End: ${end}.`,
       `Step starts: ${
         starts.size === 0
           ? "none"
-          : [...starts].map(([id, count]) => `${choices.names.get(id) ?? id} ×${count}`).join(", ")
+          : [...starts].map(([label, count]) => `${label} ×${count}`).join(", ")
       }. A step that asks another agent takes one more turn per answer.`,
       `What a scenario can set in this team:\n${choiceLines(choices).join("\n")}`,
     ].join("\n\n"),

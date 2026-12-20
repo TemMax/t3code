@@ -9884,6 +9884,7 @@
   "c90b4680af8a90e7": "You approved. The run goes on.",
   "350e35d693f9d9bc": "You declined. The run stops here.",
   "74a4ab4f5fa8634b": ["Done: ", ["step"], " gives the result."],
+  "636814906d2d4bb6": [["step"], " can't start, so the run stops. ", ["reason"]],
   "e6ebb534e379eed5": "No step can run next, so the run stops. Check the routes into the output.",
   "321867b518abe931": "Local simulation",
   "13f102d25218468e": "Close the simulation",
