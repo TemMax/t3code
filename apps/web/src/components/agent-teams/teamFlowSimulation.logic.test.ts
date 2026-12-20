@@ -22,7 +22,7 @@ import {
   simulateTeamFlow,
   simulationChoices,
   simulationFields,
-} from "./teamFlowSimulation.logic";
+} from "@t3tools/shared/teamFlowSimulation";
 
 const isProgress = Schema.is(TeamFlowProgress);
 const now = "2026-12-15T00:00:00.000Z";

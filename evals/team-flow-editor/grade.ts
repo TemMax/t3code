@@ -8,13 +8,19 @@ import {
 import {
   buildTeamFlowEditorBrief,
   checkTeamFlowProposalReply,
+  decodeTeamFlowCandidate,
 } from "../../apps/server/src/agentTeams/TeamFlowProposal.ts";
+import { teamFlowSimulationReport } from "../../apps/server/src/agentTeams/TeamFlowSimulationReport.ts";
 
 export interface Expectation {
   /** Whether the answer must change the team, or must leave it as it is. Absent: either. */
   readonly proposes?: boolean;
   /** Why the team after the answer is wrong, or undefined. Runs on the draft when nothing changed. */
   readonly team?: (after: TeamFlow, before: TeamFlow) => string | undefined;
+  /** Whether the answer must start with a simulation, or must not. Absent: either. */
+  readonly simulates?: boolean;
+  /** Why the scenario of that simulation is not the one asked for, or undefined. */
+  readonly scenario?: (scenario: Record<string, unknown>) => string | undefined;
   /** What the words to the person must contain: the reply, and the summary of a change. */
   readonly says?: ReadonlyArray<RegExp>;
 }
@@ -35,8 +41,8 @@ const chatModel: ModelSelection = {
 /** One turn of the editor's chat with its tool already read: the brief is the tool's real result. */
 export const editorPrompt = (entry: Case) =>
   [
-    "You are the assistant in the chat beside T3 Code's agent team editor. You have one tool, `team_editor`, with the actions `read` and `propose`. You called `read`; its result is in <team-editor-read>.",
-    "Answer the person's message. Give `reply`, what you say to them, and `propose`: null to change nothing, or the `summary` and `graph` of one `propose` call.",
+    "You are the assistant in the chat beside T3 Code's agent team editor. You have one tool, `t3_team_draft`, with the actions `read`, `propose` and `simulate`. You called `read`; its result is in <team-editor-read>.",
+    "Answer the person's message. Give `reply`, what you say to them; `propose`: null to change nothing, or the `summary` and `graph` of one `propose` call; and `simulate`: null, or the `scenario` (and `graph`, or null) of one `simulate` call you make before you can answer, in which case `reply` is what you tell them meanwhile.",
     `<team-editor-read>\n${buildTeamFlowEditorBrief(entry.context, [])}\n</team-editor-read>`,
     `<person-message>\n${entry.message}\n</person-message>`,
   ].join("\n\n");
@@ -44,7 +50,7 @@ export const editorPrompt = (entry: Case) =>
 export const editorSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["reply", "propose"],
+  required: ["reply", "propose", "simulate"],
   properties: {
     reply: { type: "string" },
     propose: {
@@ -58,8 +64,24 @@ export const editorSchema = {
         },
       ],
     },
+    simulate: {
+      anyOf: [
+        { type: "null" },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["scenario", "graph"],
+          properties: {
+            scenario: { type: "string" },
+            graph: { anyOf: [{ type: "null" }, { type: "string" }] },
+          },
+        },
+      ],
+    },
   },
 } as const;
+
+const NOW = "2026-01-01T00:00:00.000Z";
 
 export interface Graded {
   readonly pass: boolean;
@@ -87,6 +109,24 @@ export function gradeSample(entry: Case, output: unknown): Graded {
     if (!checked.ok) return { pass: false, reason: `refused: ${checked.error.message}` };
     after = checked.proposal.graph ?? after;
     words = `${words}\n${propose.summary}`;
+  }
+  const simulate = output.simulate;
+  if (entry.simulates === true && !isRecord(simulate))
+    return { pass: false, reason: "did not simulate" };
+  if (entry.simulates === false && isRecord(simulate))
+    return { pass: false, reason: "simulated where the request needed none" };
+  if (isRecord(simulate)) {
+    if (typeof simulate.scenario !== "string")
+      return { pass: false, reason: "a simulation without a scenario" };
+    const walked =
+      typeof simulate.graph === "string"
+        ? decodeTeamFlowCandidate(entry.context, simulate.graph)
+        : entry.context.graph;
+    if (walked === undefined) return { pass: false, reason: "refused: the graph to simulate" };
+    const report = teamFlowSimulationReport(walked, simulate.scenario, "the draft", NOW);
+    if (!report.ok) return { pass: false, reason: `refused: ${report.problem.slice(0, 160)}` };
+    const off = entry.scenario?.(JSON.parse(simulate.scenario || "{}") as Record<string, unknown>);
+    if (off !== undefined) return { pass: false, reason: off };
   }
   const changed = after !== entry.context.graph;
   if (entry.proposes === true && !changed) return { pass: false, reason: "changed nothing" };

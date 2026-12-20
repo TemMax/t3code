@@ -8,6 +8,7 @@ const patch = (...edits: ReadonlyArray<object>) => JSON.stringify(edits);
 const answer = (reply: string, summary?: string, graph?: string) => ({
   reply,
   propose: summary === undefined ? null : { summary, graph },
+  simulate: null,
 });
 
 describe("cases", () => {
@@ -22,6 +23,7 @@ describe("cases", () => {
   it("gives the model the editor's real brief, with what each setting costs", () => {
     const prompt = editorPrompt(cases[0]!);
     expect(prompt).toContain("What each choice costs and when it pays");
+    expect(prompt).toContain('call this tool with action "simulate"');
     expect(prompt).toContain('"id":"reviewer"');
   });
 });
@@ -97,6 +99,37 @@ describe("gradeSample", () => {
         ),
       ).reason,
     ).toBe("changed an agent's settings");
+  });
+});
+
+describe("a simulation", () => {
+  const entry = caseFor("simulates-the-path-asked-about");
+  const simulating = (scenario: object) => ({
+    reply: "Simulating.",
+    propose: null,
+    simulate: { scenario: JSON.stringify(scenario), graph: null },
+  });
+
+  it("passes the scenario asked for and fails another path or one the server would refuse", () => {
+    const asked = { branches: { size: "Large" }, returns: { "return:review>build": 4 } };
+    expect(gradeSample(entry, simulating(asked)).pass).toBe(true);
+    expect(gradeSample(entry, answer("It would pause.")).reason).toBe("did not simulate");
+    expect(gradeSample(entry, simulating({ returns: { "return:review>build": 4 } })).reason).toBe(
+      "did not take the Large branch",
+    );
+    expect(
+      gradeSample(entry, simulating({ ...asked, returns: { "review>build": 4 } })).reason,
+    ).toContain("refused");
+  });
+
+  it("fails an ordinary edit that simulates", () => {
+    const rename = patch({ op: "replace", path: "/nodes/6/name", value: "Code review" });
+    expect(
+      gradeSample(caseFor("rename-control"), {
+        ...answer("Renamed.", "Renamed.", rename),
+        simulate: { scenario: "{}", graph: null },
+      }).reason,
+    ).toBe("simulated where the request needed none");
   });
 });
 

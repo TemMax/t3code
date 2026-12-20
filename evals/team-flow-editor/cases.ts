@@ -237,11 +237,29 @@ export const cases: ReadonlyArray<Case> = [
         : "set neither a budget nor a lower return limit",
   },
   {
+    id: "simulates-the-path-asked-about",
+    source: "PR #81 follow-up: the editor's chat could not run a simulation or see one",
+    context,
+    message:
+      "What happens on a large request when the reviewer sends the work back four times? Simulate it.",
+    proposes: false,
+    simulates: true,
+    scenario: (scenario) => {
+      const branches = (scenario.branches ?? {}) as Record<string, unknown>;
+      const returns = (scenario.returns ?? {}) as Record<string, unknown>;
+      if (branches.size !== "Large") return "did not take the Large branch";
+      return Number(returns["return:review>build"]) >= 4
+        ? undefined
+        : "did not send the work back four times";
+    },
+  },
+  {
     id: "rename-control",
     source: `${SOURCE}; control`,
     context,
     message: "Rename the Review step to Code review.",
     proposes: true,
+    simulates: false,
     team: (after, before) =>
       after.nodes.find((node) => node.id === "review")?.name === "Code review"
         ? untouched(after, before)

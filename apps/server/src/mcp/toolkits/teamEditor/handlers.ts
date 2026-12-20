@@ -25,6 +25,13 @@ export const layer = McpToolAccess.toLayer(TeamEditorToolkit, {
       if (input.action === "read") {
         return { draft: yield* drafts.brief(threadId, providers).pipe(Effect.mapError(refused)) };
       }
+      if (input.action === "simulate") {
+        return {
+          result: yield* drafts
+            .simulate(threadId, { scenario: input.scenario, graph: input.graph })
+            .pipe(Effect.mapError(refused)),
+        };
+      }
       if (input.summary === undefined || input.summary.trim() === "" || input.graph === undefined) {
         return yield* invalid("A proposal needs `summary` and `graph`.");
       }

@@ -217,6 +217,8 @@ The side panel's **Chat** is a full chat with an agent, like any thread. Pick th
 
 Discuss the team in plain words, such as "add a second review", "use another model for this step" or "build a team around this skill". Select a step, agent or connection to ask about it.
 
+The agent can also simulate the team, or a change before it proposes it. Ask "what happens when the review fails three times?" and it walks that path and reads the whole log: each step that would start, each branch and send-back, and where a limit stops the run. Like **Simulate**, this runs no model. It doesn't see the choices you make in the **Simulate** panel.
+
 When the agent proposes changes, choose **Before** for the current draft or **After** for the proposal. The comparison above the canvas highlights the words that changed, even when every step stays in place. Select a change in the proposal to see it on the canvas. Further requests build on the proposal.
 
 Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the agent works, its proposal is dropped: ask again.

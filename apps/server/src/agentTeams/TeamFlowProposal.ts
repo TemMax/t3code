@@ -27,6 +27,8 @@ import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import { SIMULATION_SCENARIO_FORMAT } from "./TeamFlowSimulationReport.ts";
+
 /** Who asks. Only a session a person signed in or paired may draft, as only they may publish. */
 export interface TeamFlowProposer {
   readonly person?: true;
@@ -351,6 +353,21 @@ function keepPositions(graph: TeamFlow, base: TeamFlow): TeamFlow {
   };
 }
 
+/**
+ * The team a `graph` text stands for against the draft, or its pending proposal, without the
+ * checks of a proposal: for a simulation, which runs nothing and reports what is not valid.
+ */
+export function decodeTeamFlowCandidate(
+  context: TeamFlowEditorContext,
+  raw: string,
+): TeamFlow | undefined {
+  const base = context.proposal ?? context.graph;
+  const decoded = decodeProposal(raw.trim(), base);
+  return decoded._tag === "Failure"
+    ? undefined
+    : restoreScripts(keepPositions(decoded.success, base), context.graph);
+}
+
 export type TeamFlowProposalCheck =
   | { readonly ok: true; readonly proposal: TeamFlowProposal }
   | { readonly ok: false; readonly error: TeamFlowProposalError };
@@ -476,6 +493,12 @@ const CHOOSING = `What each choice costs and when it pays. Use it to answer ques
 - workspace "isolated" gives the agent its own worktree. Two agents that change files at the same time need it; a later step reaches those files with workspaceFrom.
 - budget pauses a run that loops or grows. Suggest it when the person worries about a runaway cost.`;
 
+const SIMULATING = `To see how the team would run, call this tool with action "simulate". It walks the graph with the scheduling, joins and limits of a real run and returns the whole log: every step that would start, each branch, call and send-back with its count, where the person is asked, and how the run ends. Nothing runs: no model, script or approval is real, so it shows routing and limits, not how good an answer would be.
+- Without \`graph\` it walks what the canvas holds: the pending proposal when there is one, otherwise the draft. With \`graph\`, in the form a proposal takes, it walks that team and proposes nothing: use it to check a change to routes, returns, limits or conditions before you propose it.
+- ${SIMULATION_SCENARIO_FORMAT}
+- One scenario is one path. Simulate when the person asks, and once per path that matters when a question is about what happens: the usual path, each branch, a loop that reaches its limit. The result lists what a scenario can set in this team. Tell the person what the log showed, not only that you simulated.
+- The person has a Simulate panel of their own in the editor. You do not see what they chose there; ask for the scenario when they refer to it.`;
+
 const MODEL_RULE =
   '- Copy an offered model\'s instanceId and model exactly. "options" is a list of {"id", "value"}, such as [{"id": "effort", "value": "medium"}]: set only the option ids and values listed for that model, and leave an option out for its default. Keep an agent\'s model and options unless asked to change them.';
 
@@ -567,6 +590,7 @@ export function buildTeamFlowEditorBrief(
     "The draft of one T3 Code agent team: a graph of steps that coding agents run when a person sends a message in a thread. The person sees it on a canvas beside this chat. Nothing you propose is saved or run: it is drawn on the canvas, and only the person applies and publishes it.",
     'To propose a change, call this tool with action "propose", a one-sentence `summary` of the difference, and `graph`.',
     editInstructions(base, context.proposal !== undefined),
+    SIMULATING,
     FORMAT,
     CHOOSING,
     EDITOR_POLICY,

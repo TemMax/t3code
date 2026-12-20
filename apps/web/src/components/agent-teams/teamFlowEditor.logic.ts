@@ -14,6 +14,7 @@ import {
   teamFlowReliableInputs,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { teamFlowEdgeKey } from "@t3tools/shared/teamFlowSimulation";
 import * as Equal from "effect/Equal";
 
 /** The graph the canvas shows: the team's own steps, or one subflow's. */
@@ -935,7 +936,7 @@ function agentFields(before: TeamFlowAgent, after: TeamFlowAgent): AgentField[] 
   return fields;
 }
 
-const edgeKey = (edge: TeamFlowEdge) => `${edge.kind}:${edge.from}>${edge.to}`;
+const edgeKey = teamFlowEdgeKey;
 const endpoints = (edge: TeamFlowEdge) => `${edge.from}>${edge.to}`;
 
 // Different connection types can share endpoints. Pair a type change only when unambiguous.

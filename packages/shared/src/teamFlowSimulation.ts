@@ -10,7 +10,7 @@ import {
   type TeamFlowNode,
   type TeamFlowProgress,
 } from "@t3tools/contracts";
-import { opensWithSlashCommand } from "@t3tools/shared/composerTrigger";
+import { opensWithSlashCommand } from "./composerTrigger.ts";
 import {
   applyTeamFlowInput,
   teamFlowAccepted,
@@ -20,9 +20,11 @@ import {
   teamFlowStepsExecuting,
   teamFlowStepsRunning,
   teamFlowStepsToLaunch,
-} from "@t3tools/shared/teamFlowRuntime";
+} from "./teamFlowRuntime.ts";
 
-import { edgeKey } from "./teamFlowEditor.logic";
+/** Names a connection in a scenario and on the canvas. */
+export const teamFlowEdgeKey = (edge: TeamFlowEdge) => `${edge.kind}:${edge.from}>${edge.to}`;
+const edgeKey = teamFlowEdgeKey;
 
 export interface SimulationScenario {
   /** The message the run starts from, for the conditions that read it. */

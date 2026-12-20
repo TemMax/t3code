@@ -32,8 +32,10 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { teamFlowSimulationReport } from "./TeamFlowSimulationReport.ts";
 import {
   buildTeamFlowEditorBrief,
+  decodeTeamFlowCandidate,
   checkTeamFlowEditorContext,
   checkTeamFlowProposalReply,
   type TeamFlowProposer,
@@ -98,6 +100,14 @@ export class TeamFlowEditorDrafts extends Context.Service<
         readonly maxRuntimeMode: RuntimeMode | undefined;
       },
     ) => Effect.Effect<TeamFlowProposal, TeamFlowProposalError>;
+    /**
+     * Walks the team on the canvas, or the one `graph` stands for, without running anything, and
+     * returns the log for the thread's agent.
+     */
+    readonly simulate: (
+      threadId: ThreadId,
+      input: { readonly scenario: string | undefined; readonly graph: string | undefined },
+    ) => Effect.Effect<string, TeamFlowProposalError>;
     /** Proposals for the thread's draft. While any editor watches, the thread is kept. */
     readonly watch: (threadId: ThreadId) => Stream.Stream<TeamFlowEditorEvent>;
     readonly isWatched: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -156,6 +166,28 @@ const makeDrafts = Effect.gen(function* () {
         },
       });
       return proposal;
+    }),
+    simulate: Effect.fn("TeamFlowEditorDrafts.simulate")(function* (threadId, input) {
+      const context = contexts.get(threadId);
+      if (context === undefined) return yield* missing();
+      const refuse = (detail: string) =>
+        new TeamFlowProposalError({ reason: "invalid-reply", detail });
+      const given = input.graph?.trim();
+      const candidate =
+        given === undefined || given === "" ? undefined : decodeTeamFlowCandidate(context, given);
+      if (given !== undefined && given !== "" && candidate === undefined)
+        return yield* refuse("The `graph` to simulate does not match the team format.");
+      const walked = teamFlowSimulationReport(
+        candidate ?? context.proposal ?? context.graph,
+        input.scenario,
+        candidate !== undefined
+          ? "the team in your `graph`, which is not proposed"
+          : context.proposal !== undefined
+            ? "the pending proposal on the canvas"
+            : "the draft",
+        DateTime.formatIso(yield* DateTime.now),
+      );
+      return walked.ok ? walked.report : yield* refuse(walked.problem);
     }),
     watch: (threadId) =>
       Stream.unwrap(

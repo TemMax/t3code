@@ -28,7 +28,7 @@ import {
   type SimulationDecision,
   type SimulationEvent,
   type SimulationScenario,
-} from "./teamFlowSimulation.logic";
+} from "@t3tools/shared/teamFlowSimulation";
 import { useIssueExplanation } from "./useIssueExplanation";
 
 const STEP_MS = 1200;
