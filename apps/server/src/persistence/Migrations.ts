@@ -654,7 +654,7 @@ const run = Migrator.make({});
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
   /** Runs before the first write to a database that already has a migration history. */
-  readonly beforeChanges?: Effect.Effect<void, Migrator.MigrationError> | undefined;
+  readonly beforeChanges?: Effect.Effect<void> | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({

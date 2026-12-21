@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- BackupFiles is Promise-based, as the launcher's probe is.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
@@ -23,10 +26,8 @@ import {
 import GroupBoard from "./Migrations/165_GroupBoard.ts";
 import ThreadNotes from "./Migrations/166_ThreadNotes.ts";
 import GroupParentIndex from "./Migrations/167_GroupParentIndex.ts";
-import { SERVICE_LAUNCHER_CONTEXT_ENV } from "../cloud/serviceProtocol.ts";
-import { databaseBackupDir } from "../serviceLauncher.ts";
 import { databaseMigrationHead } from "./databaseMigrationHead.ts";
-import { BackupProbe, removeExpiredBackups } from "./migrationBackup.ts";
+import { BackupFiles, removeExpiredBackups } from "./migrationBackup.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const makeRecordingSqliteClientLayer = () => {
@@ -318,20 +319,22 @@ const copyDatabase = (source: string, destination: string) =>
 
 const startServerDatabase = Effect.void.pipe(Effect.provide(SqlitePersistence.layerConfig));
 
-/** Each reading of the free space takes the next value and stays on the last. */
-const withoutCloning = (...freeBytes: ReadonlyArray<number>) => {
-  let reads = 0;
-  return Effect.provideService(BackupProbe, {
-    canClone: () => Promise.resolve(false),
-    readFreeBytes: () => Promise.resolve(freeBytes[Math.min(reads++, freeBytes.length - 1)]!),
+// Plain copies, so the tests do not depend on what the temp folder's filesystem can clone.
+const layerFiles = (overrides: Partial<typeof BackupFiles.Service> = {}) =>
+  Layer.succeed(BackupFiles, {
+    canClone: () => Promise.resolve(true),
+    readFreeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER),
+    clone: (source, target) => NodeFSP.copyFile(source, target).then(() => true),
+    ...overrides,
   });
-};
 
-const layerBackupHome = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-backup-" });
+const layerBackupHome = Layer.merge(
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-backup-" }),
+  layerFiles(),
+);
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before migrations", (it) => {
-  // "cloned" copies in full where the test's filesystem cannot clone.
-  it.effect.each(["cloned", "in full"])("backs up a fork.11 database and its WAL (%s)", (copied) =>
+  it.effect("backs up a fork.11 database with its WAL once, before upgrading it", () =>
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
       const path = yield* Path.Path;
@@ -369,66 +372,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       // A restart on the current schema neither copies nor prunes.
       yield* startServerDatabase;
       assert.deepStrictEqual(yield* listBackups, backups);
-    }).pipe(
-      copied === "cloned" ? (effect) => effect : withoutCloning(Number.MAX_SAFE_INTEGER),
-      Effect.provide(layerBackupHome),
-    ),
-  );
-
-  it.effect("removes a finished upgrade's backup early only when the new one then fits", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      yield* seedFork11Database();
-      const directory = yield* backupDirectory;
-      yield* fs.makeDirectory(directory);
-      const finished = path.join(directory, ownBackupName(138, 135, "20261201T000000000Z"));
-      yield* fs.writeFileString(finished, "saved before the upgrade to 138");
-      yield* startServerDatabase.pipe(withoutCloning(0), Effect.flip);
-      assert.deepStrictEqual(yield* listBackups, [finished]);
-
-      yield* fs.truncate(finished, 512 * 1024 * 1024);
-      yield* startServerDatabase.pipe(withoutCloning(0, Number.MAX_SAFE_INTEGER));
-      const [backup, ...others] = yield* listBackups;
-      assert.deepStrictEqual(others, []);
-      assert.deepStrictEqual((yield* readDatabase(backup!)).history, fork11History);
     }).pipe(Effect.provide(layerBackupHome)),
   );
 
-  it.effect("needs space for a full copy unless the service launcher holds one", () =>
+  it.effect.each<readonly [string, Partial<typeof BackupFiles.Service>]>([
+    ["the disk cannot clone", { canClone: () => Promise.resolve(false) }],
+    ["space is short", { readFreeBytes: () => Promise.resolve(1024 ** 3) }],
+    ["cloning fails", { clone: () => Promise.resolve(false) }],
+    ["the check fails", { canClone: () => Promise.reject(new Error("statfs failed")) }],
+    [
+      "the copy is damaged",
+      { clone: (_, target) => NodeFSP.writeFile(target, "not a database").then(() => true) },
+    ],
+  ])("upgrades without a backup when %s", ([, files]) =>
     Effect.gen(function* () {
-      const { dbPath, baseDir } = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
+      const { dbPath } = yield* ServerConfig.ServerConfig;
       yield* seedFork11Database();
-
-      const refused = yield* startServerDatabase.pipe(withoutCloning(0), Effect.flip);
-      assert.include(refused.message, "0.0 GB is free.");
-      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, fork11History);
+      yield* startServerDatabase;
+      const live = yield* readDatabase(dbPath);
+      assert.deepStrictEqual(live.history, migrationManifest);
+      assert.deepStrictEqual(live.topics, ["topic-1", "topic-wal"]);
       assert.deepStrictEqual(yield* listBackups, []);
-
-      // The launcher's copy covers an update's first start, so that start does not need its own.
-      const update = {
-        id: "update-1",
-        fromVersion: "0.1.16",
-        targetVersion: "0.1.17",
-        dbPath,
-        status: "pending",
-      };
-      yield* fs.makeDirectory(databaseBackupDir(baseDir, update.id), { recursive: true });
-      yield* startServerDatabase.pipe(
-        withoutCloning(0),
-        Effect.provideService(HostProcess.Environment, {
-          T3CODE_HOME: baseDir,
-          [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
-            protocol: 4,
-            childVersion: update.targetVersion,
-            update,
-          }),
-        }),
-      );
-      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, migrationManifest);
-      assert.deepStrictEqual(yield* listBackups, []);
-    }).pipe(Effect.provide(layerBackupHome)),
+    }).pipe(Effect.provide(Layer.merge(layerBackupHome, layerFiles(files)))),
   );
 
   it.effect("removes a backup a week after its upgrade", () =>
@@ -474,30 +439,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       assert.deepStrictEqual(live.topics, ["topic-1", "topic-wal"]);
       assert.deepStrictEqual(yield* listBackups, backups);
       assert.deepStrictEqual((yield* readDatabase(backups[0]!)).history, fork11History);
-    }).pipe(Effect.provide(layerBackupHome)),
-  );
-
-  it.effect.skipIf(process.getuid?.() === 0)("does not migrate until the backup is written", () =>
-    Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      yield* seedFork11Database();
-      const directory = path.join(path.dirname(dbPath), ServerConfig.MIGRATION_BACKUP_DIRECTORY);
-      yield* fs.makeDirectory(directory, { mode: 0o500 });
-
-      const refused = yield* startServerDatabase.pipe(Effect.flip);
-      assert.include(refused.message, "could not first save a backup");
-      assert.include(refused.message, "The database was not changed.");
-      yield* fs.chmod(directory, 0o700);
-      assert.deepStrictEqual(yield* listBackups, []);
-      const unchanged = yield* readDatabase(dbPath);
-      assert.deepStrictEqual(unchanged.history, fork11History);
-      assert.deepStrictEqual(unchanged.topics, ["topic-1", "topic-wal"]);
-
-      yield* startServerDatabase;
-      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, migrationManifest);
-      assert.equal((yield* listBackups).length, 1);
     }).pipe(Effect.provide(layerBackupHome)),
   );
 
@@ -618,7 +559,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
   );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "refuses a backup folder that is a link",
+    "saves nothing through a backup folder that is a link",
     () =>
       Effect.gen(function* () {
         const { dbPath } = yield* ServerConfig.ServerConfig;
@@ -629,11 +570,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
         yield* fs.makeDirectory(elsewhere);
         yield* fs.symlink(elsewhere, yield* backupDirectory);
 
-        const refused = yield* startServerDatabase.pipe(Effect.flip);
-        assert.include(refused.message, "not a folder");
-        assert.include(refused.message, "The database was not changed.");
+        yield* startServerDatabase;
         assert.deepStrictEqual(yield* fs.readDirectory(elsewhere), []);
-        assert.deepStrictEqual((yield* readDatabase(dbPath)).history, fork11History);
+        assert.deepStrictEqual((yield* readDatabase(dbPath)).history, migrationManifest);
       }).pipe(Effect.provide(layerBackupHome)),
   );
 
