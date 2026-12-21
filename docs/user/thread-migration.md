@@ -13,7 +13,7 @@ Sending your first message starts a fresh provider session using the [portable h
 
 ## Keeping a recovery copy
 
-When an update changes the database and the disk can clone files (most Macs, and Linux on btrfs), T3 Code keeps a copy from before the update in `db-backups` inside your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`). It deletes the copy after a week, or when a later update saves a new one. On other disks, or when space is short, it updates without a copy.
+When an update changes the database and the disk can clone files (most Macs, and Linux on filesystems such as btrfs), T3 Code keeps a copy from before the update in `db-backups` inside your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`). It deletes the copy after a week, or when a later update saves a new one. On other disks, or when space is short, it updates without a copy.
 
 T3 Code does not have a whole-thread export command. To keep a copy of everything, including attachments and settings, stop the server and back up the whole `userdata` directory.
 

@@ -324,6 +324,7 @@ const layerFiles = (overrides: Partial<typeof BackupFiles.Service> = {}) =>
   Layer.succeed(BackupFiles, {
     canClone: () => Promise.resolve(true),
     readFreeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER),
+    readCloneMetadataSpace: () => Promise.resolve(undefined),
     clone: (source, target) => NodeFSP.copyFile(source, target).then(() => true),
     ...overrides,
   });
@@ -377,7 +378,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
 
   it.effect.each<readonly [string, Partial<typeof BackupFiles.Service>]>([
     ["the disk cannot clone", { canClone: () => Promise.resolve(false) }],
-    ["space is short", { readFreeBytes: () => Promise.resolve(1024 ** 3) }],
+    [
+      "metadata space is short",
+      { readCloneMetadataSpace: () => Promise.resolve({ free: 1, needed: 2 }) },
+    ],
     ["cloning fails", { clone: () => Promise.resolve(false) }],
     ["the check fails", { canClone: () => Promise.reject(new Error("statfs failed")) }],
     [
@@ -394,6 +398,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       assert.deepStrictEqual(live.topics, ["topic-1", "topic-wal"]);
       assert.deepStrictEqual(yield* listBackups, []);
     }).pipe(Effect.provide(Layer.merge(layerBackupHome, layerFiles(files)))),
+  );
+
+  it.effect("gives up its backups when an upgrade is short of space", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* seedFork11Database();
+      const directory = yield* backupDirectory;
+      yield* fs.makeDirectory(directory);
+      for (const target of [138, BUILD_MIGRATION_HEAD]) {
+        const name = ownBackupName(target, 135, "20261201T000000000Z");
+        yield* fs.writeFileString(path.join(directory, name), "saved earlier");
+      }
+      yield* startServerDatabase;
+      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, migrationManifest);
+      assert.deepStrictEqual(yield* listBackups, []);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerBackupHome,
+          layerFiles({ readFreeBytes: () => Promise.resolve(1024 ** 3) }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps the backup with the earliest schema after interrupted upgrades", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* seedFork11Database();
+      const directory = yield* backupDirectory;
+      yield* fs.makeDirectory(directory);
+      const original = ownBackupName(BUILD_MIGRATION_HEAD, 135, "20261201T000000000Z");
+      const retried = ownBackupName(BUILD_MIGRATION_HEAD, 137, "20261202T000000000Z");
+      for (const name of [original, retried]) {
+        yield* fs.writeFileString(path.join(directory, name), "saved earlier");
+      }
+      yield* startServerDatabase;
+      const kept = (yield* listBackups).map((file) => path.basename(file));
+      assert.equal(kept.length, 2);
+      assert.include(kept, original);
+      assert.notInclude(kept, retried);
+    }).pipe(Effect.provide(layerBackupHome)),
   );
 
   it.effect("removes a backup a week after its upgrade", () =>

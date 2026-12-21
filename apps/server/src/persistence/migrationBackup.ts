@@ -14,7 +14,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import { isNoCopyOnWrite, markNoCopyOnWrite } from "../noCopyOnWrite.ts";
-import { isProcessAlive } from "../serverRuntimeState.ts";
 import { filesystemBackupSpaceProbe, runCp, type BackupSpaceProbe } from "../serviceLauncher.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest } from "./Migrations.ts";
 import { reconciledForkHistory } from "./reconcileForkMigrations.ts";
@@ -22,10 +21,12 @@ import { reconciledForkHistory } from "./reconcileForkMigrations.ts";
 // After an upgrade that stopped partway: a retry that cannot reuse the first backup keeps it too.
 const KEPT_BACKUPS = 2;
 const BACKUP_LIFETIME = Duration.days(7);
+// Cloning takes well under a second, except for a badly fragmented file on btrfs.
+const BACKUP_TIMEOUT = Duration.seconds(30);
 const GIB = 1024 ** 3;
 
 export const BackupFiles = Context.Reference<
-  Pick<BackupSpaceProbe, "canClone" | "readFreeBytes"> & {
+  BackupSpaceProbe & {
     /** False when the file could not be cloned. */
     readonly clone: (source: string, target: string, signal: AbortSignal) => Promise<boolean>;
   }
@@ -186,14 +187,19 @@ const saveBackup = Effect.fnUntraced(function* (dbPath: string, directory: strin
   const names = backupNames(base);
   const entries = yield* fs.readDirectory(directory);
   for (const entry of entries) {
-    const staging = names.staging.exec(entry);
-    if (staging === null) continue;
-    const pid = Number(staging[5]);
-    // Server ownership keeps other processes out; a live PID here was reused.
-    if (pid !== process.pid && isProcessAlive(pid)) continue;
+    // Server ownership keeps other processes out, so nothing is still writing these.
+    if (!names.staging.test(entry)) continue;
     yield* fs.remove(path.join(directory, entry), { force: true }).pipe(Effect.ignore);
   }
   const backups = ownBackups(base, entries);
+
+  // A clone keeps every page the upgrade rewrites: a sixth of a 12 GB database when measured.
+  const headroom = Math.max(GIB, live.pageCount * live.pageSize * 0.25);
+  if ((yield* Effect.promise(() => files.readFreeBytes(directory))) <= headroom) {
+    // The space matters more, also after an upgrade that a full disk stopped.
+    for (const { entry } of backups) yield* removeDatabase(path.join(directory, entry));
+    return;
+  }
 
   // A stopped upgrade to this build resumes here; its first backup holds the data from before it.
   for (const backup of backups
@@ -213,14 +219,12 @@ const saveBackup = Effect.fnUntraced(function* (dbPath: string, directory: strin
 
   // SQLite keeps -wal beside the resolved file, not beside a symlink to it.
   const source = yield* fs.realPath(dbPath);
-  // The clone keeps every page the upgrade rewrites: a sixth of a 12 GB database when measured.
-  const headroom = Math.max(GIB, live.pageCount * live.pageSize * 0.25);
   const canClone = yield* Effect.promise(async () => {
     // Btrfs refuses reflinks between No_COW and copy-on-write files.
     if (await isNoCopyOnWrite(source)) await markNoCopyOnWrite(directory);
-    return (
-      (await files.canClone(source, directory)) && (await files.readFreeBytes(directory)) > headroom
-    );
+    if (!(await files.canClone(source, directory))) return false;
+    const metadata = await files.readCloneMetadataSpace(source, directory);
+    return metadata === undefined || metadata.free >= metadata.needed;
   });
   if (!canClone) return;
 
@@ -267,8 +271,11 @@ const saveBackup = Effect.fnUntraced(function* (dbPath: string, directory: strin
   }).pipe(Effect.ensuring(removeDatabase(staging)));
   if (!saved) return;
 
-  // Backups of upgrades that finished are replaced by this one.
-  const interrupted = backups.filter(({ target }) => target > latestId(live.history));
+  // Backups of upgrades that finished are replaced by this one. Of the others, the earliest
+  // schema is the one an older release can open.
+  const interrupted = backups
+    .filter(({ target }) => target > latestId(live.history))
+    .toSorted((left, right) => left.from - right.from);
   const kept = new Set(interrupted.slice(0, KEPT_BACKUPS - 1));
   for (const backup of backups) {
     if (!kept.has(backup)) yield* removeDatabase(path.join(directory, backup.entry));
@@ -288,6 +295,7 @@ export const backupBeforeMigrations = Effect.fn("backupBeforeMigrations")(functi
   const path = yield* Path.Path;
   const directory = path.join(path.dirname(dbPath), ServerConfig.MIGRATION_BACKUP_DIRECTORY);
   yield* saveBackup(dbPath, directory).pipe(
+    Effect.timeout(BACKUP_TIMEOUT),
     Effect.flatMap((backup) =>
       Effect.log(
         backup === undefined
