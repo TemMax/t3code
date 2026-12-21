@@ -104,7 +104,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       }
       // The remote parent delegated the source thread, not its forks.
       // Nor is a fork a step of the run its source was one of, part of its move, or the asker of its
-      // question. It also starts without the source's team choice.
+      // question. It also starts without the source's team choice or a team step's lean session.
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
@@ -112,6 +112,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
         handoff: _handoff,
         agentTeamId: _agentTeamId,
+        leanSession: _leanSession,
+        // A fork starts unpinned, so the source's pin scope does not follow it.
+        pinScope: _pinScope,
         // The source's board and notes stay keyed to the source, so their counters stay there too.
         groupReportNow: _groupReportNow,
         boardTopicCount: _boardTopicCount,
