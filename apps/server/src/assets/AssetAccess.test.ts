@@ -25,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
@@ -784,6 +785,53 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(!symlinksSupported)("does not issue or serve URLs for migration backups", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const backupDir = path.join(config.stateDir, ServerConfig.MIGRATION_BACKUP_DIRECTORY);
+      const backup = path.join(backupDir, "statev2-before-2-from-1-20261221T120000000Z.pdf");
+      const partial = path.join(backupDir, ".statev2.sqlite.123.partial.pdf");
+      yield* fs.makeDirectory(backupDir, { recursive: true });
+      yield* fs.writeFileString(backup, "%PDF-1.4");
+      yield* fs.writeFileString(partial, "%PDF-1.4");
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-backup-" }));
+      yield* fs.symlink(backupDir, path.join(root, "backups"));
+      const threadId = ThreadId.make("thread-1");
+      for (const resource of [
+        { _tag: "media-file", threadId, path: backup, disposition: "attachment" },
+        { _tag: "media-file", threadId, path: partial },
+        { _tag: "media-file", threadId, path: path.join(root, "backups", path.basename(backup)) },
+        { _tag: "draft-workspace-file", cwd: backupDir, path: path.basename(partial) },
+        {
+          _tag: "draft-workspace-file",
+          cwd: config.stateDir,
+          path: `${ServerConfig.MIGRATION_BACKUP_DIRECTORY}/${path.basename(backup)}`,
+        },
+      ] as const) {
+        const error = yield* issueAssetUrl({ resource }).pipe(Effect.flip);
+        expect(error._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }
+
+      yield* fs.writeFileString(path.join(root, "real.pdf"), "%PDF-1.4");
+      const link = path.join(root, "report.pdf");
+      yield* fs.symlink(path.join(root, "real.pdf"), link);
+      const issued = yield* issueAssetUrl({
+        resource: { _tag: "workspace-file", threadId, path: "report.pdf" },
+        workspaceRoot: root,
+      });
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      const resolveIssued = resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+      expect(yield* resolveIssued).toMatchObject({ path: path.join(root, "real.pdf") });
+
+      yield* fs.remove(link);
+      yield* fs.symlink(backup, link);
+      expect(yield* resolveIssued).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.skipIf(!symlinksSupported)(
     "binds media URLs to the canonical target and rejects symlink substitution",
     () =>
@@ -1271,15 +1319,47 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" });
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" }),
+      );
       const directory = path.join(root, ...Array.from({ length: 16 }, () => "d".repeat(200)));
-      yield* fileSystem.makeDirectory(directory, { recursive: true });
       const filePath = path.join(directory, "diagram.png");
-      yield* fileSystem.writeFileString(filePath, "png bytes");
+      // macOS refuses paths over 1024 bytes, so there the deep folder is served from a short one.
+      const shortDirectory = path.join(root, "short");
+      const files = yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(
+        Effect.as(fileSystem),
+        Effect.catchIf(
+          (error) =>
+            Predicate.hasProperty(error.reason.cause, "code") &&
+            error.reason.cause.code === "ENAMETOOLONG",
+          () =>
+            fileSystem.makeDirectory(shortDirectory).pipe(
+              Effect.as(
+                FileSystem.FileSystem.of({
+                  ...fileSystem,
+                  realPath: (candidate) =>
+                    fileSystem
+                      .realPath(candidate.replace(directory, shortDirectory))
+                      .pipe(Effect.map((resolved) => resolved.replace(shortDirectory, directory))),
+                  stat: (candidate) =>
+                    fileSystem.stat(candidate.replace(directory, shortDirectory)),
+                }),
+              ),
+            ),
+        ),
+      );
+      yield* fileSystem.writeFileString(
+        files === fileSystem ? filePath : path.join(shortDirectory, "diagram.png"),
+        "png bytes",
+      );
+      expect(filePath.length).toBeGreaterThan(1024);
       const input = yield* decodeCreateUrlInput({
         resource: { _tag: "workspace-file", threadId: "thread-1", path: filePath },
       });
-      const result = yield* issueAssetUrl({ ...input, workspaceRoot: root });
+      const result = yield* issueAssetUrl({ ...input, workspaceRoot: root }).pipe(
+        Effect.provideService(FileSystem.FileSystem, files),
+      );
+      expect(result.relativeUrl.length).toBeGreaterThan(4096);
       yield* decodeCreateUrlResult(result);
     }).pipe(Effect.provide(layerTest)),
   );

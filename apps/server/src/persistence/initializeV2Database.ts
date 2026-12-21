@@ -63,7 +63,7 @@ const removeAbandonedCopies = Effect.fn("removeAbandonedCopies")(function* (dire
   }
 });
 
-/** Its copied legacy tables remain the source for lazy transcript import. */
+/** Its copied legacy tables remain the source for lazy transcript import. True when this call created the V2 file. */
 export const initializeV2Database = Effect.fn("initializeV2Database")(function* (
   destinationPath: string,
 ) {
@@ -72,9 +72,9 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
   const directory = path.dirname(destinationPath);
   const sourcePath = path.join(directory, "state.sqlite");
   yield* removeAbandonedCopies(directory).pipe(Effect.ignore({ log: true }));
-  yield* Effect.gen(function* () {
-    if (yield* fs.exists(destinationPath)) return;
-    if (!(yield* fs.exists(sourcePath))) return;
+  return yield* Effect.gen(function* () {
+    if (yield* fs.exists(destinationPath)) return false;
+    if (!(yield* fs.exists(sourcePath))) return false;
     const error = missingDatabaseError(destinationPath);
     if (error) return yield* error;
     const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
@@ -98,10 +98,11 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
     });
     // Check the exact snapshot before it can become the permanent V2 database.
     yield* checkDatabaseFile(snapshotPath);
-    yield* fs.link(snapshotPath, destinationPath).pipe(
+    return yield* fs.link(snapshotPath, destinationPath).pipe(
+      Effect.as(true),
       Effect.catchIf(
         (error) => error.reason._tag === "AlreadyExists",
-        (_error) => Effect.void,
+        (_error) => Effect.succeed(false),
       ),
     );
   }).pipe(

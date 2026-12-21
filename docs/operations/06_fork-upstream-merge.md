@@ -42,11 +42,19 @@ overlap:
   `UPDATE` the migration table to a number that does not exist yet.
 - Repeat the upgrade and restart test on a copy of a real database.
 
-Before starting a new desktop build, keep your own consistent SQLite backup (for example with
-`sqlite3 statev2.sqlite ".backup <copy>"`). Desktop takes no snapshot before installing, and the
-server's temporary snapshot is not a replacement. To roll back, stop every process that owns the
-database, move the database and its old `-wal` and `-shm` files aside, then restore the backup.
-Never leave another database's WAL beside the restored file.
+Updating asks nothing of users: they make no copy before an ordinary update. Before releasing a
+build with new migrations, check the automatic protection on a copy of a real database from the
+previous fork build:
+
+- The new server takes a local snapshot of the database before it runs migrations, then opens the
+  migrated database and survives a restart.
+- The previous build, started against the migrated copy, refuses it on its own instead of reading
+  it. Going back is not automatic.
+
+Count on it for the database only, not attachments or the rest of userdata. Rehearse a restore
+apart from the ordinary update, on a separate copy: stop every process that owns that copy, move
+the database and its `-wal` and `-shm` files aside, restore the snapshot and start the previous
+build on it. Never leave another database's `-wal` or `-shm` beside the restored file.
 
 ## 4. Disable new upstream workflows
 

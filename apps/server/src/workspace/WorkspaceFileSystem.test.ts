@@ -274,6 +274,60 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect.skipIf(!symlinksSupported)(
+      "does not read migration backups or their partial copies",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const backupDir = path.join(config.stateDir, ServerConfig.MIGRATION_BACKUP_DIRECTORY);
+          const backup = "statev2-before-2-from-1-20261221T120000000Z.sqlite";
+          const partial = `.${backup}.123.partial`;
+          yield* writeTextFile(backupDir, backup, "example\n");
+          yield* writeTextFile(backupDir, partial, "example\n");
+          yield* writeTextFile(backupDir, "notes.md", "example\n");
+          yield* fileSystem.symlink(backupDir, path.join(cwd, "linked-backups"));
+          yield* fileSystem.symlink(path.join(backupDir, backup), path.join(cwd, "backup.sqlite"));
+          yield* writeTextFile(
+            cwd,
+            `${ServerConfig.MIGRATION_BACKUP_DIRECTORY}/notes.md`,
+            "# Notes\n",
+          );
+
+          for (const input of [
+            { cwd, relativePath: path.join(backupDir, backup) },
+            { cwd, relativePath: path.join(backupDir, partial) },
+            {
+              cwd: config.stateDir,
+              relativePath: `${ServerConfig.MIGRATION_BACKUP_DIRECTORY}/notes.md`,
+            },
+            { cwd: backupDir, relativePath: backup },
+            { cwd, relativePath: `linked-backups/${partial}` },
+            { cwd, relativePath: "backup.sqlite" },
+          ]) {
+            const error = yield* workspaceFileSystem.readFile(input).pipe(Effect.flip);
+            expect(error).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+          }
+          const metadata = yield* workspaceFileSystem.getMetadata({
+            paths: [
+              backupDir,
+              path.join(backupDir, partial),
+              path.join(cwd, "linked-backups", backup),
+              path.join(cwd, ServerConfig.MIGRATION_BACKUP_DIRECTORY, "notes.md"),
+            ],
+          });
+          expect(metadata.entries).toEqual([null, null, null, { kind: "file", byteLength: 8 }]);
+          const result = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: `${ServerConfig.MIGRATION_BACKUP_DIRECTORY}/notes.md`,
+          });
+          expect(result).toMatchObject({ contents: "# Notes\n", truncated: false });
+        }),
+    );
+
     // Agents on Windows copy paths from Git Bash, which prints `C:\x` as `/c/x`.
     it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
       "reads a Git Bash drive path on Windows",

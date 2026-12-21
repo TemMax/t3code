@@ -653,16 +653,23 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  /** Runs before the first write to a database that already has a migration history. */
+  readonly beforeChanges?: Effect.Effect<void, Migrator.MigrationError> | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  beforeChanges,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   const { latest: latestRecordedId, preview, fork } = yield* checkMigrations(toMigrationInclusive);
+  const target = toMigrationInclusive ?? BUILD_MIGRATION_HEAD;
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
+  if (preview || latestRecordedId < target) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  }
+  if (beforeChanges && (fork || preview || (latestRecordedId > 0 && latestRecordedId < target))) {
+    yield* beforeChanges;
   }
   // Deletes only the stale fork rows checkMigrations already left out of latestRecordedId.
   if (fork) yield* reconcileForkMigrations();

@@ -18,6 +18,7 @@ import {
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import { backupBeforeMigrations } from "./migrationBackup.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
@@ -63,8 +64,27 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
+interface LayerFromPathOptions {
+  /** False when the database was just copied from a V1 file that stays untouched. */
+  readonly backup?: boolean | undefined;
+}
+
+const migrate = Effect.fn("SqlitePersistence.migrate")(function* (
+  dbPath: string,
+  { backup = true }: LayerFromPathOptions,
+) {
+  if (!backup) return yield* runMigrations();
+  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | SqlClient.SqlClient>();
+  return yield* runMigrations({
+    beforeChanges: backupBeforeMigrations(dbPath).pipe(Effect.provideContext(context)),
+  });
+});
+
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
-const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
+const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* (
+  dbPath: string,
+  options: LayerFromPathOptions,
+) {
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
     Effect.catchTags({
@@ -72,7 +92,7 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
   );
-  yield* runMigrations();
+  yield* migrate(dbPath, options);
 }, Effect.scoped);
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
@@ -114,8 +134,13 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
 
 const layerSetup = makeLayerSetup(runMigrations());
 
-const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<never, E, R>) =>
-  Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
+const makeLayerFromPath = <E, R>(
+  makeSetup: (dbPath: string, options: LayerFromPathOptions) => Layer.Layer<never, E, R>,
+) =>
+  Effect.fn("makeSqlitePersistenceLive")(function* (
+    dbPath: string,
+    options: LayerFromPathOptions = {},
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const sqliteClientLayer = yield* SqliteClientLayer;
@@ -144,7 +169,7 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
       );
     }
     return Layer.provideMerge(
-      makeSetup(dbPath),
+      makeSetup(dbPath, options),
       sqliteClientLayer({
         filename: dbPath,
         readerWorker: true,
@@ -162,7 +187,9 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
     );
   }, Layer.unwrap);
 
-export const layerFromPath = makeLayerFromPath(() => layerSetup);
+export const layerFromPath = makeLayerFromPath((dbPath, options) =>
+  makeLayerSetup(migrate(dbPath, options)),
+);
 
 export const layerMemory = Layer.provideMerge(
   layerSetup,
@@ -170,13 +197,16 @@ export const layerMemory = Layer.provideMerge(
 );
 
 const makeLayerConfig = <E, R>(
-  fromPath: (dbPath: string) => Layer.Layer<SqlClient.SqlClient, E, R>,
+  fromPath: (
+    dbPath: string,
+    options: LayerFromPathOptions,
+  ) => Layer.Layer<SqlClient.SqlClient, E, R>,
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
-      yield* initializeV2Database(dbPath);
-      return fromPath(dbPath);
+      const imported = yield* initializeV2Database(dbPath);
+      return fromPath(dbPath, { backup: !imported });
     }),
   );
 
@@ -184,5 +214,5 @@ export const layerConfig = makeLayerConfig(layerFromPath);
 
 /** For CLI commands: pending migrations run only while no server owns the T3 home. */
 export const layerCliConfig = makeLayerConfig(
-  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
+  makeLayerFromPath((dbPath, options) => makeLayerSetup(runMigrationsAsOwner(dbPath, options))),
 );
