@@ -668,16 +668,23 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   if (preview || latestRecordedId < target) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
-  if (beforeChanges && (fork || preview || (latestRecordedId > 0 && latestRecordedId < target))) {
-    yield* beforeChanges;
-  }
-  // Deletes only the stale fork rows checkMigrations already left out of latestRecordedId.
-  if (fork) yield* reconcileForkMigrations();
-  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
+  if (beforeChanges && (fork || preview || (latestRecordedId > 0 && latestRecordedId < target))) {
+    const step = { current: 1, total: Math.max(1, pending.length), backup: true };
+    if (Option.isSome(progress)) yield* Ref.set(progress.value.current, step);
+    yield* Effect.log(formatDatabaseMigrationProgress(step));
+    yield* beforeChanges.pipe(
+      Effect.ensuring(
+        Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void,
+      ),
+    );
+  }
+  // Deletes only the stale fork rows checkMigrations already left out of latestRecordedId.
+  if (fork) yield* reconcileForkMigrations();
+  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];

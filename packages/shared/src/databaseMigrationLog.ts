@@ -7,9 +7,10 @@ export const DATABASE_MIGRATION_PROGRESS_MESSAGE = "Upgrading database";
 export const DATABASE_MIGRATIONS_FINISHED_MESSAGE = "Migrations ran successfully";
 
 const LONG_STEP_SUFFIX = ", long step";
+const BACKUP_SUFFIX = ", saving a copy";
 
 export function formatDatabaseMigrationProgress(progress: DatabaseMigrationProgress): string {
-  const suffix = progress.long ? LONG_STEP_SUFFIX : "";
+  const suffix = progress.backup ? BACKUP_SUFFIX : progress.long ? LONG_STEP_SUFFIX : "";
   return `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${progress.current} of ${progress.total}${suffix})`;
 }
 
@@ -35,7 +36,7 @@ export function databaseMigrationProgress(
   const end = output.indexOf("\n", step);
   const line = output.slice(step, end === -1 ? undefined : end);
   const match =
-    /^Upgrading database \((\d+) of (\d+)(, long step)?\)/.exec(line) ??
+    /^Upgrading database \((\d+) of (\d+)(, long step|, saving a copy)?\)/.exec(line) ??
     /(?:progress=|"progress"\s*:\s*)"(\d+) of (\d+)"/.exec(line);
   if (!match) return previous;
   const current = Number(match[1]);
@@ -44,6 +45,11 @@ export function databaseMigrationProgress(
     Number.isSafeInteger(total) &&
     current > 0 &&
     current <= total
-    ? { current, total, ...(match[3] === LONG_STEP_SUFFIX ? { long: true } : {}) }
+    ? {
+        current,
+        total,
+        ...(match[3] === LONG_STEP_SUFFIX ? { long: true } : {}),
+        ...(match[3] === BACKUP_SUFFIX ? { backup: true } : {}),
+      }
     : previous;
 }

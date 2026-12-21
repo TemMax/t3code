@@ -1587,6 +1587,8 @@ export const DatabaseMigrationProgress = Schema.Struct({
   current: Schema.Int.check(Schema.isGreaterThan(0)),
   total: Schema.Int.check(Schema.isGreaterThan(0)),
   long: Schema.optionalKey(Schema.Boolean),
+  /** The database is being copied before the first step changes it. */
+  backup: Schema.optionalKey(Schema.Boolean),
 });
 export type DatabaseMigrationProgress = typeof DatabaseMigrationProgress.Type;
 

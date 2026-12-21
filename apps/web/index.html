@@ -781,7 +781,7 @@
         const render = (progress) => {
           migrationPanel.hidden = !progress;
           if (!progress) return;
-          const key = `${progress.current}/${progress.total}`;
+          const key = progress.backup ? "backup" : `${progress.current}/${progress.total}`;
           if (key !== stepKey) {
             stepKey = key;
             stepStartedAt = Date.now();
@@ -790,7 +790,9 @@
           done.style.width = `${((progress.current - 1) / progress.total) * 100}%`;
           step.style.width = `${(progress.current / progress.total) * 100}%`;
           // Only the step count is live; announcing the clock would interrupt every second.
-          const countText = `Step ${progress.current} of ${progress.total}`;
+          const countText = progress.backup
+            ? "Saving a copy of your data first"
+            : `Step ${progress.current} of ${progress.total}`;
           if (count.textContent !== countText) count.textContent = countText;
           elapsedLabel.textContent = elapsed >= 3000 ? ` · ${formatElapsed(elapsed)}` : "";
           hint.hidden = !progress.long && elapsed < 15000;
