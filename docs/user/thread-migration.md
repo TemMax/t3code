@@ -13,7 +13,9 @@ Sending your first message starts a fresh provider session using the [portable h
 
 ## Keeping a recovery copy
 
-T3 Code does not have a whole-thread export command. Before a major server update, stop the server and back up your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`).
+Before an update changes the database, T3 Code saves a copy of it in `db-backups` inside your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`), and deletes the copy after a week. The copy can take as much disk space as the database. If it does not fit, T3 Code leaves the database unchanged and says how much space to free. To get the space back sooner, delete the files in `db-backups` once the new version works.
+
+The copy holds the database only. T3 Code does not have a whole-thread export command, so to keep attachments and settings too, stop the server and back up the whole `userdata` directory.
 
 If a migrated transcript is missing, inspect your backup read-only without pointing a server at it:
 

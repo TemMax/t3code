@@ -47,7 +47,8 @@ build with new migrations, check the automatic protection on a copy of a real da
 previous fork build:
 
 - The new server takes a local snapshot of the database before it runs migrations, then opens the
-  migrated database and survives a restart.
+  migrated database and survives a restart. The snapshot is a clone on APFS and btrfs and a full
+  copy elsewhere, so check both when that code changes.
 - The previous build, started against the migrated copy, refuses it on its own instead of reading
   it. Going back is not automatic.
 

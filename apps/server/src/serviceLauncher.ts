@@ -342,7 +342,7 @@ async function serviceLogPath(
 const DB_FILE_SUFFIXES = ["", "-wal", "-shm"] as const;
 const RESTORE_MARKER = ".restore-pending";
 
-const databaseBackupDir = (baseDir: string, updateId: string) =>
+export const databaseBackupDir = (baseDir: string, updateId: string) =>
   NodePath.join(baseDir, "runtime", "db-backup", updateId);
 
 const databaseBackupFile = (backupDir: string, suffix: (typeof DB_FILE_SUFFIXES)[number]) =>
@@ -412,7 +412,7 @@ async function syncDirectory(directory: string): Promise<void> {
   }
 }
 
-function runCp(args: ReadonlyArray<string>, signal?: AbortSignal): Promise<boolean> {
+export function runCp(args: ReadonlyArray<string>, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     NodeChildProcess.execFile("cp", args, { signal }, (error) => resolve(error === null));
   });
@@ -608,7 +608,7 @@ export interface BackupSpaceProbe {
   ) => Promise<{ readonly free: number; readonly needed: number } | undefined>;
 }
 
-const filesystemBackupSpaceProbe: BackupSpaceProbe = {
+export const filesystemBackupSpaceProbe: BackupSpaceProbe = {
   readFreeBytes: async (directory) => {
     const stats = await NodeFSP.statfs(directory);
     return stats.bavail * stats.bsize;

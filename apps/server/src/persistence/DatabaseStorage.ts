@@ -18,6 +18,7 @@ import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
+import { removeExpiredBackups } from "./migrationBackup.ts";
 import { forkParked } from "../serverActivation.ts";
 
 // Bound each reclaim pass to one minute of churn.
@@ -201,6 +202,12 @@ const make = Effect.gen(function* () {
     Effect.sleep(firstCompactionDelay).pipe(
       Effect.andThen(
         compact.pipe(
+          Effect.andThen(
+            removeExpiredBackups(config.dbPath).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, path),
+            ),
+          ),
           Effect.andThen(publishStatus),
           Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
         ),

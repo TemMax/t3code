@@ -23,7 +23,10 @@ import {
 import GroupBoard from "./Migrations/165_GroupBoard.ts";
 import ThreadNotes from "./Migrations/166_ThreadNotes.ts";
 import GroupParentIndex from "./Migrations/167_GroupParentIndex.ts";
+import { SERVICE_LAUNCHER_CONTEXT_ENV } from "../cloud/serviceProtocol.ts";
+import { databaseBackupDir } from "../serviceLauncher.ts";
 import { databaseMigrationHead } from "./databaseMigrationHead.ts";
+import { BackupProbe, removeExpiredBackups } from "./migrationBackup.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const makeRecordingSqliteClientLayer = () => {
@@ -315,10 +318,17 @@ const copyDatabase = (source: string, destination: string) =>
 
 const startServerDatabase = Effect.void.pipe(Effect.provide(SqlitePersistence.layerConfig));
 
+const withoutCloning = (freeBytes: number) =>
+  Effect.provideService(BackupProbe, {
+    canClone: () => Promise.resolve(false),
+    readFreeBytes: () => Promise.resolve(freeBytes),
+  });
+
 const layerBackupHome = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-backup-" });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before migrations", (it) => {
-  it.effect("backs up a fork.11 database with its WAL once, before upgrading it", () =>
+  // "cloned" copies in full where the test's filesystem cannot clone.
+  it.effect.each(["cloned", "in full"])("backs up a fork.11 database and its WAL (%s)", (copied) =>
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
       const path = yield* Path.Path;
@@ -356,6 +366,66 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       // A restart on the current schema neither copies nor prunes.
       yield* startServerDatabase;
       assert.deepStrictEqual(yield* listBackups, backups);
+    }).pipe(
+      copied === "cloned" ? (effect) => effect : withoutCloning(Number.MAX_SAFE_INTEGER),
+      Effect.provide(layerBackupHome),
+    ),
+  );
+
+  it.effect("needs space only for a full copy, and frees a finished upgrade's backup for it", () =>
+    Effect.gen(function* () {
+      const { dbPath, baseDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* seedFork11Database();
+      const directory = yield* backupDirectory;
+      yield* fs.makeDirectory(directory);
+      const finished = path.join(directory, ownBackupName(138, 135, "20261201T000000000Z"));
+      yield* fs.writeFileString(finished, "saved before the upgrade to 138");
+
+      const refused = yield* startServerDatabase.pipe(withoutCloning(0), Effect.flip);
+      assert.include(refused.message, "0.0 GB is free.");
+      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, fork11History);
+      assert.deepStrictEqual(yield* listBackups, []);
+
+      // The launcher's copy covers an update's first start, so that start does not need its own.
+      const update = {
+        id: "update-1",
+        fromVersion: "0.1.16",
+        targetVersion: "0.1.17",
+        dbPath,
+        status: "pending",
+      };
+      yield* fs.makeDirectory(databaseBackupDir(baseDir, update.id), { recursive: true });
+      yield* startServerDatabase.pipe(
+        withoutCloning(0),
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_HOME: baseDir,
+          [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
+            protocol: 4,
+            childVersion: update.targetVersion,
+            update,
+          }),
+        }),
+      );
+      assert.deepStrictEqual((yield* readDatabase(dbPath)).history, migrationManifest);
+      assert.deepStrictEqual(yield* listBackups, []);
+    }).pipe(Effect.provide(layerBackupHome)),
+  );
+
+  it.effect("removes a backup a week after its upgrade", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* seedFork11Database();
+      yield* startServerDatabase;
+      const backups = yield* listBackups;
+      assert.equal(backups.length, 1);
+      yield* TestClock.adjust("7 days");
+      yield* removeExpiredBackups(dbPath);
+      assert.deepStrictEqual(yield* listBackups, backups);
+      yield* TestClock.adjust("1 second");
+      yield* removeExpiredBackups(dbPath);
+      assert.deepStrictEqual(yield* listBackups, []);
     }).pipe(Effect.provide(layerBackupHome)),
   );
 
@@ -498,7 +568,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
     }).pipe(Effect.provide(layerBackupHome)),
   );
 
-  it.effect("does not reuse a backup saved before an upgrade to an earlier build", () =>
+  it.effect("replaces the backup of a finished upgrade to an earlier build", () =>
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -517,17 +587,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       yield* TestClock.setTime(Date.parse("2026-12-21T10:00:00.000Z"));
       yield* startServerDatabase;
       const backups = yield* listBackups;
-      assert.equal(backups.length, 2);
-      assert.equal(backups[0], earlier);
+      assert.equal(backups.length, 1);
       assert.match(
-        path.basename(backups[1]!),
+        path.basename(backups[0]!),
         new RegExp(`^statev2-before-${BUILD_MIGRATION_HEAD}-from-${earlierHead}-20261221T`),
       );
       assert.deepStrictEqual(
-        (yield* readDatabase(backups[1]!)).history,
+        (yield* readDatabase(backups[0]!)).history,
         migrationManifest.filter(([id]) => id <= earlierHead),
       );
-      assert.deepStrictEqual((yield* readDatabase(earlier)).history, fork11History);
     }).pipe(Effect.provide(layerBackupHome)),
   );
 
