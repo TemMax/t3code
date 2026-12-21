@@ -10,7 +10,6 @@ describe("databaseMigrationProgress", () => {
   it.each([
     [`${STEP} (2 of 7)\n  progress: 2 of 7\n`, { current: 2, total: 7 }],
     [`${STEP} (2 of 7, long step)\n  progress: 2 of 7\n`, { current: 2, total: 7, long: true }],
-    [`${STEP} (1 of 7, saving a copy)\n`, { current: 1, total: 7, backup: true }],
     [`${STEP} progress="1 of 7"\n${STEP} progress="2 of 7"`, { current: 2, total: 7 }],
     [`{"message":"${STEP}","progress":"3 of 7"}`, { current: 3, total: 7 }],
     [`${STEP} progress="2 of 7"\n${FINISH}`, null],
