@@ -1,9 +1,8 @@
-import { DEFAULT_CLIENT_SETTINGS, type DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -32,8 +31,8 @@ export interface AutoInstallInput {
   readonly attemptedVersions: ReadonlySet<string>;
 }
 
+// DesktopUpdates owns the download, so the broken-update retry budget applies to it too.
 export type AutoInstallStep =
-  | { readonly action: "download" }
   | { readonly action: "install"; readonly version: string }
   | { readonly action: "wait" };
 
@@ -42,16 +41,14 @@ const WAIT: AutoInstallStep = { action: "wait" };
 export function nextAutoInstallStep(input: AutoInstallInput): AutoInstallStep {
   const { state } = input;
   if (!input.enabled || !state.enabled) return WAIT;
-  const target = state.downloadedVersion ?? state.availableVersion;
+  if (state.status !== "downloaded" || state.downloadedVersion === null) return WAIT;
   // A failed install retries only when the user asks; repeating it would restart backends in a loop.
   if (
-    target !== null &&
-    (target === state.notAppliedVersion || input.attemptedVersions.has(target))
+    state.downloadedVersion === state.notAppliedVersion ||
+    input.attemptedVersions.has(state.downloadedVersion)
   ) {
     return WAIT;
   }
-  if (state.status === "available") return { action: "download" };
-  if (state.status !== "downloaded" || state.downloadedVersion === null) return WAIT;
 
   const fresh = input.reports.filter(
     (report) => input.nowMs - report.reportedAtMs <= AGENT_ACTIVITY_REPORT_TTL_MS,
@@ -82,11 +79,7 @@ export const make = Effect.gen(function* () {
   const reportsRef = yield* Ref.make<ReadonlyMap<number, AgentActivityReport>>(new Map());
   const attemptedRef = yield* Ref.make<ReadonlySet<string>>(new Set());
 
-  const enabled = clientSettings.get.pipe(
-    Effect.map(Option.getOrElse(() => DEFAULT_CLIENT_SETTINGS)),
-    Effect.orElseSucceed(() => DEFAULT_CLIENT_SETTINGS),
-    Effect.map((settings) => settings.autoInstallDesktopUpdates),
-  );
+  const enabled = DesktopClientSettings.autoInstallDesktopUpdates(clientSettings);
 
   const tick = Effect.gen(function* () {
     const step = nextAutoInstallStep({
@@ -97,15 +90,11 @@ export const make = Effect.gen(function* () {
       systemIdleSeconds: yield* powerMonitor.getSystemIdleTime,
       attemptedVersions: yield* Ref.get(attemptedRef),
     });
-    if (step.action === "download") {
-      yield* logInfo("downloading update automatically");
-      yield* updates.download;
-    } else if (step.action === "install") {
-      if (!DesktopState.canDiscardTeamDrafts(desktopState, "unattended")) return;
-      yield* Ref.update(attemptedRef, (versions) => new Set([...versions, step.version]));
-      yield* logInfo("installing update automatically", { version: step.version });
-      yield* updates.installPrepared(step.version);
-    }
+    if (step.action !== "install") return;
+    if (!DesktopState.canDiscardTeamDrafts(desktopState, "unattended")) return;
+    yield* Ref.update(attemptedRef, (versions) => new Set([...versions, step.version]));
+    yield* logInfo("installing update automatically", { version: step.version });
+    yield* updates.installPrepared(step.version, "unattended");
   }).pipe(
     Effect.catchCause((cause) =>
       logWarning("automatic update tick failed", {

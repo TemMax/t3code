@@ -11,7 +11,7 @@ import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { AcpRegistrySettings, isKimiCode } from "@t3tools/provider-acp-registry/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const decodeAcpSettings = Schema.decodeUnknownOption(AcpRegistrySettings);
@@ -27,7 +27,7 @@ export function resolveUsageAccess(
     readonly session: SessionGrantInput | null;
     readonly hasSessionError: boolean;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   if (input.hasSessionError) {
     return {
@@ -83,7 +83,7 @@ export function unansweredUsageAccessRequests(input: {
 }
 
 /** What usage access lets T3 Code read for an agent, as the short note beside its switch. */
-export function usageAccessReadsLabel(driver: string, resolve: M = mFallback): string {
+export function usageAccessReadsLabel(driver: string, resolve: M = mSource): string {
   switch (driver) {
     case "acpRegistry":
     case "claudeAgent":

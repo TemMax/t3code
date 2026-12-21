@@ -27,11 +27,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
   invokedStrategy,
   keptAgentTeam,
@@ -234,10 +234,10 @@ const layerTest = ProviderReplayHarness.layerWithRegistry(
     {
       instanceId: modelSelection.instanceId,
       driver: codexDriver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: () => Effect.die("sessions are not used by agent team tests"),
-    } as ProviderAdapter.ProviderAdapterV2["Service"],
+    } as ProviderAdapter.ProviderAdapter["Service"],
   ]),
   { runEffectWorker: false, settings: { enableAgentTeams: true } },
 );

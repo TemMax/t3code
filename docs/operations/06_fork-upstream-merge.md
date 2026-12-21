@@ -31,7 +31,24 @@ tests when the temp folder is inside a hidden folder such as `~/.t3`). Before bl
 run a failing file in a worktree at the plain upstream tag: a test that fails there too is not a
 fork regression.
 
-## 3. Disable new upstream workflows
+## 3. Reconcile database migrations
+
+An older build refuses a database that a newer one has migrated (v0.1.17-fork.11 refuses a
+migration history at 167), so going back can lose data. When fork and upstream migrations
+overlap:
+
+- Match each migration's ID and name exactly to upstream's. Reconcile a database that already
+  ran the fork's version, both when it is opened read-only and when it is written. Never
+  `UPDATE` the migration table to a number that does not exist yet.
+- Repeat the upgrade and restart test on a copy of a real database.
+
+Before starting a new desktop build, keep your own consistent SQLite backup (for example with
+`sqlite3 statev2.sqlite ".backup <copy>"`). Desktop takes no snapshot before installing, and the
+server's temporary snapshot is not a replacement. To roll back, stop every process that owns the
+database, move the database and its old `-wal` and `-shm` files aside, then restore the backup.
+Never leave another database's WAL beside the restored file.
+
+## 4. Disable new upstream workflows
 
 Upstream workflows stay disabled in the fork. After the merge lands on `main`:
 
@@ -41,7 +58,7 @@ gh workflow list -R TemMax/t3code --all
 
 Disable anything active whose name does not start with `Fork`.
 
-## 4. Check what tests cannot
+## 5. Check what tests cannot
 
 On a fork build from the merged `main`:
 
@@ -51,7 +68,7 @@ On a fork build from the merged `main`:
 - The desktop app finds and installs a fork update.
 - The Android app finds a new GitHub prerelease and updates itself.
 
-## 5. Prepare the Telegram announcement
+## 6. Prepare the Telegram announcement
 
 Include [the release notes](./07_fork-telegram.md) in the merge PR. Keep the upstream summary
 short and put any new fork changes below it. The announcement goes out automatically when

@@ -1,3 +1,4 @@
+import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -7,6 +8,7 @@ import {
   readHtmlRenderLinkRequest,
   readHtmlRenderSelection,
 } from "./htmlRender.ts";
+import { SELECTION_MAX_TEXT_LENGTH } from "./htmlRender/protocol.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
@@ -132,6 +134,8 @@ describe("readHtmlRenderSelection", () => {
 
   it("reads a cleared or malformed selection as none, and ignores other messages", () => {
     const valid = { text: "Quote", before: "", after: "", offset: 0, rect };
+    // The page script cannot import contracts, so its copy of the limit must stay one over Cite's.
+    expect(SELECTION_MAX_TEXT_LENGTH).toBe(ASSISTANT_CITATION_MAX_TEXT_LENGTH + 1);
     expect(readHtmlRenderSelection(selection(null))).toBeNull();
     expect(readHtmlRenderSelection(selection({ ...valid, text: "  " }))).toBeNull();
     expect(readHtmlRenderSelection(selection({ ...valid, text: "a".repeat(8_002) }))).toBeNull();

@@ -1,6 +1,6 @@
 import type {
-  AcpAdapterV2Flavor,
-  AcpAdapterV2SubagentUpdate,
+  AcpAdapterFlavor,
+  AcpAdapterSubagentUpdate,
   AcpSubagentTranscriptEntry,
 } from "@t3tools/provider-acp/server/adapter";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
@@ -35,7 +35,7 @@ export function normalizeKimiToolCall(tool: AcpToolCallState): AcpToolCallState 
 export function extractKimiSubagentUpdate(
   tool: AcpToolCallState,
   sessionId?: string,
-): AcpAdapterV2SubagentUpdate | undefined {
+): AcpAdapterSubagentUpdate | undefined {
   if (tool.data.name !== "Agent") return;
   const input = Option.getOrUndefined(decodeInput(tool.data.rawInput));
   const terminal = tool.status === "completed" || tool.status === "failed";
@@ -290,66 +290,70 @@ export const makeKimiSubagents = Effect.fn("KimiSubagents.make")(function* () {
     return session;
   });
 
-  const readSubagentTranscript: NonNullable<AcpAdapterV2Flavor["readSubagentTranscript"]> =
-    Effect.fn("KimiSubagents.read")(
-      function* ({ sessionId, nativeTaskId, finalize }) {
-        const session = yield* sync(sessionId);
-        const launch = session?.launches.get(nativeTaskId);
-        if (!session || !launch) return { entries: [] };
-        const wire = path.join(
-          path.dirname(path.dirname(session.wire)),
-          launch.agentId,
-          "wire.jsonl",
-        );
-        let log = session.children.get(launch.agentId);
-        if (!log) {
-          log = { offset: 0n, requests: [], models: [] };
-          session.children.set(launch.agentId, log);
-        }
-        let since = launch.time;
-        let until = Infinity;
-        for (const other of session.launches.values()) {
-          if (other.agentId !== launch.agentId) continue;
-          since = Math.min(since, other.time);
-          if (other.time > launch.time) until = Math.min(until, other.time);
-        }
-        // A resumed child can start while the previous launch drains the same file.
-        const offset = log.offset;
-        const appended = yield* readKimiWire(fs, wire, offset);
-        if (log.offset === offset) {
-          appendChildLog(log, launch.agentId, since, appended.lines);
-          log.offset = appended.offset;
-        }
-        const model = log.models.findLast(({ time }) => time >= launch.time && time < until)?.model;
-        const { lines, size } = yield* readKimiWire(
-          fs,
-          wire,
-          undefined,
-          finalize ? undefined : launch.lastSize,
-        );
-        launch.lastSize = size;
-        return {
-          entries: childEntries(lines, launch),
-          model: model ?? launch.model,
-          tokenUsage: launchUsage(log, launch.time, until),
-        };
-      },
-      Effect.orElseSucceed(() => ({ entries: [] })),
-    );
+  const readSubagentTranscript: NonNullable<AcpAdapterFlavor["readSubagentTranscript"]> = Effect.fn(
+    "KimiSubagents.read",
+  )(
+    function* ({ sessionId, nativeTaskId, finalize }) {
+      const session = yield* sync(sessionId);
+      const launch = session?.launches.get(nativeTaskId);
+      if (!session || !launch) return { entries: [] };
+      const wire = path.join(
+        path.dirname(path.dirname(session.wire)),
+        launch.agentId,
+        "wire.jsonl",
+      );
+      let log = session.children.get(launch.agentId);
+      if (!log) {
+        log = { offset: 0n, requests: [], models: [] };
+        session.children.set(launch.agentId, log);
+      }
+      let since = launch.time;
+      let until = Infinity;
+      for (const other of session.launches.values()) {
+        if (other.agentId !== launch.agentId) continue;
+        since = Math.min(since, other.time);
+        if (other.time > launch.time) until = Math.min(until, other.time);
+      }
+      // A resumed child can start while the previous launch drains the same file.
+      const offset = log.offset;
+      const appended = yield* readKimiWire(fs, wire, offset);
+      if (log.offset === offset) {
+        appendChildLog(log, launch.agentId, since, appended.lines);
+        log.offset = appended.offset;
+      }
+      const model = log.models.findLast(({ time }) => time >= launch.time && time < until)?.model;
+      const { lines, size } = yield* readKimiWire(
+        fs,
+        wire,
+        undefined,
+        finalize ? undefined : launch.lastSize,
+      );
+      launch.lastSize = size;
+      return {
+        entries: childEntries(lines, launch),
+        model: model ?? launch.model,
+        tokenUsage: launchUsage(log, launch.time, until),
+      };
+    },
+    Effect.orElseSucceed(() => ({ entries: [] })),
+  );
 
-  const subagentsOutlivingPrompt: NonNullable<AcpAdapterV2Flavor["subagentsOutlivingPrompt"]> =
+  const subagentsOutlivingPrompt: NonNullable<AcpAdapterFlavor["subagentsOutlivingPrompt"]> =
     Effect.fn("KimiSubagents.background")(
       function* ({ sessionId, nativeTaskIds }) {
         const session = yield* sync(sessionId);
-        return nativeTaskIds.flatMap<
-          string | (NonNullable<Launch["terminal"]> & { nativeTaskId: string })
-        >((nativeTaskId) => {
+        const atWork: Array<string> = [];
+        const outcomes = new Map<string, NonNullable<Launch["terminal"]>>();
+        for (const nativeTaskId of nativeTaskIds) {
           const launch = session?.launches.get(nativeTaskId);
-          if (!launch) return [];
-          return [launch.terminal ? { nativeTaskId, ...launch.terminal } : nativeTaskId];
-        });
+          if (!launch) continue;
+          if (launch.terminal) outcomes.set(nativeTaskId, launch.terminal);
+          else atWork.push(nativeTaskId);
+        }
+        // Kimi has no parked subagents: one is at work, ended with its outcome, or idle.
+        return { atWork, parked: [], ended: [...outcomes.keys()], outcomes };
       },
-      Effect.orElseSucceed(() => []),
+      Effect.orElseSucceed(() => ({ atWork: [], parked: [], ended: [] })),
     );
   return { startPrompt, readSubagentTranscript, subagentsOutlivingPrompt };
 });

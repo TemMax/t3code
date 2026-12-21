@@ -38,11 +38,6 @@ vi.mock(
   },
 );
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 const lead = threadWithHistory("lead", 1);
 const AT = "2026-11-18T10:00:00.000Z";
 

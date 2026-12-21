@@ -8,9 +8,9 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
-import { m } from "../../i18n/messages";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
   agentTeamDraftProblems,
@@ -104,7 +104,7 @@ const templateDraft = (id: string, providers: ReadonlyArray<ServerProvider>) =>
     AGENT_TEAM_TEMPLATES.find((template) => template.id === id)!,
     providerInstanceEntriesFor(providers, twoAccountSettings, null),
     (role) => role,
-    m,
+    mSource,
   );
 
 describe("agent team form", () => {

@@ -227,7 +227,12 @@ it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
             .join(""),
         );
         const query = { sessionId: SESSION_ID, nativeTaskIds: [nativeTaskId] };
-        assert.deepStrictEqual(yield* tracker.subagentsOutlivingPrompt(query), [nativeTaskId]);
+        assert.deepStrictEqual(yield* tracker.subagentsOutlivingPrompt(query), {
+          atWork: [nativeTaskId],
+          parked: [],
+          ended: [],
+          outcomes: new Map(),
+        });
         const event = {
           type: "content.part",
           uuid: "answer",
@@ -299,9 +304,12 @@ it.layer(NodeServices.layer)("makeKimiPromptOutcomeWatch", (it) => {
           line({ type: "subagent.completed", subagentId: "agent-0", resultSummary: "done" }),
           { flag: "a" },
         );
-        assert.deepStrictEqual(yield* tracker.subagentsOutlivingPrompt(query), [
-          { nativeTaskId, status: "completed", result: "done" },
-        ]);
+        assert.deepStrictEqual(yield* tracker.subagentsOutlivingPrompt(query), {
+          atWork: [],
+          parked: [],
+          ended: [nativeTaskId],
+          outcomes: new Map([[nativeTaskId, { status: "completed" as const, result: "done" }]]),
+        });
       }),
   );
 

@@ -6,9 +6,9 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "./i18n/messages";
+import type { MessageResolver } from "./i18n/messages";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "./providerInstances";
 
 type ProviderSkills = ServerProvider["skills"];
@@ -73,7 +73,7 @@ export function teamSkillProblem(
 export function teamSkillProblemText(
   problem: TeamSkillProblem,
   provider: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (problem) {
     case "question":

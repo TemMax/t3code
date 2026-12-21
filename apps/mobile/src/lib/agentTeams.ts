@@ -11,9 +11,9 @@ import type {
   ServerConfig,
   TeamFlowSummary,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { isModelSelectionUnavailable, resolveSelectableModelSelection } from "./modelOptions";
 
 export const AUTO_AGENT_TEAM_ID = "auto";
@@ -77,7 +77,7 @@ export function pickableTeamFlowChoices(
 export function agentTeamBlockReason(
   config: ServerConfig | null | undefined,
   agentTeamId: string | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   /** The environment's versioned teams, once loaded. */
   catalog?: ReadonlyArray<TeamFlowSummary>,
 ): string | null {

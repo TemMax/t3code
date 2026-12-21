@@ -120,12 +120,19 @@ const makePiSpawner = Effect.fnUntraced(function* (
   return { spawner, launches, pendingCommand };
 });
 
-const create = (config: Partial<PiSettings> = {}, enabled = true) =>
+const create = (
+  config: Partial<PiSettings> = {},
+  enabled = true,
+  environment: ReadonlyArray<{ name: string; value: string }> = [],
+) =>
   PiDriver.create({
     instanceId: ProviderInstanceId.make("pi-workspace-test"),
     displayName: "My Pi",
     accentColor: "#abcdef",
-    environment: [{ name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false }],
+    environment: [
+      { name: "PI_CODING_AGENT_DIR", value: "/isolated-pi", sensitive: false },
+      ...environment.map((variable) => ({ ...variable, sensitive: false })),
+    ],
     enabled,
     config: { ...PiDriver.defaultConfig(), binaryPath: "custom-pi", ...config },
   });
@@ -224,7 +231,7 @@ it.layer(layerTest)("PiDriver workspace discovery", (it) => {
             ),
           ]),
           [
-            ["default", []],
+            ["default", known ? ["high"] : []],
             ["test/model", known ? ["high"] : []],
             ["other/model", []],
             ["test/other", []],
@@ -257,9 +264,10 @@ it.layer(layerTest)("PiDriver maintenance", (it) => {
         );
         yield* fileSystem.chmod(wrapper, 0o755);
         const { spawner } = yield* makePiSpawner();
-        const instance = yield* create({ binaryPath: wrapper }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        );
+        // The fake spawner never exits a host tool, so mise or Homebrew on PATH would hang the read.
+        const instance = yield* create({ binaryPath: wrapper }, true, [
+          { name: "PATH", value: path.dirname(wrapper) },
+        ]).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
         const capabilities = yield* instance.snapshot.resolveMaintenance();
 

@@ -12,11 +12,10 @@ import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { Appearance } from "react-native";
 
 import * as Dialog from "../components/ui/Dialog";
-import { m } from "../i18n/messages";
 import { subscribeRegisteredMobileThemes } from "../lib/mobileThemeRegistry";
 import { uuidv4 } from "../lib/uuid";
 import type { Preferences } from "../persistence/mobile-preferences";
@@ -132,7 +131,8 @@ export const preferencesSync = createClientProfileSync({
   onError: reportError,
 });
 
-function presentChoice() {
+async function presentChoice() {
+  const m = await getMessages();
   Dialog.alert(
     m(msg("Sync preferences")),
     m(
@@ -161,7 +161,7 @@ function presentChoice() {
 
 export function installPreferencesSync(): () => void {
   const unsubscribeStatus = appAtomRegistry.subscribe(preferencesSync.statusAtom, (status) => {
-    if (status.type === "choice") presentChoice();
+    if (status.type === "choice") void presentChoice();
   });
   const stop = preferencesSync.start();
   return () => {

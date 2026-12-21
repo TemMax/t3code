@@ -112,6 +112,13 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
         handoff: _handoff,
         agentTeamId: _agentTeamId,
+        // The source's board and notes stay keyed to the source, so their counters stay there too.
+        groupReportNow: _groupReportNow,
+        boardTopicCount: _boardTopicCount,
+        boardUpdatedAt: _boardUpdatedAt,
+        boardViewedAt: _boardViewedAt,
+        pendingNoteCount: _pendingNoteCount,
+        pendingNotesUpdatedAt: _pendingNotesUpdatedAt,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
         ...inherited
@@ -119,9 +126,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         ...(input.group === undefined ? {} : { group: input.group }),
-        // PR context follows the conversation; watching remains the source thread's responsibility.
+        // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
-          ({ watch: _watch, ...link }) => link,
+          ({ watch: _watch, reviewTarget: _reviewTarget, ...link }) => link,
         ),
         createdBy: input.createdBy,
         creationSource: input.creationSource,

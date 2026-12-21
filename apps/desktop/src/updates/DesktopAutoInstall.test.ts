@@ -52,17 +52,6 @@ describe("nextAutoInstallStep", () => {
     });
   });
 
-  it("downloads an available update without waiting for idle", () => {
-    const step = nextAutoInstallStep(
-      makeInput({
-        state: makeState({ status: "available", downloadedVersion: null }),
-        reports: [{ busy: true, reportedAtMs: NOW }],
-        systemIdleSeconds: 0,
-      }),
-    );
-    assert.deepStrictEqual(step, { action: "download" });
-  });
-
   const waits: ReadonlyArray<readonly [string, Partial<AutoInstallInput>]> = [
     ["the setting is off", { enabled: false }],
     ["the updater is disabled", { state: makeState({ enabled: false, status: "disabled" }) }],
@@ -89,6 +78,10 @@ describe("nextAutoInstallStep", () => {
     ["the version did not apply before", { state: makeState({ notAppliedVersion: "0.1.7" }) }],
     ["this session already tried the version", { attemptedVersions: new Set(["0.1.7"]) }],
     ["the last install failed", { state: makeState({ status: "error", errorContext: "install" }) }],
+    [
+      "the updater has not downloaded the offer",
+      { state: makeState({ status: "available", downloadedVersion: null }) },
+    ],
     [
       "a download is in progress",
       { state: makeState({ status: "downloading", downloadedVersion: null }) },

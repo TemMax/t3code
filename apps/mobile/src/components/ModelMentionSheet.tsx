@@ -3,9 +3,9 @@ import { getProviderOptionCurrentValue, getProviderOptionDescriptors } from "@t3
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { ChoiceRow } from "../features/threads/ThreadSettingsRows";
 import type { SelectableMarkdownModel } from "../native/SelectableMarkdownText.types";
 import { AppText as Text } from "./ui/AppText";
+import { ListChoiceRow } from "./ui/ListChoiceRow";
 import { Sheet } from "./ui/Sheet";
 import { ThemedSwitch } from "./ui/ThemedSwitch";
 
@@ -47,12 +47,12 @@ export function ModelMentionSheet(props: {
               <Text className="text-xs text-foreground-muted">{descriptor.label}</Text>
               <View className="overflow-hidden rounded-2xl bg-grouped-card">
                 {descriptor.options.map((choice, index) => (
-                  <ChoiceRow
+                  <ListChoiceRow
                     key={choice.id}
                     label={choice.label}
                     {...(choice.description ? { description: choice.description } : {})}
                     selected={getProviderOptionCurrentValue(descriptor) === choice.id}
-                    isLast={index === descriptor.options.length - 1}
+                    separated={index > 0}
                     onPress={() => change(descriptor.id, choice.id)}
                   />
                 ))}

@@ -24,6 +24,7 @@ export function resolveThreadNotificationStatus(
     status,
     needsAttention:
       status === "input" ||
+      status === "action" ||
       status === "request" ||
       status === "approval" ||
       status === "failed" ||

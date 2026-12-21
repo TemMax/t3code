@@ -1,16 +1,16 @@
 import { requireOptionalNativeModule } from "expo";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { AppState, Platform } from "react-native";
 
-import { m } from "../../i18n/messages";
 import { createForkApkUpdateClient, type ApkUpdaterNative } from "./apk-update-client";
 import type { AppUpdateClient } from "./types";
 
 async function fetchGitHubReleases(url: string): Promise<unknown> {
   const response = await fetch(url, { headers: { Accept: "application/vnd.github+json" } });
   if (!response.ok) {
+    const m = await getMessages();
     // The update flow shows this message to the user; the status is for the log.
     throw new Error(m(msg("Could not check for updates.")), {
       cause: `GitHub releases request failed with status ${response.status}`,
@@ -49,6 +49,7 @@ function whenAppReturns(): Promise<void> {
 // and continues the install itself once the user is back from the setting.
 async function requestInstallPermission(native: ApkUpdaterNative): Promise<boolean> {
   await whenAppActive();
+  const m = await getMessages();
   const Dialog = await import("../../components/ui/Dialog");
   const open = await new Promise<boolean>((resolve) => {
     Dialog.alert(

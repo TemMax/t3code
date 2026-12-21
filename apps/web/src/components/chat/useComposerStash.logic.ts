@@ -1,4 +1,5 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import type { EnvironmentId, PromptStashSummary } from "@t3tools/contracts";
 
 import { stashMenuItemId, type StashMenuItem } from "../../promptStash/promptStashSync.logic";
 
@@ -49,6 +50,13 @@ export function missingAttachmentGroups(input: {
 }
 
 /** Attachments live on one server, so only a text-only entry restores in another environment. */
+/** Uploads and pasted secret files stay on the server that holds the entry. */
+export function serverStashEntryHasAttachments(
+  summary: Pick<PromptStashSummary, "prompt" | "attachments">,
+): boolean {
+  return summary.attachments.length > 0 || pastedSecretReferenceFiles(summary.prompt).length > 0;
+}
+
 export function canRestoreServerEntryIn(
   environmentId: EnvironmentId,
   source: { readonly environmentId: EnvironmentId; readonly hasAttachments: boolean },

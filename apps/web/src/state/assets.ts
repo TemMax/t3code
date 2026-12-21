@@ -1,9 +1,9 @@
 import type { ProjectFaviconTarget } from "@t3tools/client-runtime/project-favicon-cache";
 import {
   createAssetEnvironmentAtoms,
-  createProjectFaviconAtomFamilies,
-  projectFaviconResource,
+  createProjectFaviconUrlAtomFamily,
 } from "@t3tools/client-runtime/state/assets";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -30,25 +30,20 @@ export const assetEnvironment = createAssetEnvironmentAtoms(
   localMediaEnvironment,
 );
 
-const projectFavicon = createProjectFaviconAtomFamilies({
+export const projectFaviconUrlAtom = createProjectFaviconUrlAtomFamily({
+  runtime: connectionAtomRuntime,
   imageCache: projectFaviconCache,
-  createUrl: assetEnvironment.createUrl,
-  preparedConnection: environmentSession.preparedConnectionValueAtom,
   projectClones: environmentProjectClonesAtom,
 });
 
-export const projectFaviconUrlAtom = projectFavicon.url;
-export const projectFaviconColorAtom = projectFavicon.color;
+export const projectFaviconColorAtom = projectFaviconUrlAtom.color;
 
 /**
  * Asks the server for a project's icon again. Choosing the icon path a project had before would
  * otherwise reuse that path's cached URL, which says "missing" if the file did not exist then.
  */
 export function refreshProjectFaviconUrl(target: ProjectFaviconTarget) {
-  appAtomRegistry.refresh(
-    assetEnvironment.createUrl({
-      environmentId: target.environmentId,
-      input: { resource: projectFaviconResource(target.cwd, target.faviconPath) },
-    }),
-  );
+  void runAtomCommand(appAtomRegistry, projectFaviconUrlAtom.refresh, target, {
+    reportFailure: false,
+  });
 }

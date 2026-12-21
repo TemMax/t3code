@@ -10,10 +10,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
-import { resolveThreadListV2Status, type ThreadListV2Status } from "./threadListV2";
+import { resolveThreadListStatus, type ThreadListStatus } from "./threadList";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
-export function statusDotClass(status: ThreadListV2Status) {
+export function statusDotClass(status: ThreadListStatus) {
   switch (status) {
     case "approval":
     case "input":
@@ -68,7 +68,7 @@ export function ThreadGroupStrip(props: {
         <View className="flex-row gap-1 pr-4">
           {members.map(({ shell, lead }) => {
             const current = shell.id === props.threadId;
-            const status = resolveThreadListV2Status(shell);
+            const status = resolveThreadListStatus(shell);
             const needsInput = status === "approval" || status === "input" || status === "request";
             return (
               <Pressable
