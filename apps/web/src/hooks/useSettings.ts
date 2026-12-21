@@ -465,6 +465,10 @@ export function useBoringSidebarEnabled(): boolean {
   return local || synced;
 }
 
+export function readProjectFoldersEnabled(): boolean {
+  return appAtomRegistry.get(projectFoldersEnabledAtom);
+}
+
 export async function prepareModelPreferencesPatch(
   settings: ServerSettings,
   patch: ServerSettingsPatch,

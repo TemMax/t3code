@@ -168,6 +168,7 @@ it.effect("list --json lists every pull request linked to a thread, not the 5-en
       createdBy: "user",
       creationSource: "web",
       status: "idle",
+      activity: null,
       latestRunId: null,
       providerInstanceId: "codex",
       model: "test",

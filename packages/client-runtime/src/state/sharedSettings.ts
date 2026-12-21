@@ -26,7 +26,7 @@ const SHARED_SERVER_SETTING_KEYS = [
 
 const SHARED_KEY_SET = new Set<string>(SHARED_SERVER_SETTING_KEYS);
 
-export function splitSharedServerPatch(patch: ServerSettingsPatch): {
+function splitSharedServerPatch(patch: ServerSettingsPatch): {
   sharedPatch: ServerSettingsPatch;
   localPatch: ServerSettingsPatch;
 } {
@@ -45,7 +45,7 @@ export function splitSharedServerPatch(patch: ServerSettingsPatch): {
   };
 }
 
-export function filterSharedServerPatch(
+function filterSharedServerPatch(
   patch: ServerSettingsPatch,
   settings?: ServerSettings,
 ): ServerSettingsPatch {
