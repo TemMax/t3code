@@ -13,7 +13,7 @@ Sending your first message starts a fresh provider session using the [portable h
 
 ## Keeping a recovery copy
 
-Before an update changes the database, T3 Code saves a copy of it in `db-backups` inside your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`), and deletes the copy after a week. The copy can take as much disk space as the database. If it does not fit, T3 Code leaves the database unchanged and says how much space to free. To get the space back sooner, delete the files in `db-backups` once the new version works.
+Before an update changes the database, T3 Code saves a copy of it in `db-backups` inside your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`), and deletes the copy after a week, or when a later update saves a new one. The copy can take as much disk space as the database. If it does not fit, T3 Code leaves the database unchanged and says how much space to free. A [background service](./background-service.md) that updates itself keeps a temporary copy to undo a failed update, so without space for another it updates and leaves none in `db-backups`. To get the space back sooner, delete the files in `db-backups` once the new version works.
 
 The copy holds the database only. T3 Code does not have a whole-thread export command, so to keep attachments and settings too, stop the server and back up the whole `userdata` directory.
 

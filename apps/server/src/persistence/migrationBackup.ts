@@ -351,8 +351,17 @@ export const backupBeforeMigrations = Effect.fn("backupBeforeMigrations")(functi
       const readFree = Effect.promise(() => probe.readFreeBytes(directory).catch(() => undefined));
       let free = yield* readFree;
       if (free !== undefined && free < needed && superseded.length > 0) {
-        yield* removeBackups(superseded);
-        free = yield* readFree;
+        // At most this much: a cloned backup shares pages with the database.
+        const sizes = yield* Effect.forEach(superseded, ({ entry }) =>
+          fs.stat(path.join(directory, entry)).pipe(
+            Effect.map((info) => Number(info.size)),
+            Effect.orElseSucceed(() => 0),
+          ),
+        );
+        if (free + sizes.reduce((total, size) => total + size, 0) >= needed) {
+          yield* removeBackups(superseded);
+          free = yield* readFree;
+        }
       }
       if (free !== undefined && free < needed) {
         if (extra) return false;

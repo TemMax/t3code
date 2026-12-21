@@ -318,11 +318,14 @@ const copyDatabase = (source: string, destination: string) =>
 
 const startServerDatabase = Effect.void.pipe(Effect.provide(SqlitePersistence.layerConfig));
 
-const withoutCloning = (freeBytes: number) =>
-  Effect.provideService(BackupProbe, {
+/** Each reading of the free space takes the next value and stays on the last. */
+const withoutCloning = (...freeBytes: ReadonlyArray<number>) => {
+  let reads = 0;
+  return Effect.provideService(BackupProbe, {
     canClone: () => Promise.resolve(false),
-    readFreeBytes: () => Promise.resolve(freeBytes),
+    readFreeBytes: () => Promise.resolve(freeBytes[Math.min(reads++, freeBytes.length - 1)]!),
   });
+};
 
 const layerBackupHome = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-backup-" });
 
@@ -372,9 +375,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
     ),
   );
 
-  it.effect("needs space only for a full copy, and frees a finished upgrade's backup for it", () =>
+  it.effect("removes a finished upgrade's backup early only when the new one then fits", () =>
     Effect.gen(function* () {
-      const { dbPath, baseDir } = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       yield* seedFork11Database();
@@ -382,6 +384,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("backup before mi
       yield* fs.makeDirectory(directory);
       const finished = path.join(directory, ownBackupName(138, 135, "20261201T000000000Z"));
       yield* fs.writeFileString(finished, "saved before the upgrade to 138");
+      yield* startServerDatabase.pipe(withoutCloning(0), Effect.flip);
+      assert.deepStrictEqual(yield* listBackups, [finished]);
+
+      yield* fs.truncate(finished, 512 * 1024 * 1024);
+      yield* startServerDatabase.pipe(withoutCloning(0, Number.MAX_SAFE_INTEGER));
+      const [backup, ...others] = yield* listBackups;
+      assert.deepStrictEqual(others, []);
+      assert.deepStrictEqual((yield* readDatabase(backup!)).history, fork11History);
+    }).pipe(Effect.provide(layerBackupHome)),
+  );
+
+  it.effect("needs space for a full copy unless the service launcher holds one", () =>
+    Effect.gen(function* () {
+      const { dbPath, baseDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* seedFork11Database();
 
       const refused = yield* startServerDatabase.pipe(withoutCloning(0), Effect.flip);
       assert.include(refused.message, "0.0 GB is free.");
