@@ -140,6 +140,13 @@ describe("teamFlowExecutionEscalations", () => {
       node.id === "lint" ? { ...node, name: "Lint it", position: { x: 9, y: 9 } } : node,
     );
     expect(teamFlowExecutionEscalations(base, renamed)).toEqual([]);
+    // The editor writes a changed field last; the server's copy has the schema's order.
+    const reordered = mapNodes((node) =>
+      node.id === "lint"
+        ? { script: lint.script!, kind: "script", name: "Lint", id: "lint" }
+        : node,
+    );
+    expect(teamFlowExecutionEscalations(reordered, base)).toEqual([]);
     const removed: TeamFlow = {
       ...base,
       nodes: base.nodes.filter((node) => node.id !== "lint"),

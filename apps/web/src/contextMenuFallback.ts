@@ -2,7 +2,7 @@ import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts";
 import { type M, mSource, msg } from "gt-react";
 
 import { trackSafePolygon, type SafePolygonSide } from "./lib/safePolygon";
-import { focusedThreadPopout } from "./threadPopoutStore";
+import { focusedPopout } from "./threadPopoutStore";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -308,7 +308,7 @@ export function showContextMenuFallback<T extends string>(
   dismissContextMenu();
   return new Promise<T | null>((resolve) => {
     // A thread pop-out's chat runs in this page, so the globals name the main window.
-    const popout = focusedThreadPopout();
+    const popout = focusedPopout();
     const view = popout?.window ?? window;
     const ownerDocument = popout?.window.document ?? document;
     let focusedElement = ownerDocument.activeElement;

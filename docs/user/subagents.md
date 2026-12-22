@@ -108,6 +108,8 @@ On web or desktop, open **Settings → Agent teams**. Your graphs are listed und
 3. Edit the graph on the canvas. Drag steps, connect them, and select a step or connection to change it in the side panel. **Simulate** shows which path the team takes with choices you make. No model runs and nothing is sent.
 4. Choose **Publish**. You can close the editor and reopen the draft from **Saved teams**. Unpublished changes live only in this window. On desktop, choose **Keep Editing** when prompted to keep the draft. Automatic updates wait until you publish or discard it.
 
+In the desktop app, choose **Open in its own window** next to the editor's close button to keep the editor beside the main window, which stays free for your threads. **Move back to the main window** returns it to **Settings → Agent teams**, and closing the window closes the editor and keeps a changed draft.
+
 For each agent step, write its task and choose the context it receives.
 
 - **The thread** includes recent messages from completed turns in this chat.

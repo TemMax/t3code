@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
+import { revealTeamEditorPopout } from "../../threadPopoutStore";
 import { diffTeamFlows, sameTeamFlow } from "./teamFlowEditor.logic";
 
 export interface TeamFlowProposal {
@@ -349,6 +350,8 @@ const studioListeners = new Set<() => void>();
  * creating a draft, calling this and navigating to that page.
  */
 export function openTeamFlowStudio(key: string | null): void {
+  // An editor in its own window may be behind the window the team was opened from.
+  if (key !== null) revealTeamEditorPopout();
   if (openStudioKey === key) return;
   const previous = openStudioKey && sessions.get(openStudioKey);
   openStudioKey = key;
@@ -356,6 +359,22 @@ export function openTeamFlowStudio(key: string | null): void {
     discardTeamFlowDraft(previous.key);
   }
   for (const listener of studioListeners) listener();
+}
+
+let closeOpenStudio: (() => void) | null = null;
+
+/** The open editor's own way to close, which also says where a changed draft waits. */
+export function registerTeamFlowStudioClose(close: () => void): () => void {
+  closeOpenStudio = close;
+  return () => {
+    if (closeOpenStudio === close) closeOpenStudio = null;
+  };
+}
+
+/** Closes the open editor as its close button does. */
+export function closeTeamFlowStudio(): void {
+  if (closeOpenStudio) closeOpenStudio();
+  else openTeamFlowStudio(null);
 }
 
 export function useOpenTeamFlowStudio(): string | null {

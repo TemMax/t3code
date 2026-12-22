@@ -7,20 +7,31 @@ import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { trackPenPresses } from "./lib/pressPointer";
 
-export interface ThreadPopout {
+/** A window this page draws into: a thread's, or the team editor's. */
+export interface PopoutWindow {
   readonly key: string;
   /** The window's name, which is how the desktop app finds it. */
   readonly name: string;
-  readonly threadRef: ScopedThreadRef;
   readonly window: Window;
-  /** Where React draws the chat. */
+  /** Where React draws the window's content. */
   readonly chat: HTMLElement;
-  /** Where the chat's menus, popovers, tooltips and dialogs mount. */
+  /** Where the content's menus, popovers, tooltips and dialogs mount. */
   readonly popups: HTMLElement;
-  /** The chat, which `openThreadPopout` loads before it lists the window. */
-  readonly ChatView: typeof import("./components/ChatView").default;
   readonly stopMirroringStyles: () => void;
 }
+
+export interface ThreadPopout extends PopoutWindow {
+  readonly threadRef: ScopedThreadRef;
+  /** The chat, which `openThreadPopout` loads before it lists the window. */
+  readonly ChatView: typeof import("./components/ChatView").default;
+}
+
+export interface TeamEditorPopout extends PopoutWindow {
+  /** The editor, which `openTeamEditorPopout` loads before it lists the window. */
+  readonly TeamFlowStudio: typeof import("./components/agent-teams/TeamFlowStudio").TeamFlowStudio;
+}
+
+const TEAM_EDITOR_POPOUT_KEY = "team-editor";
 
 /**
  * Threads shown in their own window. The window is an empty document this page draws into, so a
@@ -31,14 +42,41 @@ export interface ThreadPopout {
  */
 export const useThreadPopoutStore = create<{
   readonly popouts: ReadonlyArray<ThreadPopout>;
+  /** The team editor in its own window. One editor is open at a time, so there is one window. */
+  readonly teamEditor: TeamEditorPopout | null;
   /**
    * The quote each pop-out last went to, by thread key. The main window keeps a quote in its URL;
    * a pop-out must leave that URL alone.
    */
   readonly citations: Readonly<Record<string, ThreadPopoutCitation>>;
-  /** The pop-out the user last worked in, by thread key; null when that is the main window. */
+  /** The pop-out the user last worked in, by its key; null when that is the main window. */
   readonly workingKey: string | null;
-}>(() => ({ popouts: [], citations: {}, workingKey: null }));
+}>(() => ({ popouts: [], teamEditor: null, citations: {}, workingKey: null }));
+
+type PopoutState = ReturnType<typeof useThreadPopoutStore.getState>;
+
+function findPopout(
+  state: PopoutState,
+  matches: (popout: PopoutWindow) => boolean,
+): PopoutWindow | undefined {
+  if (state.teamEditor !== null && matches(state.teamEditor)) return state.teamEditor;
+  return state.popouts.find(matches);
+}
+
+/** The thread the window shows; null for the team editor's window. */
+export function popoutThreadRef(popout: PopoutWindow): ScopedThreadRef | null {
+  return "threadRef" in popout ? (popout as ThreadPopout).threadRef : null;
+}
+
+/** Whether the window is still open. */
+export function isPopoutOpen(state: PopoutState, popout: PopoutWindow): boolean {
+  return state.teamEditor === popout || state.popouts.some((entry) => entry === popout);
+}
+
+/** The pop-out the user last worked in, if that is not the main window. */
+export function workingPopout(state: PopoutState): PopoutWindow | undefined {
+  return findPopout(state, (popout) => popout.key === state.workingKey);
+}
 
 export interface ThreadPopoutCitation {
   readonly citation: AssistantCitation;
@@ -66,10 +104,8 @@ export function useThreadPopout(threadRef: ScopedThreadRef | null): ThreadPopout
  * The pop-out the user is working in, if it is not the main window. The app's dialogs and toasts
  * are hosted once, in the main window's tree; they draw in this window so the user sees them.
  */
-export function useWorkingThreadPopout(): ThreadPopout | undefined {
-  return useThreadPopoutStore((state) =>
-    state.popouts.find((popout) => popout.key === state.workingKey),
-  );
+export function useWorkingPopout(): PopoutWindow | undefined {
+  return useThreadPopoutStore(workingPopout);
 }
 
 let watchingMainWindowFocus = false;
@@ -104,10 +140,8 @@ export function showThreadPopoutCitation(
 }
 
 /** The pop-out that has the keyboard, if one does. */
-export function focusedThreadPopout(): ThreadPopout | undefined {
-  return useThreadPopoutStore
-    .getState()
-    .popouts.find((popout) => popout.window.document.hasFocus());
+export function focusedPopout(): PopoutWindow | undefined {
+  return findPopout(useThreadPopoutStore.getState(), (popout) => popout.window.document.hasFocus());
 }
 
 /**
@@ -115,7 +149,7 @@ export function focusedThreadPopout(): ThreadPopout | undefined {
  * while it has focus, and a click in a pop-out leaves this page's document without it.
  */
 export function focusedClipboard(): Clipboard {
-  return (focusedThreadPopout()?.window.navigator ?? navigator).clipboard;
+  return (focusedPopout()?.window.navigator ?? navigator).clipboard;
 }
 
 /**
@@ -257,19 +291,15 @@ const opening = new Set<string>();
 const cancelPendingOpens = new Set<() => void>();
 
 /**
- * Opens the thread in its own window, or raises the one it already has. False when the window
- * could not be made; a request that another one overtakes is not a failure. `popOutThread`
- * reports a failure to the user.
+ * Makes a window for `key` and lists it with `list` once `load` and the styles have arrived.
+ * False when the window could not be made; a request that another one overtakes is not a failure.
  */
-export async function openThreadPopout(
-  threadRef: ScopedThreadRef,
-  // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
-  // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
-  loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+async function openPopoutWindow<Loaded>(
+  key: string,
+  load: () => Promise<Loaded>,
+  list: (frame: PopoutWindow, loaded: Loaded) => void,
 ): Promise<boolean> {
-  if (revealThreadPopout(threadRef)) return true;
-  const key = scopedThreadKey(threadRef);
-  // A second request for the same thread can arrive while the first one waits.
+  // A second request for the same window can arrive while the first one waits.
   if (opening.has(key)) return true;
   opening.add(key);
   let cancelled = false;
@@ -301,40 +331,31 @@ export async function openThreadPopout(
     const closed = new Promise<"closed">((resolve) => {
       child.addEventListener("pagehide", () => resolve("closed"), { once: true });
     });
-    // The chat loads here, with the first pop-out, so pages without one do not download it. It
+    // The content loads here, with the first pop-out, so pages without one do not download it. It
     // must not load under Suspense instead: React holds a suspended tree back for a moment before
     // it shows it, and the composer's editor is destroyed when its first render is not shown at
     // once.
-    const ready = await Promise.race([
-      Promise.all([loadChat(), stylesLoaded(child.document)]),
-      closed,
-    ]);
+    const ready = await Promise.race([Promise.all([load(), stylesLoaded(child.document)]), closed]);
     if (ready === "closed" || cancelled || child.closed) return true;
-    // The chat's file icons point at a sprite, which they find only in their own document.
-    ready[0].ensurePierreIconSprite(child.document);
-    const popout: ThreadPopout = {
-      key,
-      name,
-      threadRef,
-      window: child,
-      chat: createPopoutContainer(child.document),
-      popups: createPopoutContainer(child.document),
-      ChatView: ready[0].ChatView,
-      stopMirroringStyles,
-    };
-    // The user closing the window returns the thread to the main window.
-    child.addEventListener("pagehide", () => closeThreadPopout(threadRef));
     watchMainWindowFocus();
     child.addEventListener("focus", () => useThreadPopoutStore.setState({ workingKey: key }));
-    // A new window opens in front, but the user can leave it while the chat loads.
-    useThreadPopoutStore.setState((state) => ({
-      popouts: [...state.popouts, popout],
-      workingKey: child.document.hasFocus() ? key : state.workingKey,
-    }));
+    list(
+      {
+        key,
+        name,
+        window: child,
+        chat: createPopoutContainer(child.document),
+        popups: createPopoutContainer(child.document),
+        stopMirroringStyles,
+      },
+      ready[0],
+    );
+    // A new window opens in front, but the user can leave it while its content loads.
+    if (child.document.hasFocus()) useThreadPopoutStore.setState({ workingKey: key });
     pending = null;
     return true;
   } finally {
-    // Also when the chat fails to load, which `popOutThread` reports.
+    // Also when the content fails to load, which the caller reports.
     pending?.stopMirroringStyles();
     pending?.window.close();
     opening.delete(key);
@@ -342,10 +363,85 @@ export async function openThreadPopout(
   }
 }
 
+/**
+ * Opens the thread in its own window, or raises the one it already has. False when the window
+ * could not be made; a request that another one overtakes is not a failure. `popOutThread`
+ * reports a failure to the user.
+ */
+export function openThreadPopout(
+  threadRef: ScopedThreadRef,
+  // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
+  // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
+  loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+): Promise<boolean> {
+  if (revealThreadPopout(threadRef)) return Promise.resolve(true);
+  return openPopoutWindow(scopedThreadKey(threadRef), loadChat, (frame, chat) => {
+    // The chat's file icons point at a sprite, which they find only in their own document.
+    chat.ensurePierreIconSprite(frame.window.document);
+    const popout: ThreadPopout = { ...frame, threadRef, ChatView: chat.ChatView };
+    // The user closing the window returns the thread to the main window.
+    frame.window.addEventListener("pagehide", () => closeThreadPopout(threadRef));
+    useThreadPopoutStore.setState((state) => ({ popouts: [...state.popouts, popout] }));
+  });
+}
+
+/** Raises the team editor's window, and says whether it has one. */
+export function revealTeamEditorPopout(): boolean {
+  const { teamEditor } = useThreadPopoutStore.getState();
+  if (teamEditor) void window.desktopBridge?.revealThreadPopout(teamEditor.name);
+  return teamEditor !== null;
+}
+
+export function useTeamEditorPopout(): TeamEditorPopout | null {
+  return useThreadPopoutStore((state) => state.teamEditor);
+}
+
+/**
+ * Opens the team editor's window, or raises the one it has. `onClosedByUser` runs when the user
+ * closes the window, not when `closeTeamEditorPopout` does. False when the window could not be
+ * made.
+ */
+export function openTeamEditorPopout(
+  loadEditor: () => Promise<typeof import("./components/agent-teams/teamEditorPopoutContent")>,
+  onClosedByUser: () => void,
+): Promise<boolean> {
+  if (revealTeamEditorPopout()) return Promise.resolve(true);
+  return openPopoutWindow(TEAM_EDITOR_POPOUT_KEY, loadEditor, (frame, editor) => {
+    // The editor's chat shows file icons, which find their sprite only in their own document.
+    editor.ensurePierreIconSprite(frame.window.document);
+    const popout: TeamEditorPopout = { ...frame, TeamFlowStudio: editor.TeamFlowStudio };
+    frame.window.addEventListener("pagehide", () => {
+      if (useThreadPopoutStore.getState().teamEditor !== popout) return;
+      // A field saves what was typed when focus leaves it, which a closing window never reports.
+      const focused = frame.window.document.activeElement;
+      if (focused !== null && "blur" in focused && typeof focused.blur === "function") {
+        focused.blur();
+      }
+      // The editor closes first, while it is still drawn and can say where a changed draft waits.
+      onClosedByUser();
+      closeTeamEditorPopout();
+    });
+    useThreadPopoutStore.setState({ teamEditor: popout });
+  });
+}
+
+/** Closes the team editor's window. The editor itself stays open, and shows where it was. */
+export function closeTeamEditorPopout(): void {
+  const popout = useThreadPopoutStore.getState().teamEditor;
+  if (popout === null) return;
+  useThreadPopoutStore.setState((state) => ({
+    teamEditor: null,
+    workingKey: state.workingKey === popout.key ? null : state.workingKey,
+  }));
+  popout.stopMirroringStyles();
+  popout.window.close();
+}
+
 /** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */
 export function closeAllThreadPopouts(): void {
   for (const cancel of cancelPendingOpens) cancel();
   for (const popout of useThreadPopoutStore.getState().popouts) closeThreadPopout(popout.threadRef);
+  closeTeamEditorPopout();
 }
 
 /** Closes the thread's window, which returns the thread to the main window. */

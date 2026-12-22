@@ -5,7 +5,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
 import { type NavigateOptions, RouterContextProvider, useRouter } from "@tanstack/react-router";
 import { T } from "gt-react";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ComposerHandleContext } from "../composerHandleContext";
@@ -31,6 +31,7 @@ import {
   closeThreadPopout,
   revealThreadPopout,
   useThreadPopoutStore,
+  type PopoutWindow,
   type ThreadPopout,
 } from "../threadPopoutStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
@@ -116,8 +117,6 @@ function startPopoutWindow(view: Window): () => void {
 
 function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const { threadRef, ChatView } = popout;
-  const router = useRouter();
-  const [popoutRouter] = useState(() => createPopoutRouter(router));
   const shell = useQuietThreadShell(threadRef);
   const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
@@ -142,13 +141,35 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   useEffect(() => {
     if (gone) closeThreadPopout(threadRef);
   }, [gone, threadRef]);
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+
+  if (gone) return null;
+  return (
+    <PopoutFrame popout={popout} title={shell?.title}>
+      <ComposerHandleContext value={composerRef}>
+        <ChatView
+          environmentId={threadRef.environmentId}
+          threadId={threadRef.threadId}
+          routeKind="server"
+        />
+      </ComposerHandleContext>
+    </PopoutFrame>
+  );
+}
+
+/** Draws `children` into the pop-out's window, with what every such window needs around them. */
+export function PopoutFrame(props: {
+  readonly popout: PopoutWindow;
+  readonly title: string | undefined;
+  readonly children: ReactNode;
+}) {
+  const { popout } = props;
+  const router = useRouter();
+  const [popoutRouter] = useState(() => createPopoutRouter(router));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the pop-out window's key scopes and area focus, and stops them when it closes
   useEffect(() => startPopoutWindow(popout.window), [popout.window]);
   const panelAnimations = usePanelAnimationSettings();
   const broadcasting = useBroadcastMode(popout.window);
-  const composerRef = useRef<ChatComposerHandle | null>(null);
-
-  if (gone) return null;
   return createPortal(
     <div
       className="flex h-dvh min-h-0 flex-col bg-background text-foreground"
@@ -156,20 +177,12 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
       style={{ "--panel-animation-duration": `${panelAnimations.durationMs}ms` } as CSSProperties}
     >
       {/* React moves a title to the head of the document it is drawn in: the native window's name. */}
-      <title>{broadcasting ? APP_DISPLAY_NAME : shell?.title}</title>
+      <title>{broadcasting ? APP_DISPLAY_NAME : props.title}</title>
       <RouterContextProvider router={popoutRouter}>
         <OwnerWindowContext value={popout.window}>
           <PortalContainerContext value={popout.popups}>
             <ConfirmDialogHost />
-            <SharedTooltipProvider>
-              <ComposerHandleContext value={composerRef}>
-                <ChatView
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  routeKind="server"
-                />
-              </ComposerHandleContext>
-            </SharedTooltipProvider>
+            <SharedTooltipProvider>{props.children}</SharedTooltipProvider>
           </PortalContainerContext>
         </OwnerWindowContext>
       </RouterContextProvider>

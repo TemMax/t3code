@@ -1,6 +1,6 @@
 import {
   isTextOnlyTeamFlowAgent,
-  type TeamFlow,
+  TeamFlow,
   type TeamFlowAgent,
   type TeamFlowContext,
   type TeamFlowEdge,
@@ -11,11 +11,14 @@ import {
   type TeamFlowNodeKind,
   type TeamFlowPosition,
   type TeamFlowSubflow,
+  teamFlowJson,
   teamFlowReliableInputs,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { teamFlowEdgeKey } from "@t3tools/shared/teamFlowSimulation";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** The graph the canvas shows: the team's own steps, or one subflow's. */
 export interface TeamFlowScope {
@@ -833,6 +836,17 @@ export const makeAgentFull = (graph: TeamFlow, agentId: string): TeamFlow =>
   updateAgent(graph, agentId, { execution: undefined });
 
 export const sameTeamFlow = (a: TeamFlow, b: TeamFlow) => JSON.stringify(a) === JSON.stringify(b);
+
+const readTeamFlow = Schema.decodeUnknownOption(TeamFlow);
+
+/**
+ * Whether `received` is the draft as the server read it. The server trims texts and orders keys
+ * its own way, so the copy it sends back seldom matches the draft letter for letter.
+ */
+export function isTeamFlowAsSent(draft: TeamFlow, received: TeamFlow): boolean {
+  const sent = Option.getOrElse(readTeamFlow(draft), () => draft);
+  return teamFlowJson(sent) === teamFlowJson(received);
+}
 
 export type TeamFlowChangeKind = "added" | "removed" | "changed";
 

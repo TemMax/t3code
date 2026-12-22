@@ -17,6 +17,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArchiveIcon,
@@ -37,6 +38,8 @@ import {
   PanelRightOpenIcon,
   PlusIcon,
   Redo2Icon,
+  PictureInPicture2Icon,
+  PictureInPictureIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
   SplitIcon,
@@ -47,9 +50,11 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { closeTeamEditorPopout } from "../../threadPopoutStore";
+import { POPOUT_WINDOW_BUTTONS_INSET_CLASS } from "../../workspaceTitlebar";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -67,6 +72,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
@@ -76,12 +82,12 @@ import { TeamFlowComparison } from "./TeamFlowComparison";
 import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
-  setTeamFlowAgentChat,
   editTeamFlowDraft,
   isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
   markTeamFlowPublished,
   openTeamFlowStudio,
+  registerTeamFlowStudioClose,
   redoTeamFlowDraft,
   replaceTeamFlowDraft,
   undoTeamFlowDraft,
@@ -112,7 +118,9 @@ import {
 } from "./teamFlowEditor.logic";
 import { TeamFlowInspector, type TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowSimulationPanel, useTeamFlowSimulation } from "./TeamFlowSimulationPanel";
+import { popOutTeamEditor } from "./teamEditorWindowActions";
 import { useEditProblemText } from "./useIssueExplanation";
+import { useTeamFlowStudioClose } from "./useTeamFlowStudioClose";
 import { useTeamFlowFormat, useTeamFlowModels } from "./useTeamFlowModels";
 
 type PaneMode = "chat" | "settings" | "history" | "simulation";
@@ -133,6 +141,27 @@ export interface TeamFlowStudioProps {
   readonly seedRequest?: string;
   /** Opens a file into a new draft; the settings page supplies its import dialog. */
   readonly onImport?: () => void;
+  /**
+   * Offers the editor's own window: "available" where it can move to one, "inside" where it is
+   * drawn in it. Left out where the app has no such windows, and for a run's graph.
+   */
+  readonly ownWindow?: "available" | "inside";
+}
+
+/** Lets the native window's close button close the editor the way the editor's own one does. */
+function ClosesWithWindow({
+  closeEditor,
+  canPublish,
+}: {
+  closeEditor: (options: { readonly canPublish: boolean }) => void;
+  canPublish: boolean;
+}) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the window's close button is outside React
+  useEffect(
+    () => registerTeamFlowStudioClose(() => closeEditor({ canPublish })),
+    [closeEditor, canPublish],
+  );
+  return null;
 }
 
 function downloadFile(name: string, contents: string) {
@@ -164,10 +193,13 @@ export function TeamFlowStudio({
   progress,
   seedRequest,
   onImport,
+  ownWindow,
 }: TeamFlowStudioProps) {
   const gt = useGT();
   const m = useMessages();
+  const navigate = useNavigate();
   const session = useTeamFlowDraft(draftKey);
+  const closeEditor = useTeamFlowStudioClose(draftKey, onClose);
   const models = useTeamFlowModels(environmentId);
   const supportedFormat = useTeamFlowFormat(environmentId);
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
@@ -620,21 +652,7 @@ export function TeamFlowStudio({
     openTeamFlowStudio(key);
   };
 
-  // Drafts outlive the studio in memory, so closing says where an unpublished one waits.
-  const close = () => {
-    if (dirty && readOnlyReason === undefined)
-      toastManager.add({
-        type: "info",
-        title: gt`Draft of ${{ team: session.draft.name }} kept`,
-        description: gt`Reopen it from Saved teams to publish or discard it. It lasts until this window closes.`,
-      });
-    onClose();
-    if (isDetachedTeamFlowDraft(session) && !dirty && !session.review && !session.proposal) {
-      discardTeamFlowDraft(draftKey);
-    }
-    // Nothing is left to work on, so the chat about it ends too; a kept draft keeps its chat.
-    else if (!dirty && !session.proposal) setTeamFlowAgentChat(draftKey, null);
-  };
+  const close = () => closeEditor({ canPublish: readOnlyReason === undefined });
 
   const forget = () => {
     if (dropping === "revert" && session.base !== null) {
@@ -752,7 +770,20 @@ export function TeamFlowStudio({
       role="region"
       aria-label={gt`Team editor: ${{ team: session.draft.name }}`}
     >
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
+      {ownWindow === "inside" ? (
+        <ClosesWithWindow closeEditor={closeEditor} canPublish={readOnlyReason === undefined} />
+      ) : null}
+      <header
+        className={cn(
+          "flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5",
+          // In its own window the header is the title bar: it moves the window, and on macOS
+          // starts after the native window buttons.
+          ownWindow === "inside" && [
+            "drag-region wco:pr-(--workspace-native-controls-inset)",
+            POPOUT_WINDOW_BUTTONS_INSET_CLASS,
+          ],
+        )}
+      >
         <Button
           type="button"
           size="icon-sm"
@@ -762,6 +793,44 @@ export function TeamFlowStudio({
         >
           <XIcon aria-hidden />
         </Button>
+        {ownWindow === undefined ? null : (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={
+                  ownWindow === "inside"
+                    ? gt`Move back to the main window`
+                    : gt`Open in its own window`
+                }
+                onClick={() => {
+                  if (ownWindow === "available") {
+                    popOutTeamEditor(m);
+                    return;
+                  }
+                  closeTeamEditorPopout();
+                  // From this window the router shows the page in the main window and raises it.
+                  void navigate({
+                    to: "/settings/agent-teams",
+                    search: { machine: environmentId },
+                  });
+                }}
+              >
+                {ownWindow === "inside" ? (
+                  <PictureInPicture2Icon aria-hidden />
+                ) : (
+                  <PictureInPictureIcon aria-hidden />
+                )}
+              </Button>
+            }
+            label={
+              ownWindow === "inside" ? gt`Move back to the main window` : gt`Open in its own window`
+            }
+            side="bottom"
+          />
+        )}
         <button
           type="button"
           className="min-w-0 max-w-64 truncate rounded-md px-1.5 py-1 text-sm font-semibold hover:bg-accent @max-2xl:max-w-[45%]"

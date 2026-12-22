@@ -53,6 +53,7 @@ import { useTeamFlowModels } from "../agent-teams/useTeamFlowModels";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { Spinner } from "../ui/spinner";
+import { useThreadPopoutStore } from "../../threadPopoutStore";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
@@ -191,6 +192,8 @@ export function ThreadDetailsTeamFlow({
 
   const openInEditor = (key: string) => {
     openTeamFlowStudio(key);
+    // An editor in its own window shows the draft there, and comes to the front by itself.
+    if (useThreadPopoutStore.getState().teamEditor !== null) return;
     void navigate({ to: "/settings/agent-teams", search: { machine: environmentId } });
   };
   const review = () => {
