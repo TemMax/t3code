@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
+import { revealTeamEditorPopout } from "../../threadPopoutStore";
 import { diffTeamFlows, sameTeamFlow } from "./teamFlowEditor.logic";
 
 export interface TeamFlowProposal {
@@ -349,6 +350,8 @@ const studioListeners = new Set<() => void>();
  * creating a draft, calling this and navigating to that page.
  */
 export function openTeamFlowStudio(key: string | null): void {
+  // An editor in its own window may be behind the window the team was opened from.
+  if (key !== null) revealTeamEditorPopout();
   if (openStudioKey === key) return;
   const previous = openStudioKey && sessions.get(openStudioKey);
   openStudioKey = key;

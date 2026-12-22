@@ -62,6 +62,7 @@ import {
   useOpenTeamFlowStudio,
   useTeamFlowDrafts,
 } from "./teamFlowDrafts";
+import { threadPopoutsSupported, useTeamEditorPopout } from "../../threadPopoutStore";
 import { useOpenTeamGraph } from "./useOpenTeamGraph";
 import { useIssueExplanation } from "./useIssueExplanation";
 import {
@@ -102,6 +103,8 @@ export function TeamFlowLibrarySection({
   const catalog = Option.getOrUndefined(AsyncResult.value(live));
   const drafts = useTeamFlowDrafts();
   const openKey = useOpenTeamFlowStudio();
+  // The editor in its own window is drawn there, from the app's root.
+  const inOwnWindow = useTeamEditorPopout() !== null;
   const restore = useAtomCommand(serverEnvironment.restoreTeamFlow, { reportFailure: false });
   const [creating, setCreating] = useState(false);
   const openGraph = useOpenTeamGraph(environmentId);
@@ -320,7 +323,7 @@ export function TeamFlowLibrarySection({
       ) : null}
 
       <Dialog
-        open={studioKey !== null}
+        open={studioKey !== null && !inOwnWindow}
         disablePointerDismissal
         onOpenChange={(next) => {
           if (!next) openTeamFlowStudio(null);
@@ -330,7 +333,7 @@ export function TeamFlowLibrarySection({
           <DialogTitle className="sr-only">
             <T>Team editor</T>
           </DialogTitle>
-          {studioKey === null ? null : (
+          {studioKey === null || inOwnWindow ? null : (
             <Suspense
               fallback={
                 <div className="flex h-full items-center justify-center">
@@ -343,6 +346,7 @@ export function TeamFlowLibrarySection({
                 environmentId={environmentId}
                 draftKey={studioKey}
                 onClose={() => openTeamFlowStudio(null)}
+                {...(threadPopoutsSupported ? { ownWindow: "available" as const } : {})}
                 {...(writable ? { onImport: () => setImporting(true) } : {})}
               />
             </Suspense>

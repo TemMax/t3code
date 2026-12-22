@@ -1,6 +1,7 @@
 import {
   ProviderInstanceId,
   type TeamFlow,
+  TeamFlow as TeamFlowSchema,
   TeamFlowProgress,
   teamFlowApprovalRequestId,
   validateTeamFlow,
@@ -11,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   addStep,
   diffTeamFlows,
+  isTeamFlowAsSent,
   makeAgentTextOnly,
   removeStep,
   stepsBefore,
@@ -26,6 +28,7 @@ import {
 } from "@t3tools/shared/teamFlowSimulation";
 
 const isProgress = Schema.is(TeamFlowProgress);
+const readTeamFlow = Schema.decodeUnknownSync(TeamFlowSchema);
 const now = "2026-12-15T00:00:00.000Z";
 const subflowStep = "check".repeat(8);
 const gate = "approve".repeat(5);
@@ -445,5 +448,21 @@ describe("team simulation", () => {
     const lean = updateAgent(team, "builder", { lean: "project" });
     expect(diffTeamFlows(team, lean)).toMatchObject([{ type: "agent", fields: ["lean"] }]);
     expect(validateTeamFlow(makeAgentTextOnly(lean, "builder"))).toEqual([]);
+  });
+
+  it("knows the server's copy of an unchanged draft, which the chat's proposal is checked against", () => {
+    // A text typed with a space at its end and keys in the editor's order: the server trims the
+    // one and reorders the other.
+    const [first, ...rest] = graph.nodes;
+    const typed: TeamFlow = {
+      ...graph,
+      nodes: [{ task: "Check the build. \n", ...first!, name: `${first!.name} ` }, ...rest],
+    };
+    const received = readTeamFlow(JSON.parse(JSON.stringify(typed)));
+    expect(JSON.stringify(received)).not.toBe(JSON.stringify(typed));
+    expect(isTeamFlowAsSent(typed, received)).toBe(true);
+    expect(
+      isTeamFlowAsSent(updateNode(typed, null, first!.id, { task: "Ship it." }), received),
+    ).toBe(false);
   });
 });

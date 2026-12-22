@@ -35,7 +35,7 @@ import {
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
-import { useWorkingThreadPopout } from "~/threadPopoutStore";
+import { popoutThreadRef, useWorkingPopout } from "~/threadPopoutStore";
 import { PortalContainerContext } from "./portal-container";
 import { SharedTooltipTrigger } from "./shared-tooltip";
 
@@ -539,7 +539,7 @@ function ThreadToastVisibleAutoDismiss({
   dismissAfterVisibleMs: number | undefined;
 }) {
   // The window that shows the toast counts as visible time.
-  const workingWindow = useWorkingThreadPopout()?.window;
+  const workingWindow = useWorkingPopout()?.window;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss timer that pauses on visibilitychange, focus and blur so it only counts visible time
   useEffect(() => {
     if (!dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return;
@@ -649,9 +649,9 @@ function ToastWindowPortal({
 function Toasts({ position }: { position: ToastPosition }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   // Toasts show in the window the user is working in, for the thread that window shows.
-  const workingPopout = useWorkingThreadPopout();
+  const workingPopout = useWorkingPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const activeThreadRef = workingPopout ? popoutThreadRef(workingPopout) : routeThreadRef;
   const gt = useGT();
   const isTop = position.startsWith("top");
   const visibleToasts = toasts.filter((toast) =>
@@ -812,9 +812,9 @@ function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
 
 function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
-  const workingPopout = useWorkingThreadPopout();
+  const workingPopout = useWorkingPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const activeThreadRef = workingPopout ? popoutThreadRef(workingPopout) : routeThreadRef;
   const gt = useGT();
   const targetDocument = workingPopout?.window.document ?? document;
   const visibleToasts = toasts.filter(

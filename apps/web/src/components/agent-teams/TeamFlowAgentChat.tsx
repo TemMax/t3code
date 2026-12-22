@@ -40,7 +40,12 @@ import {
   type TeamFlowAgentChat as AgentChat,
   type TeamFlowDraftSession,
 } from "./teamFlowDrafts";
-import { sameTeamFlow, scopeOf, type TeamFlowChange } from "./teamFlowEditor.logic";
+import {
+  isTeamFlowAsSent,
+  sameTeamFlow,
+  scopeOf,
+  type TeamFlowChange,
+} from "./teamFlowEditor.logic";
 import { useTeamFlowModels } from "./useTeamFlowModels";
 import { teamFlowFailureText, useTeamFlowModelChoices } from "./useTeamFlowModelChoices";
 
@@ -260,7 +265,7 @@ function StartedChat({
   const showArrived = useStableCallback(() => {
     if (arrived === undefined || arrived.sequence === chat.sequence) return;
     setTeamFlowAgentChat(session.key, { ...chat, sequence: arrived.sequence });
-    if (!sameTeamFlow(session.draft, arrived.against)) {
+    if (!isTeamFlowAsSent(session.draft, arrived.against)) {
       toastManager.add({
         type: "info",
         title: gt`The draft changed while the agent worked`,
