@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, PositiveInt, ProjectId, ThreadId, TrimmedString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { TeamFlow, TeamFlowKey, TeamFlowReaderFormatVersion } from "./teamFlow.ts";
+import { TeamFlow, TeamFlowId, TeamFlowKey, TeamFlowReaderFormatVersion } from "./teamFlow.ts";
 import {
   TEAM_FLOW_PROPOSAL_LIMITS,
   TeamFlowProposalModelChoice,
@@ -39,12 +39,15 @@ export const TeamFlowEditorContext = Schema.Struct({
 export type TeamFlowEditorContext = typeof TeamFlowEditorContext.Type;
 
 /**
- * Starts the chat of one draft: a thread in `projectId` that no thread list shows and that the
- * server deletes once no editor watches it (`teamFlows.editorWatch`).
+ * Starts the chat of one draft: a thread in `projectId` that no thread list shows. With `teamId`
+ * it becomes that saved team's chat and stays until it is ended (`teamFlows.editorEnd`) or another
+ * takes its place; without, the server deletes it once no editor watches it
+ * (`teamFlows.editorWatch`).
  */
 export const TeamFlowEditorStartInput = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
+  teamId: Schema.optionalKey(TeamFlowId),
   /** The model that answers; without it, the project's default for a new thread. */
   modelSelection: Schema.optionalKey(ModelSelection),
   context: TeamFlowEditorContext,
@@ -53,12 +56,30 @@ export type TeamFlowEditorStartInput = typeof TeamFlowEditorStartInput.Type;
 
 export const TeamFlowEditorSyncInput = Schema.Struct({
   threadId: ThreadId,
+  /** The saved team the draft is of, once it has one: its first publish makes the chat the team's. */
+  teamId: Schema.optionalKey(TeamFlowId),
   context: TeamFlowEditorContext,
 });
 export type TeamFlowEditorSyncInput = typeof TeamFlowEditorSyncInput.Type;
 
 export const TeamFlowEditorWatchInput = Schema.Struct({ threadId: ThreadId });
 export type TeamFlowEditorWatchInput = typeof TeamFlowEditorWatchInput.Type;
+
+export const TeamFlowEditorChatInput = Schema.Struct({ id: TeamFlowId });
+export type TeamFlowEditorChatInput = typeof TeamFlowEditorChatInput.Type;
+
+/**
+ * A saved team's chat. Without `threadId` the team has none now, and `projectId` is where its last
+ * one worked.
+ */
+export const TeamFlowEditorChat = Schema.Struct({
+  threadId: Schema.NullOr(ThreadId),
+  projectId: ProjectId,
+});
+export type TeamFlowEditorChat = typeof TeamFlowEditorChat.Type;
+
+export const TeamFlowEditorEndInput = Schema.Struct({ threadId: ThreadId });
+export type TeamFlowEditorEndInput = typeof TeamFlowEditorEndInput.Type;
 
 export const TeamFlowEditorEvent = Schema.Union([
   /**

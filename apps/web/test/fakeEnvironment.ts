@@ -39,6 +39,9 @@ import {
   type TeamFlowEditorContext,
   type TeamFlowEditorEvent,
   type TeamFlowEditorStartInput,
+  type TeamFlowEditorChat,
+  type TeamFlowEditorChatInput,
+  type TeamFlowEditorEndInput,
   type TeamFlowEditorSyncInput,
   type TeamFlowGetInput,
   type TeamFlowHistoryInput,
@@ -540,7 +543,13 @@ let teamFlowArchived = new Map<string, string>();
 const teamFlowSubscribers = new Set<Queue.Queue<TeamFlowCatalogEvent>>();
 let teamEditorContexts: TeamFlowEditorContext[] = [];
 let teamEditorProposals = 0;
+/** Each saved team's chat, as the server keeps it with the team. */
+let teamEditorChats = new Map<string, TeamFlowEditorChat>();
 const teamEditorWatchers = new Set<Queue.Queue<TeamFlowEditorEvent>>();
+const dropTeamEditorChat = (threadId: ThreadId) => {
+  for (const [id, chat] of teamEditorChats)
+    if (chat.threadId === threadId) teamEditorChats.set(id, { ...chat, threadId: null });
+};
 const teamFlowSummaries = (): ReadonlyArray<TeamFlowSummary> => {
   const latest = new Map<string, TeamFlowVersion>();
   for (const version of teamFlowVersions) {
@@ -639,15 +648,25 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.teamFlowsArchive]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, true),
   [WS_METHODS.teamFlowsRestore]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, false),
   // No agent answers here; a test proposes for it with `proposeToTeamEditor`.
-  [WS_METHODS.teamFlowsEditorStart]: ({ threadId, context }: TeamFlowEditorStartInput) =>
+  [WS_METHODS.teamFlowsEditorStart]: ({
+    threadId,
+    projectId,
+    teamId,
+    context,
+  }: TeamFlowEditorStartInput) =>
     Effect.sync(() => {
       teamEditorContexts.push(context);
+      if (teamId !== undefined) teamEditorChats.set(teamId, { threadId, projectId });
       return { threadId };
     }),
   [WS_METHODS.teamFlowsEditorSync]: ({ context }: TeamFlowEditorSyncInput) =>
     Effect.sync(() => {
       teamEditorContexts.push(context);
     }),
+  [WS_METHODS.teamFlowsEditorChat]: ({ id }: TeamFlowEditorChatInput) =>
+    Effect.sync(() => teamEditorChats.get(id) ?? null),
+  [WS_METHODS.teamFlowsEditorEnd]: ({ threadId }: TeamFlowEditorEndInput) =>
+    Effect.sync(() => dropTeamEditorChat(threadId)),
   [WS_METHODS.teamFlowsEditorWatch]: () =>
     subscribe<TeamFlowEditorEvent>([{ type: "watching", synced: true }], (queue) => {
       teamEditorWatchers.add(queue);
@@ -658,6 +677,8 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
+      // A deleted thread is no team's chat any more, as on the server.
+      if (command.type === "thread.delete") dropTeamEditorChat(command.threadId);
       if (acceptCommands && !holdCommand(command)) {
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
@@ -839,6 +860,7 @@ export function installFakeEnvironment(
   };
   dispatched = [];
   teamEditorContexts = [];
+  teamEditorChats = new Map();
   acceptCommands = options?.acceptCommands === true;
   projects = [
     project,

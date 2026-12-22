@@ -45,6 +45,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Drafting spends the chosen model's usage on a team only an editor can publish.
   [WS_METHODS.teamFlowsEditorStart]: AuthSettingsWriteScope,
   [WS_METHODS.teamFlowsEditorSync]: AuthSettingsWriteScope,
+  [WS_METHODS.teamFlowsEditorEnd]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // The agent's commands can read the stored key, as they can read what a sent message names.

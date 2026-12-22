@@ -3,8 +3,10 @@ import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   MAX_TEAM_FLOWS,
+  ProjectId,
   ProviderInstanceId,
   TeamFlow,
+  ThreadId,
   WS_METHODS,
   teamFlowPick,
   type TeamFlowError,
@@ -370,6 +372,37 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
             person,
           );
           assert.equal(next.version.version, 2);
+        }).pipe(Effect.provide(boot(dir)));
+      }),
+    ),
+  );
+
+  it.effect("keeps a team's editor chat across a restart and a new version", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dir = yield* tempDir;
+        const chat = {
+          threadId: ThreadId.make("chat-thread"),
+          projectId: ProjectId.make("project"),
+        };
+        const id = yield* Effect.gen(function* () {
+          const flows = yield* store;
+          const published = yield* flows.publish({ graph: graph("Team") }, person);
+          assert.isNull(yield* flows.editorChat(published.summary.id));
+          assert.equal(yield* reason(flows.setEditorChat("missing", chat)), "not-found");
+          yield* flows.setEditorChat(published.summary.id, chat);
+          return published.summary.id;
+        }).pipe(Effect.provide(boot(dir)));
+
+        yield* Effect.gen(function* () {
+          const flows = yield* store;
+          yield* flows.publish({ graph: graph("Next"), id, expectedVersion: 1 }, person);
+          assert.deepEqual(yield* flows.editorChat(id), chat);
+          assert.deepEqual([...(yield* flows.editorChatThreads)], [[chat.threadId, id]]);
+          // An ended chat leaves only where it worked.
+          yield* flows.setEditorChat(id, { ...chat, threadId: null });
+          assert.deepEqual([...(yield* flows.editorChatThreads)], []);
+          assert.equal((yield* flows.history(id)).versions.length, 2);
         }).pipe(Effect.provide(boot(dir)));
       }),
     ),

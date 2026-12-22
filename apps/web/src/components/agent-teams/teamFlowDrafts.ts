@@ -51,7 +51,7 @@ export interface TeamFlowDraftSession {
   readonly proposal: TeamFlowProposal | null;
   /** Set when the draft was opened to review a run of `base`. */
   readonly review?: TeamFlowRunReview;
-  /** The draft's chat, where the environment runs it as a thread. It ends with the draft. */
+  /** The draft's chat, where the environment runs it as a thread (`chatTeamId` says whose). */
   readonly agentChat?: TeamFlowAgentChat;
   /** What the person did with the last proposal, until the next one arrives. */
   readonly lastDecision?: "applied" | "rejected";
@@ -173,6 +173,14 @@ export function createReviewDraft(
 export const isDetachedTeamFlowDraft = (session: TeamFlowDraftSession) =>
   session.flowId !== null &&
   session.key !== teamFlowDraftKey(session.environmentId, session.flowId);
+
+/**
+ * The saved team a draft's chat belongs to, which keeps the chat after the draft is gone. A draft
+ * made to review a run has a chat of its own, about that run, and a team that is not published
+ * yet has nothing to keep a chat with: those chats end with their drafts.
+ */
+export const chatTeamId = (session: TeamFlowDraftSession) =>
+  session.flowId !== null && !isDetachedTeamFlowDraft(session) ? session.flowId : undefined;
 
 /** A draft for a team that doesn't exist yet: from a template, a file, a copy or a run. */
 export function createUnpublishedDraft(
