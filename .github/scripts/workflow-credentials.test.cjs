@@ -59,6 +59,15 @@ test("Telegram waits for the selected builds on the release commit and never pos
     telegram([]),
   );
   assert.match(status, /Nothing was sent/);
+
+  statuses.splice(1);
+  const now = { event: "workflow_dispatch", tag: latest.tag_name, withoutIos: true };
+  const early = await planRelease(api, now);
+  assert.deepEqual([early.requestId, early.iosBuild], [request.id, undefined]);
+  releases.length = 0;
+  assert.match((await planRelease(api, now)).wait, /Android/);
+  request.state = "success";
+  assert.ok((await planRelease(api, now)).wait);
 });
 
 function announcement() {

@@ -11,24 +11,28 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Preview only. Enter the latest published desktop tag, e.g. v0.1.16
+        description: Latest published desktop tag, e.g. v0.1.16. Only a preview unless post_without_ios is on
         required: true
         type: string
       ios_build:
         description: Optionally check availability of this iOS build for Friends in the preview
         required: false
         type: string
+      post_without_ios:
+        description: Post the queued announcement now, before Apple approves the iOS build
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: fork-telegram-${{ github.event_name == 'workflow_dispatch' && 'preview' || 'publish' }}
+  group: fork-telegram-${{ github.event_name == 'workflow_dispatch' && !inputs.post_without_ios && 'preview' || 'publish' }}
   cancel-in-progress: false
 
 jobs:
   announce:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Preview' || 'Check release and post' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && !inputs.post_without_ios && 'Preview' || 'Check release and post' }}
     if: >-
       github.repository == 'TemMax/t3code' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
@@ -54,6 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           PREVIEW_IOS_BUILD: ${{ inputs.ios_build }}
+          POST_WITHOUT_IOS: ${{ inputs.post_without_ios }}
         run: node .github/scripts/fork-telegram-release.mjs
 
       - name: Check the exact build is testing with Friends
