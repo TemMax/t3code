@@ -28,7 +28,7 @@ import {
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
 import { BoardTopicRow, ThreadBoardCard } from "./ThreadBoardCard";
-import { resolveThreadListV2Status } from "./threadListV2";
+import { resolveThreadListStatus } from "./threadList";
 import { useReturnToThread } from "./thread-inspector-navigation";
 
 type BoardTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -114,7 +114,7 @@ export function ThreadBoardSheet({ route }: StaticScreenProps<BoardTarget>) {
     const editor = shellOf(threadId);
     return editor === undefined
       ? null
-      : { title: editor.title, status: resolveThreadListV2Status(editor) };
+      : { title: editor.title, status: resolveThreadListStatus(editor) };
   };
   const topicRow = (topic: (typeof topics)[number]) => (
     <BoardTopicRow

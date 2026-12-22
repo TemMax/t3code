@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { msg, plural, part } from "gt-react";
-import { m } from "~/i18n/messages";
+import { useMessages, msg, plural, part } from "gt-react";
+
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import type { MessageResolver } from "~/i18n/messages";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ComposerContextRecord,
@@ -45,12 +47,13 @@ import { type PendingUserInput } from "../../session-logic";
 import { type ReviewCommentContext } from "../../reviewCommentContext";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
-import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
+import { collectComposerPromptInlineTokens } from "@t3tools/client-runtime/composer-editor/mentions";
+import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { compressImageForStash, readFileAsDataUrl } from "../../lib/imageCompression";
 import {
   formatInlineContextReference,
   removeInlineContextReference,
-} from "~/lib/composerContextReferences";
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isContextMenuOpen } from "../../contextMenuFallback";
 import { pendingDraftWork } from "./pendingDraftWork";
@@ -90,6 +93,7 @@ import {
 import {
   canRestoreServerEntryIn,
   missingAttachmentGroups,
+  serverStashEntryHasAttachments,
   soleRestorableStashItem,
   stashUploadCleanup,
 } from "./useComposerStash.logic";
@@ -182,7 +186,7 @@ export interface QueuedMessageStashMove {
  * The prompt stash: saving the draft aside, restoring or deleting an entry, the badge pulse,
  * and the stash shortcut. Its state lives here so the composer body only wires it up.
  */
-function announceStashFull(max: number): void {
+function announceStashFull(max: number, m: MessageResolver): void {
   toastManager.add({
     type: "warning",
     title: m(msg("Stash is full")),
@@ -211,6 +215,7 @@ export function useComposerStash(input: {
   readonly composerReviewComments: ReadonlyArray<ReviewCommentContext>;
   readonly composerThreadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly attachmentTargetKey: string;
+  readonly hasPendingKeys?: boolean;
   readonly isComposerDraftTargetOpen: (targetKey: string) => boolean;
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly isRevertingCheckpoint: () => boolean;
@@ -234,6 +239,7 @@ export function useComposerStash(input: {
     readonly onMovedToStash: (move: QueuedMessageStashMove) => Promise<boolean>;
   } | null;
 }) {
+  const m = useMessages();
   const {
     environmentId,
     linkedEnvironments,
@@ -370,9 +376,14 @@ export function useComposerStash(input: {
       .find(({ summaries }) => summaries.some((summary) => summary.id === entry.id))
       ?.environmentId ?? localEntryTarget(entry);
 
+  const currentEnvironment = useStableCallback(() => environmentId);
   const restoreLocalStashEntry = async (menuEntry: PromptStashEntry) => {
     const filesToVerify = menuEntry.files ?? [];
-    if (filesToVerify.some((file) => file.environmentId !== environmentId)) {
+    if (
+      (menuEntry.secretEnvironmentId !== undefined &&
+        menuEntry.secretEnvironmentId !== environmentId) ||
+      filesToVerify.some((file) => file.environmentId !== environmentId)
+    ) {
       refuseOtherEnvironment();
       return;
     }
@@ -423,6 +434,7 @@ export function useComposerStash(input: {
     // so abort and leave the entry restorable where the user now is.
     if (
       isRevertingCheckpoint() ||
+      currentEnvironment() !== environmentId ||
       !isComposerDraftTargetOpen(composerTargetKey(composerDraftTarget)) ||
       refuseRestoreDuringQuestion(menuEntry)
     ) {
@@ -647,7 +659,7 @@ export function useComposerStash(input: {
   const serverSource = (item: ServerStashMenuItem): ServerStashSource => ({
     environmentId: item.environmentId,
     entryId: item.summary.id,
-    hasAttachments: item.summary.attachments.length > 0,
+    hasAttachments: serverStashEntryHasAttachments(item.summary),
   });
 
   // One take per entry at a time; the sync leaves an entry alone while it is listed here too.
@@ -713,7 +725,7 @@ export function useComposerStash(input: {
       restoredPrompt.length === 0
         ? currentPrompt
         : currentPrompt.trim().length
-          ? `${currentPrompt.replace(/\s+$/, "")}\n\n${restoredPrompt}`
+          ? `${currentPrompt.trimEnd()}\n\n${restoredPrompt}`
           : restoredPrompt;
     let promptChanged = nextPrompt !== currentPrompt;
     if (promptChanged) {
@@ -1055,6 +1067,13 @@ export function useComposerStash(input: {
   const deleteStashEntryStable = useStableCallback(deleteStashEntry);
 
   const stashCurrentPrompt = async () => {
+    if (input.hasPendingKeys) {
+      toastManager.add({
+        type: "info",
+        title: m(msg("Secure or remove pending keys before stashing.")),
+      });
+      return;
+    }
     // Stashing clears the draft. A pasted attachment still downloading would then land in the
     // emptied composer instead of travelling with the entry it belongs to.
     if (pendingDraftWork.has(attachmentTargetKey)) {
@@ -1285,7 +1304,7 @@ export function useComposerStash(input: {
         // A full server keeps nothing, and a local copy would only wait for the same refusal.
         if (promptStashErrorReason(failure) === "full") {
           returnToComposer();
-          announceStashFull(PROMPT_STASH_MAX_ENTRIES);
+          announceStashFull(PROMPT_STASH_MAX_ENTRIES, m);
           return;
         }
         console.warn("Prompt stash put failed; stashing locally", failure);
@@ -1298,6 +1317,9 @@ export function useComposerStash(input: {
         id: entryId,
         createdAt,
         prompt,
+        ...(pastedSecretReferenceFiles(prompt).length
+          ? { secretEnvironmentId: environmentId }
+          : {}),
         attachments: [],
         ...(stashedFiles.length > 0 ? { files: stashedFiles } : {}),
         droppedImageNames: [],
@@ -1310,7 +1332,7 @@ export function useComposerStash(input: {
       // A full or rejected write kept nothing, so leave the composer untouched.
       if (full) {
         if (cleared) returnToComposer();
-        announceStashFull(MAX_STASH_ENTRIES);
+        announceStashFull(MAX_STASH_ENTRIES, m);
         return;
       }
       if (!written) {
@@ -1360,7 +1382,9 @@ export function useComposerStash(input: {
       const oversizedImageNames: string[] = [];
       const unreadableImageNames: string[] = [];
       for (const image of images) {
-        const result = await compressImageForStash(image.file);
+        const result = await compressImageForStash(image.file, undefined, {
+          resize: readResizeImageAttachments(),
+        });
         if (!result.ok) {
           (result.reason === "too-large" ? oversizedImageNames : unreadableImageNames).push(
             image.name,
@@ -1381,6 +1405,7 @@ export function useComposerStash(input: {
       const { kept, droppedNames } = partitionStashAttachments(candidateAttachments);
 
       const { attached, durable: imagesDurable } = finalizeStashEntryImages(entryId, {
+        sourceImageIds: images.map((image) => image.id),
         attachments: kept,
         droppedImageNames: [...oversizedImageNames, ...droppedNames],
         unreadableImageNames,

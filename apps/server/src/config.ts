@@ -28,6 +28,8 @@ export const telemetryChannel: ReleaseChannel =
   typeof __T3CODE_TELEMETRY_CHANNEL__ === "undefined" ? "dev" : __T3CODE_TELEMETRY_CHANNEL__;
 
 export const DEFAULT_PORT = 3773;
+/** Beside the database: pre-migration backups and their partial copies, never served to clients. */
+export const MIGRATION_BACKUP_DIRECTORY = "db-backups";
 
 export const RuntimeMode = Schema.Literals(["web", "desktop"]);
 export type RuntimeMode = typeof RuntimeMode.Type;

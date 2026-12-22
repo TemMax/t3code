@@ -8,6 +8,7 @@ import {
 import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import {
+  type MouseEvent,
   use,
   useEffect,
   useEffectEvent,
@@ -29,6 +30,7 @@ import {
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
+  type SelectionPoint,
 } from "~/lib/selectionActions";
 import { cn } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -39,6 +41,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread
 
 export function AssistantSelectionToolbar({
   viewport,
+  isWorking,
   threadRef,
   onCite,
   getShortcutContext,
@@ -46,6 +49,7 @@ export function AssistantSelectionToolbar({
   readFromHere,
 }: {
   viewport: HTMLElement | null;
+  isWorking: boolean;
   threadRef: ScopedThreadRef;
   onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
@@ -61,7 +65,7 @@ export function AssistantSelectionToolbar({
     citation: AssistantCitation;
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft"
+      "bounds" | "selection" | "anchorLeft" | "release"
     >;
     sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
@@ -123,6 +127,7 @@ export function AssistantSelectionToolbar({
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
+      release: onCite ? (selection.placement.release ?? null) : null,
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
     });
@@ -130,11 +135,16 @@ export function AssistantSelectionToolbar({
     toolbar.style.top = `${position.y}px`;
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the working row can move the selection without a scroll or selectionchange
+  useEffect(() => {
+    if (!isWorking && toolbarRef.current) actionsRef.current?.selectionChanged();
+  }, [isWorking]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange and keydown to track text selections in the viewport
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = () => {
+    const update = (release: SelectionPoint | null) => {
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -205,8 +215,9 @@ export function AssistantSelectionToolbar({
         placement: {
           bounds: viewportRect,
           selection: rect,
-          // The message's own edge, so every selection in it shows the actions in one column.
+          // The message's own edge, so selections without a release point share one column.
           anchorLeft: captured.source.getBoundingClientRect().left,
+          release,
         },
       });
     };
@@ -236,8 +247,20 @@ export function AssistantSelectionToolbar({
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = () => {
-    if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
+  const cite = (event: MouseEvent<HTMLButtonElement>) => {
+    let { sourceAnchor } = selection;
+    // Keyboard activation reports detail 0. Keep the editor clear of a tapping finger.
+    if (
+      event.detail > 0 &&
+      !("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
+    ) {
+      const source = sourceAnchor.source.getBoundingClientRect();
+      sourceAnchor = {
+        ...sourceAnchor,
+        clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
+      };
+    }
+    if (tooLong || !onCite?.(selection.citation, sourceAnchor)) return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
@@ -327,7 +350,7 @@ export function CiteSelectionAction({
 }: {
   ref?: Ref<HTMLButtonElement>;
   tooLong: boolean;
-  onCite: () => void;
+  onCite: (event: MouseEvent<HTMLButtonElement>) => void;
   /** Lets `chat.citeSelection` find this button; only a toolbar that handles the key sets it. */
   shortcutTarget?: boolean;
 }) {

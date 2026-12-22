@@ -21,7 +21,7 @@ import {
   presentBoardCardState,
   presentBoardTopic,
 } from "./threadBoardPresentation";
-import type { ThreadListV2Status } from "./threadListV2";
+import type { ThreadListStatus } from "./threadList";
 
 const BRIEF_CLAMP_THRESHOLD = 140;
 
@@ -33,7 +33,7 @@ export type BoardTopicRowTopic = Pick<
 export function BoardTopicRow(props: {
   readonly topic: BoardTopicRowTopic;
   readonly viewedAt: string | null;
-  readonly editor: { readonly title: string; readonly status: ThreadListV2Status } | null;
+  readonly editor: { readonly title: string; readonly status: ThreadListStatus } | null;
   readonly onLinkPress: (href: string) => void;
   readonly className?: string;
 }) {
@@ -95,7 +95,7 @@ export function ThreadBoardCard(props: {
   readonly viewedAt: string | null;
   readonly editorOf: (
     threadId: ThreadId,
-  ) => { readonly title: string; readonly status: ThreadListV2Status } | null;
+  ) => { readonly title: string; readonly status: ThreadListStatus } | null;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenPullRequest: (url: string) => void;
   readonly onLinkPress: (href: string) => void;

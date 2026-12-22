@@ -1,4 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { resolveT3McpToolDefinition, type T3McpToolPresentation } from "./t3McpToolPresentation.ts";
@@ -79,6 +79,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Run a scheduled task", msg("Run a scheduled task")],
   ["Manage queued messages", msg("Manage queued messages")],
   ["Handle pending questions", msg("Handle pending questions")],
+  ["Team draft", msg("Team draft")],
   ["List queued messages", msg("List queued messages")],
   ["Read a queued message", msg("Read a queued message")],
   ["Edit a queued message", msg("Edit a queued message")],
@@ -96,6 +97,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Search thread content", msg("Search thread content")],
   ["Read thread transfers", msg("Read thread transfers")],
   ["Organize a thread", msg("Organize a thread")],
+  ["Board", msg("Board")],
   ["Update T3 thread metadata", msg("Update T3 thread metadata")],
   ["List workspace branches", msg("List workspace branches")],
   ["Remove a worker's worktree", msg("Remove a worker's worktree")],
@@ -130,7 +132,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
 export function resolveT3McpToolPresentation(
   toolName: string | null | undefined,
   input?: unknown,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): T3McpToolPresentation | null {
   const definition = resolveT3McpToolDefinition(toolName, input);
   if (definition === null) return null;

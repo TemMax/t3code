@@ -140,6 +140,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       lastSnoozeWakeAt: snoozedAt,
       pinnedAt: snoozedAt,
       pinOrderKey: "a0",
+      pinScope: "project",
       activeOrderKey: "a1",
       groupParentThreadId: ThreadId.make("thread:fork-lead"),
       groupOrderKey: "n",
@@ -148,6 +149,8 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       leadQuestionAskedAt: DateTime.formatIso(snoozedAt),
       leadQuestionDiscardedAt: DateTime.formatIso(snoozedAt),
       agentTeamId: "team-web",
+      leanSession: { level: "project", skills: ["review"] },
+      toolOverrides: { mcpServers: { github: false } },
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -160,6 +163,19 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
         label: "Linked laptop",
         threadId: ThreadId.make("linked-moved-source"),
       },
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "acme/app",
+          number: 42,
+          url: "https://github.com/acme/app/pull/42",
+          source: "agent",
+          reviewTarget: true,
+          linkedAt: "2026-06-10T12:00:00.000Z",
+          snapshot: null,
+          stack: null,
+        },
+      ],
       historyOrigin: "v1_import",
       linkOrigin,
       tags: ["private"],
@@ -193,6 +209,8 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       );
     }
     assert.isNull(result.targetThread.autoSettleDisabledAt);
+    assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
+    assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
     assert.isUndefined(result.targetThread.delegatedFrom);
     assert.isUndefined(result.targetThread.leadQuestionAskedAt);
     assert.isUndefined(sideChat.targetThread.leadQuestionAskedAt);
@@ -200,6 +218,14 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isUndefined(sideChat.targetThread.leadQuestionDiscardedAt);
     assert.isUndefined(result.targetThread.agentTeamId);
     assert.isUndefined(sideChat.targetThread.agentTeamId);
+    for (const { targetThread } of [result, sideChat]) {
+      assert.isUndefined(targetThread.leanSession);
+      assert.isUndefined(targetThread.pinScope);
+      assert.deepEqual(targetThread.toolOverrides, sourceThread.toolOverrides);
+    }
+    assert.equal(sourceThread.agentTeamId, "team-web");
+    assert.deepEqual(sourceThread.leanSession, { level: "project", skills: ["review"] });
+    assert.equal(sourceThread.pinScope, "project");
     assert.isUndefined(result.targetThread.handoff);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);

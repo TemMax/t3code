@@ -54,6 +54,8 @@ export function readMobileProfileValues(preferences: Preferences): Record<string
     boringSidebarEnabled: preferences.boringSidebarEnabled === true,
     language: preferences.language ?? DEFAULT_LOCALE,
     usageLimitsShowUsed: preferences.usageLimitsShowUsed === true,
+    openThreadsAtLastUserMessage: preferences.openThreadsAtLastUserMessage === true,
+    sidebarThreadGroupTint: preferences.sidebarThreadGroupTint === true,
   };
 }
 
@@ -116,6 +118,12 @@ export function mobileProfilePatch(
   if (typeof values.usageLimitsShowUsed === "boolean") {
     patch.usageLimitsShowUsed = values.usageLimitsShowUsed;
   }
+  if (typeof values.openThreadsAtLastUserMessage === "boolean") {
+    patch.openThreadsAtLastUserMessage = values.openThreadsAtLastUserMessage;
+  }
+  if (typeof values.sidebarThreadGroupTint === "boolean") {
+    patch.sidebarThreadGroupTint = values.sidebarThreadGroupTint;
+  }
   return patch;
 }
 
@@ -149,6 +157,8 @@ const SYNCED_MOBILE_PREFERENCES = [
   "boringSidebarEnabled",
   "language",
   "usageLimitsShowUsed",
+  "openThreadsAtLastUserMessage",
+  "sidebarThreadGroupTint",
 ] as const satisfies ReadonlyArray<keyof Preferences>;
 
 /**
@@ -167,6 +177,14 @@ export const DEVICE_ONLY_MOBILE_PREFERENCES = {
   monoFontId: "fonts never sync between phones and computers",
   codeWordBreak: "phone-only display",
   threadRowLayout: "the phone's thread card differs from a computer's sidebar row",
+  threadRowLayoutSetAt: "stamps this phone's own threadRowLayout",
+  threadSwipes: "swipe gestures exist only on the phone",
+  threadListToggledGroups: "view state",
+  notificationsOnlyWhenNeeded: "push notifications are registered per phone",
+  resizeImageAttachments: "images picked from this phone's camera and library",
+  dictationEnabled: "dictation uses this phone's microphone and speech service",
+  rawAudioEnabled: "recordings come from this phone's microphone",
+  labsWarningAccepted: "each install shows its own Labs warning",
   navigationTabOrder: "the phone's own tab bar",
   hiddenNavigationTabs: "the phone's own tab bar",
   sharedSlotTab: "the phone's own tab bar",

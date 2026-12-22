@@ -6,9 +6,9 @@ import type {
   OrchestrationV2BoardTopic,
   ThreadId,
 } from "@t3tools/contracts";
-import { msg, part, plural } from "gt-react-native";
+import { mSource, msg, part, plural } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 export interface BoardTopicPresentation {
   readonly editedLabel: string | null;
@@ -21,7 +21,7 @@ export function presentBoardTopic(
     readonly authorInGroup: boolean;
   },
   viewedAt: string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): BoardTopicPresentation {
   return {
     editedLabel:
@@ -55,7 +55,7 @@ export function boardCardWaitsOnLead(
 
 export function presentBoardCardState(
   state: OrchestrationV2BoardCard["state"],
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   waitsOnLead = false,
 ): string {
   if (waitsOnLead) {
@@ -83,7 +83,7 @@ export function presentBoardCardState(
 
 export function presentBoardCardPending(
   kind: OrchestrationV2BoardCard["pendingRequestKind"],
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   hasQuestion = false,
 ): string | null {
   if (kind === null) return hasQuestion ? resolve(msg("waiting for an answer")) : null;
@@ -109,7 +109,7 @@ export function presentBoardCardPullRequest(
     OrchestrationV2BoardCard["pullRequests"][number],
     "state" | "isDraft" | "reviewDecision" | "checksState"
   >,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (pullRequest.state === null) return null;
   if (pullRequest.state === "merged") return resolve(msg({ context: "pull request" })`merged`);

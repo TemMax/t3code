@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { extractedTextPath } from "./attachmentPaths.ts";
 import {
   chatAttachmentStableKey,
   createAttachmentId,
@@ -74,8 +75,9 @@ describe("attachmentStore", () => {
       const oldTimeSeconds = (now - 2 * 24 * 60 * 60 * 1000) / 1000;
       const uuid = "00000000-0000-4000-8000-000000000002";
       const pendingPath = NodePath.join(attachmentsDir, `pending-${uuid}.png`);
-      const pendingFilePath = NodePath.join(attachmentsDir, `pending-${uuid}-pdf.pdf`);
-      const sidecarPath = `${pendingFilePath}.txt`;
+      const pendingFilePath = NodePath.join(attachmentsDir, `pending-${uuid}-rtf.rtf`);
+      const sidecarPath = extractedTextPath(pendingFilePath);
+      const legacySidecarPath = `${pendingFilePath}.txt`;
       const threadPath = NodePath.join(attachmentsDir, `thread-1-${uuid}.png`);
       const partialPath = NodePath.join(attachmentsDir, `${uuid}.part`);
       const stashPath = NodePath.join(attachmentsDir, `stash-${uuid}.png`);
@@ -83,6 +85,7 @@ describe("attachmentStore", () => {
         pendingPath,
         pendingFilePath,
         sidecarPath,
+        legacySidecarPath,
         threadPath,
         partialPath,
         stashPath,
@@ -91,10 +94,11 @@ describe("attachmentStore", () => {
         NodeFS.utimesSync(filePath, oldTimeSeconds, oldTimeSeconds);
       }
 
-      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({ deleted: 4 });
+      expect(sweepStalePendingAttachments({ attachmentsDir, nowMs: now })).toEqual({ deleted: 5 });
       expect(NodeFS.existsSync(pendingPath)).toBe(false);
       expect(NodeFS.existsSync(pendingFilePath)).toBe(false);
       expect(NodeFS.existsSync(sidecarPath)).toBe(false);
+      expect(NodeFS.existsSync(legacySidecarPath)).toBe(false);
       expect(NodeFS.existsSync(partialPath)).toBe(false);
       expect(NodeFS.existsSync(threadPath)).toBe(true);
       expect(NodeFS.existsSync(stashPath)).toBe(true);

@@ -1,4 +1,4 @@
-import { msg, part, plural } from "gt-react";
+import { mSource, msg, part, plural } from "gt-react";
 import { resolveBoardLeadKey, topicUpdatedSince } from "@t3tools/client-runtime/state/thread-board";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadGroupCandidate } from "@t3tools/client-runtime/state/thread-groups";
@@ -10,7 +10,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 
 export type BoardTopicInput = Pick<OrchestrationV2BoardTopic, "editCount" | "updatedAt"> & {
   readonly authorInGroup: boolean;
@@ -25,7 +25,7 @@ export interface BoardTopicPresentation {
 export function presentBoardTopic(
   topic: BoardTopicInput,
   viewedAt: string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): BoardTopicPresentation {
   return {
     editedLabel:
@@ -89,7 +89,7 @@ export interface BoardCardPresentation {
 
 export function presentBoardCard(
   card: Pick<OrchestrationV2BoardCard, "state" | "pendingRequestKind" | "question">,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): BoardCardPresentation {
   const stateLabel = {
     working: resolve(msg({ context: "board card state" })`Working`),
@@ -125,7 +125,7 @@ export function presentBoardCard(
 
 export function presentPendingRequest(
   kind: OrchestrationV2BoardCard["pendingRequestKind"],
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (kind === null) return null;
   const approval =
@@ -141,7 +141,7 @@ export function presentPullRequestWord(
     OrchestrationV2BoardCardPullRequest,
     "state" | "isDraft" | "reviewDecision" | "checksState"
   >,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (pullRequest.state === null) return null;
   if (pullRequest.state === "merged")

@@ -1,3 +1,4 @@
+import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { EnvironmentId, type PromptStashSummary } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -5,6 +6,7 @@ import type { StashMenuItem } from "../../promptStash/promptStashSync.logic";
 import {
   canRestoreServerEntryIn,
   missingAttachmentGroups,
+  serverStashEntryHasAttachments,
   soleRestorableStashItem,
   stashUploadCleanup,
 } from "./useComposerStash.logic";
@@ -54,6 +56,12 @@ describe("canRestoreServerEntryIn", () => {
       false,
     );
     expect(canRestoreServerEntryIn(here, { environmentId: here, hasAttachments: true })).toBe(true);
+  });
+
+  it("keeps a prompt with a pasted secret on the machine that saved the secret", () => {
+    const secret = pastedSecretReference("API_KEY", `/home/me/.t3/secrets/files/${"a".repeat(32)}`);
+    expect(serverStashEntryHasAttachments({ prompt: `use ${secret}`, attachments: [] })).toBe(true);
+    expect(serverStashEntryHasAttachments({ prompt: "plain text", attachments: [] })).toBe(false);
   });
 });
 

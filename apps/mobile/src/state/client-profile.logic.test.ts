@@ -120,6 +120,16 @@ describe("client profile mapping", () => {
     expect(mobileProfilePatch({ usageLimitsShowUsed: true }, {}, "light")).toEqual({});
   });
 
+  it("applies synced thread opening and group tint", () => {
+    expect(
+      mobileProfilePatch(
+        {},
+        { openThreadsAtLastUserMessage: true, sidebarThreadGroupTint: true },
+        "light",
+      ),
+    ).toEqual({ openThreadsAtLastUserMessage: true, sidebarThreadGroupTint: true });
+  });
+
   it("dual-writes the legacy grouping flag", () => {
     expect(mobileProfilePatch({}, { sidebarProjectGroupingMode: "separate" }, "light")).toEqual({
       projectGroupingMode: "separate",
@@ -141,6 +151,8 @@ describe("client profile mapping", () => {
       boringSidebarEnabled: false,
       language: "en",
       usageLimitsShowUsed: false,
+      openThreadsAtLastUserMessage: false,
+      sidebarThreadGroupTint: false,
     });
   });
 
@@ -156,6 +168,8 @@ describe("client profile mapping", () => {
           boringSidebarEnabled: "on",
           language: "",
           usageLimitsShowUsed: "yes",
+          openThreadsAtLastUserMessage: 1,
+          sidebarThreadGroupTint: "on",
         },
         "dark",
       ),

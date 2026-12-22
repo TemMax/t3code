@@ -1,9 +1,15 @@
+import {
+  newestAgentSidebarRowLayout,
+  sidebarRowLayoutEditedAt,
+} from "@t3tools/client-runtime/thread-row-layout";
+
 import { preferencesSync } from "../clientProfile/preferencesSync";
 import { themeProfileValuesForDefault } from "../clientProfile/themeSource";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { themeServerSettingsAtom } from "../state/server";
+import { environmentServerConfigsAtom, themeServerSettingsAtom } from "../state/server";
 import { getThemeDefinition, singleAppearanceOf, subscribeToCustomThemes } from "../themePalette";
+import { getClientSettings, persistClientSettingsUpdate } from "./useSettings";
 import { getThemeSnapshot, setAppearanceMode, setTheme } from "./useTheme";
 
 const APPLIED_DEFAULT_THEME_STORAGE_PREFIX = "t3code:default-theme-applied:v2:";
@@ -137,6 +143,61 @@ async function adoptDefaultAppearanceOnce(): Promise<boolean> {
   return writeAppliedGeneration(storageKey, generation);
 }
 
+// The newest set queued, so repeated config pushes do not queue it again while it saves.
+let pendingSidebarRowLayoutSetAt = "";
+let sidebarRowLayoutAdoption: Promise<void> = Promise.resolve();
+
+/**
+ * Like the theme, an agent's sidebar row layout applies once per set, then local edits win. Read
+ * from every connected server, so hosted web, which has no local environment, adopts it too.
+ */
+function adoptAgentSidebarRowLayout(): void {
+  const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const newest = newestAgentSidebarRowLayout(
+    configs.values(),
+    getClientSettings().sidebarRowLayoutSetAt,
+  );
+  if (newest === null || newest.setAt <= pendingSidebarRowLayoutSetAt) return;
+  const environmentId = [...configs].find(
+    ([, config]) => config.settings.defaultSidebarRowLayoutSetAt === newest.setAt,
+  )?.[0];
+  if (environmentId === undefined) return;
+  pendingSidebarRowLayoutSetAt = newest.setAt;
+  // Retried on the next config or sync status change, or launch.
+  const retryLater = () => {
+    if (pendingSidebarRowLayoutSetAt === newest.setAt) pendingSidebarRowLayoutSetAt = "";
+  };
+  sidebarRowLayoutAdoption = (async () => {
+    // Synced preferences stamp the set with its own time, so a later edit on another device wins.
+    const result = await preferencesSync.adoptExternalChange({
+      environmentId,
+      values: { sidebarRowLayout: newest.layout, sidebarRowLayoutSetAt: newest.setAt },
+      changedAt: defaultThemeChangedAt(newest.setAt),
+    });
+    if (result === "waiting") return retryLater();
+    if (result !== "off") return;
+    // Compared again once queued, so a local edit saved meanwhile still wins.
+    await persistClientSettingsUpdate((settings) =>
+      settings.sidebarRowLayoutSetAt >= newest.setAt
+        ? settings
+        : { ...settings, sidebarRowLayout: newest.layout, sidebarRowLayoutSetAt: newest.setAt },
+    );
+  })().catch(retryLater);
+}
+
+/** Resolves once the sidebar row layout adoption last started ends. */
+export function sidebarRowLayoutAdoptionSettled(): Promise<void> {
+  return sidebarRowLayoutAdoption;
+}
+
+/** The time to store with a layout edited or reset in this client's Settings. */
+export function localSidebarRowLayoutSetAt(): string {
+  return sidebarRowLayoutEditedAt(
+    getClientSettings().sidebarRowLayoutSetAt,
+    new Date().toISOString(),
+  );
+}
+
 let adopting = false;
 let rerunQueued = false;
 
@@ -175,8 +236,11 @@ export function startDefaultThemeAdoption(): () => void {
     appAtomRegistry.subscribe(themeServerSettingsAtom, adopt),
     appAtomRegistry.subscribe(preferencesSync.statusAtom, adopt),
     subscribeToCustomThemes(adopt),
+    appAtomRegistry.subscribe(environmentServerConfigsAtom, adoptAgentSidebarRowLayout),
+    appAtomRegistry.subscribe(preferencesSync.statusAtom, adoptAgentSidebarRowLayout),
   ];
   adopt();
+  adoptAgentSidebarRowLayout();
   return () => {
     for (const unsubscribe of unsubscribes) unsubscribe();
   };

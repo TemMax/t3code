@@ -1,3 +1,5 @@
+import { graphemeSegmenter } from "./graphemes.ts";
+
 import type {
   EventId,
   MessageId,
@@ -22,10 +24,9 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
-
-const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
@@ -44,7 +45,7 @@ export function subagentThreadTitle(input: {
   }
   if (detail.length <= 72) return detail;
   let prefix = "";
-  for (const { segment } of titleGraphemes.segment(detail)) {
+  for (const { segment } of graphemeSegmenter().segment(detail)) {
     if (prefix.length + segment.length > 69) break;
     prefix += segment;
   }
@@ -64,14 +65,21 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   // The remote parent delegated the parent thread, not its subagents.
+  // Nor does a subagent take part in its parent's move, group, board, notes, team, or lean session.
   const {
     delegatedFrom: _delegatedFrom,
-    // Nor does a subagent take part in its parent's move.
     handoff: _handoff,
-    // The parent asked its lead, not its subagents.
+    group: _group,
+    groupReportNow: _groupReportNow,
+    boardTopicCount: _boardTopicCount,
+    boardUpdatedAt: _boardUpdatedAt,
+    boardViewedAt: _boardViewedAt,
+    pendingNoteCount: _pendingNoteCount,
+    pendingNotesUpdatedAt: _pendingNotesUpdatedAt,
     leadQuestionAskedAt: _leadQuestionAskedAt,
     leadQuestionDiscardedAt: _leadQuestionDiscardedAt,
-    // The team choice is the parent's; a child starts on Auto.
+    pinScope: _pinScope,
+    leanSession: _leanSession,
     agentTeamId: _agentTeamId,
     ...inherited
   } = input.parentThread;
@@ -85,6 +93,7 @@ export function makeSubagentChildThread(input: {
     titleRenamed: false,
     linkedPullRequest: null,
     pullRequests: [],
+    issues: [],
     historyOrigin: undefined,
     providerInstanceId: input.providerInstanceId,
     modelSelection: input.modelSelection,
@@ -530,6 +539,18 @@ export const endOrphanedNativeSubagent = Effect.fn("subagentProjection.endOrphan
       occurredAt: now,
     };
     const events: Array<OrchestrationV2DomainEvent> = [];
+    // An idle worker is already settled. Only the live session could still attest it was waiting.
+    if (subagent.parked === true && subagent.status === "idle") {
+      if (writtenIds(input.emitted, "subagent.updated").has(subagentId)) return events;
+      events.push({
+        ...scope,
+        id: yield* input.allocateEventId(),
+        type: "subagent.updated",
+        driver: subagent.driver,
+        payload: { ...Struct.omit(subagent, ["parked"]), updatedAt: now },
+      });
+      return events;
+    }
     if (
       isOrchestrationV2WorkActive(subagent.status) &&
       !writtenIds(input.emitted, "subagent.updated").has(subagentId)

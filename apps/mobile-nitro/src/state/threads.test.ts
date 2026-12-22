@@ -74,6 +74,7 @@ vi.mock("@t3tools/client-runtime/state/threads", () => {
   );
   return {
     createEnvironmentThreadStateAtoms: () => ({}),
+    createOlderSettledThreadAtoms: () => ({}),
     createEnvironmentThreadDetailAtoms: () => ({
       threadAtom: (ref: { readonly threadId: string }) => details(ref.threadId),
     }),
@@ -122,6 +123,7 @@ vi.mock("./preferences.ts", () => ({
 }));
 vi.mock("./reviewComments.ts", () => ({
   takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
+  waitForReviewCommentsLoaded: async () => {},
 }));
 vi.mock("./server.ts", () => {
   state.enabled = Atom.make(true).pipe(Atom.keepAlive);

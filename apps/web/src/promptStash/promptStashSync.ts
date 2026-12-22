@@ -6,10 +6,9 @@ import {
 import type { EnvironmentId, PromptStashPutInput } from "@t3tools/contracts";
 import { PROMPT_STASH_MAX_ENTRIES } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { msg } from "gt-react";
+import { getMessages, msg } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
 import { deletePendingUpload, uploadDetachedAttachment } from "../lib/attachmentUploadQueue";
 import { dataUrlToFile } from "../lib/imageCompression";
 import {
@@ -182,6 +181,7 @@ async function retryPendingTake(take: PendingStashTake): Promise<boolean> {
     );
     if (put._tag === "Failure") return false;
     usePromptStashStore.getState().removePendingTake(take.requestId);
+    const m = await getMessages();
     toastManager.add({
       type: "info",
       title: m(msg("A prompt that couldn't be taken was returned to the stash")),
@@ -247,13 +247,16 @@ async function runPass(): Promise<boolean> {
       });
     },
   });
-  for (const entryId of result.tooLarge) {
-    tooLargeEntryIds.add(entryId);
-    toastManager.add({
-      type: "warning",
-      title: m(msg("This stashed prompt is too large to sync and stays on this device")),
-      data: { hideCopyButton: true },
-    });
+  if (result.tooLarge.length > 0) {
+    const m = await getMessages();
+    for (const entryId of result.tooLarge) {
+      tooLargeEntryIds.add(entryId);
+      toastManager.add({
+        type: "warning",
+        title: m(msg("This stashed prompt is too large to sync and stays on this device")),
+        data: { hideCopyButton: true },
+      });
+    }
   }
   return settled && !result.retry;
 }

@@ -11,7 +11,7 @@ import { expect, it } from "vite-plus/test";
 
 import { boardCardBrief, boardCardOf, boardCardQuestion, boardCardStage } from "./BoardCards.ts";
 import { groupSummaryMember } from "./GroupTurnSummary.ts";
-import { v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../testkit/PullRequestFixtures.ts";
 
 const shellWith = (
   overrides: Partial<OrchestrationV2ThreadShell> = {},

@@ -5,10 +5,9 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 
 import * as Dialog from "../components/ui/Dialog";
-import { m } from "../i18n/messages";
 import { offersAgentTeams } from "../lib/agentTeams";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
@@ -77,13 +76,14 @@ export function selectThreadAgentTeam(ref: ThreadRef, agentTeamId: string): void
     threadEnvironment.updateMetadata,
     { environmentId: ref.environmentId, input: { threadId: ref.threadId, agentTeamId } },
     { label: "change agent team", reportFailure: true, reportDefect: true },
-  ).then((result) => {
+  ).then(async (result) => {
     if (picksInFlight.get(threadKey) !== pick) return;
     if (result._tag === "Success") {
       releaseAppliedThreadAgentTeam(ref, agentTeamId, result.value.sequence);
       return;
     }
     picksInFlight.delete(threadKey);
+    const m = await getMessages();
     Dialog.alert(
       m(msg("Could not change the agent team")),
       [

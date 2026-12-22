@@ -86,6 +86,10 @@ it.effect(
         yield* sql`INSERT INTO v2_work VALUES ('Keep V2 work')`;
       }).pipe(Effect.provide(layerImporter));
       assert.deepEqual(NodeFS.readFileSync(sourcePath), original);
+      // The untouched V1 file already keeps the data from before the V2 migrations.
+      assert.isFalse(
+        NodeFS.existsSync(NodePath.join(directory, ServerConfig.MIGRATION_BACKUP_DIRECTORY)),
+      );
       const v1 = new NodeSqlite.DatabaseSync(sourcePath);
       try {
         assert.equal(

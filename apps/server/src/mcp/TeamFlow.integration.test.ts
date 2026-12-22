@@ -539,14 +539,24 @@ const flowHarness = (name: string, options: { readonly execution?: "stub" | "rea
           Layer.provide(
             real
               ? realExecution(text, leadShell.projectId, workspace)
-              : // These flows run full agents only; text answers and scripts are not reached here.
+              : // These flows run full agents only: a text answer fails its step, no script is pinned.
                 Layer.succeed(
                   TeamFlowExecution,
                   TeamFlowExecution.of({
                     textProblem: () => Effect.succeed("Not offered in this test."),
-                    answer: () => Effect.die("no text-only step runs here"),
-                    pinScripts: () => Effect.die("no script is pinned here"),
-                    runScript: () => Effect.die("no script runs here"),
+                    answer: () =>
+                      Effect.fail(
+                        new TeamFlowExecutionModule.TeamFlowExecutionError({
+                          reason: "Not offered in this test.",
+                        }),
+                      ),
+                    pinScripts: () => Effect.succeed([]),
+                    runScript: () =>
+                      Effect.fail(
+                        new TeamFlowExecutionModule.TeamFlowExecutionError({
+                          reason: "Not offered in this test.",
+                        }),
+                      ),
                   }),
                 ),
           ),

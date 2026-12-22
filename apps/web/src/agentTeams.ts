@@ -9,9 +9,9 @@ import {
   type TeamFlowSummary,
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
-import { msg, type Msg } from "gt-react";
+import { mSource, msg, type Msg } from "gt-react";
 
-import { m, type MessageResolver } from "./i18n/messages";
+import type { MessageResolver } from "./i18n/messages";
 import type { ModelEsque } from "./components/chat/providerIconUtils";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "./providerInstances";
 import { isRuntimeModelDefaultAlias } from "./providerModels";
@@ -140,7 +140,7 @@ export function resolveAgentTeamChoice(
 /** Why a message can't go out with this choice, or null when it can. */
 export function agentTeamSendBlockReason(
   choice: AgentTeamChoice,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (choice.kind !== "unavailable") return null;
   if (choice.reason === "flows-unsupported") {

@@ -18,43 +18,38 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { McpSchema, type McpServer } from "effect/ai";
 
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as GroupReportReactor from "../orchestration-v2/GroupReportReactor.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
-import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
-import * as PeerForwarding from "../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ProjectService from "../project/ProjectService.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
-import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
-import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -92,31 +87,10 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const layerMemorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, () => {
-  const stored = new Map<string, Uint8Array>();
-  return ServerSecretStore.ServerSecretStore.of({
-    get: (name) => Effect.succeed(Option.fromNullishOr(stored.get(name))),
-    set: (name, value) => Effect.sync(() => void stored.set(name, value)),
-    create: (name, value) => Effect.sync(() => void stored.set(name, value)),
-    getOrCreateRandom: (name, bytes) =>
-      Effect.sync(() => {
-        const value = stored.get(name) ?? new Uint8Array(bytes).fill(7);
-        stored.set(name, value);
-        return value;
-      }),
-    remove: (name) => Effect.sync(() => void stored.delete(name)),
-  });
-});
-
-const layerUnusedScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-  list: () => Effect.succeed({ tasks: [] }),
-  subscribeList: () => Stream.succeed({ tasks: [] }),
-});
-
 interface StartedTurn {
-  readonly turn: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly turn: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurn: OrchestrationV2ProviderTurn;
-  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent>;
 }
 
 /** A provider that records each prompt and keeps its turn running until the test ends it. */
@@ -124,13 +98,13 @@ const recordingAdapter = (cwd: string, started: Array<StartedTurn>) =>
   ({
     instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-        const startTurn = (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        const startTurn = (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
           Effect.gen(function* () {
             const providerTurn: OrchestrationV2ProviderTurn = {
               id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
@@ -157,7 +131,7 @@ const recordingAdapter = (cwd: string, started: Array<StartedTurn>) =>
             status: "ready",
             cwd,
             model: modelSelection.model,
-            capabilities: CodexProviderCapabilitiesV2,
+            capabilities: CodexProviderCapabilities,
             createdAt: now,
             updatedAt: now,
             lastError: null,
@@ -207,7 +181,7 @@ const recordingAdapter = (cwd: string, started: Array<StartedTurn>) =>
             }),
         };
       }),
-  }) satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+  }) satisfies ProviderAdapter.ProviderAdapter["Service"];
 
 /** The `{ code, message }` a refused tool call returns. */
 export const refusal = (result: McpSchema.CallToolResult) => {
@@ -233,61 +207,86 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
   const cwd = yield* checkpointWorkspace(name);
   const started: Array<StartedTurn> = [];
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([recordingAdapter(cwd, started)]);
-  const layerDatabase = SqlitePersistence.layerMemory;
   const providers = [
     { ...providerSnapshot, models: [...providerSnapshot.models, ...(options.models ?? [])] },
   ];
+  const environmentId = EnvironmentId.make(`environment:${name}`);
+  const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+  const layerStores = Layer.mergeAll(
+    EventStore.layer,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
+  ).pipe(Layer.provideMerge(layerDatabase));
+  const layerManagedPolicy = ManagedPolicy.layerTest();
+  // One settings instance for the orchestrator and the tools, so a test's update reaches both.
   const layerSettings = ServerSettings.layerTest({
     responseStreamingMode: "turn",
     ...options.settings,
-  }).pipe(Layer.orDie);
-  const layerProjectionStore = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+  }).pipe(Layer.provide(layerManagedPolicy), Layer.orDie);
   const layerOrchestration = ThreadManagementService.layer.pipe(
+    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(
       Layer.mergeAll(
-        layerDatabase,
-        layerProjectionStore,
-        EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
         ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry, {
           databaseLayer: layerDatabase,
           runEffectWorker: false,
           serverSettings: layerSettings,
           providers,
         }),
+        layerSettings,
+        layerManagedPolicy,
       ),
     ),
-    Layer.provideMerge(layerSettings),
-    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
+    Layer.provideMerge(layerStores),
+    Layer.provideMerge(
+      ServerSecretStore.layer.pipe(
+        Layer.provideMerge(
+          ServerConfig.layerTest(process.cwd(), { prefix: `t3-${name}-` }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+        Layer.provide(layerPlatform),
+      ),
+    ),
+    Layer.provide(layerPlatform),
+  );
+  const layerEnvironment = Layer.succeed(
+    ServerEnvironment.ServerEnvironment,
+    ServerEnvironment.ServerEnvironment.of({
+      getEnvironmentId: Effect.succeed(environmentId),
+      getDescriptor: Effect.succeed({
+        environmentId,
+        label: "Test",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.0.0",
+        capabilities: { repositoryIdentity: false },
+      }),
+    }),
+  );
+  const layerSupport = Layer.mergeAll(
+    McpToolkitSupport.layerMcpToolkitSupport.pipe(
+      Layer.provideMerge(
+        PeerMcpClient.layer.pipe(
+          Layer.provideMerge(PeerLinks.layer),
+          Layer.provide(FetchHttpClient.layer),
+        ),
+      ),
+      Layer.provideMerge(layerEnvironment),
+      Layer.provideMerge(layerOrchestration),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provideMerge(layerPlatform),
+    ),
+    layerRegistry,
+    ProviderRegistryMock.layer(providers),
   );
   const layer = Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit.pipe(
-      Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-    ),
-    McpHttpServer.layerThreadToolkit.pipe(Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({}))),
+    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerThreadToolkit,
     GroupReportReactor.layer,
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provideMerge(layerOrchestration),
-    Layer.provide(layerRegistry),
-    Layer.provide(ProviderRegistryMock.layer(providers)),
-    Layer.provide(layerUnusedScheduledTasks),
-    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-    Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-    Layer.provide(
-      Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
-    ),
-    Layer.provide(
-      SecretRequests.layer.pipe(
-        Layer.provide(layerMemorySecretStore),
-        Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
-        Layer.provide(layerOrchestration),
-      ),
-    ),
-    Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
-    Layer.provide(HandoffTestkit.layerUnused),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerSupport),
   );
 
   const use = Effect.gen(function* () {
@@ -412,7 +411,7 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
     const invokeAs = (threadId: ThreadId, toolName: string, args: Record<string, unknown>) =>
       server.callTool({ name: toolName, arguments: args }).pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          environmentId: EnvironmentId.make(`environment:${name}`),
+          environmentId,
           requestNamespace: `mcp-provider-session:${threadId}`,
           thread: {
             threadId,

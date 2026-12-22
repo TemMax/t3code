@@ -1,5 +1,6 @@
 import type { OrchestrationV2ProviderFailure, ServerProviderUsageLimits } from "@t3tools/contracts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -161,7 +162,8 @@ export const makeKimiPromptOutcomeWatch = Effect.fn("KimiTurnOutcome.make")(func
   const findWire = (sessionId: string) => {
     const wirePath = (workspace: string) =>
       path.join(sessionsDirectory, workspace, sessionId, "agents", "main", "wire.jsonl");
-    return fileSystem.readDirectory(sessionsDirectory).pipe(
+    return fileSystem.readDirectoryEntries(sessionsDirectory).pipe(
+      Effect.map(directoryCandidateNames),
       Effect.flatMap((workspaces) =>
         Effect.findFirst(workspaces, (workspace) => fileSystem.exists(wirePath(workspace))),
       ),

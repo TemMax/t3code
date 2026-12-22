@@ -46,6 +46,7 @@ import {
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { AppModelOption } from "../../modelSelection";
+import type { MessageResolver } from "../../i18n/messages";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
@@ -428,6 +429,7 @@ export function readComposerAgentTeam(input: {
   readonly environmentId: EnvironmentId;
   readonly composerDraftTarget: ComposerThreadTarget;
   readonly threadAgentTeamId: string | undefined;
+  readonly resolve: MessageResolver;
 }) {
   const pendingId = useComposerDraftStore
     .getState()
@@ -442,6 +444,9 @@ export function readComposerAgentTeam(input: {
     /** Picked here and not yet on the server. Left out while teams are off; the draft keeps it. */
     pendingId: config === null || agentTeamsEnabled(config) ? pendingId : undefined,
     selectedId,
-    blockReason: agentTeamSendBlockReason(resolveAgentTeamChoice(selectedId, config, catalog)),
+    blockReason: agentTeamSendBlockReason(
+      resolveAgentTeamChoice(selectedId, config, catalog),
+      input.resolve,
+    ),
   };
 }
