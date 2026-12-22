@@ -85,6 +85,9 @@ import {
 } from "./teamFlow.ts";
 import { TeamFlowProposalError } from "./teamFlowProposal.ts";
 import {
+  TeamFlowEditorChat,
+  TeamFlowEditorChatInput,
+  TeamFlowEditorEndInput,
   TeamFlowEditorEvent,
   TeamFlowEditorStartInput,
   TeamFlowEditorSyncInput,
@@ -720,6 +723,8 @@ export const WS_METHODS = {
   teamFlowsEditorStart: "teamFlows.editorStart",
   teamFlowsEditorSync: "teamFlows.editorSync",
   teamFlowsEditorWatch: "teamFlows.editorWatch",
+  teamFlowsEditorChat: "teamFlows.editorChat",
+  teamFlowsEditorEnd: "teamFlows.editorEnd",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -1324,6 +1329,18 @@ const WsTeamFlowsEditorWatchRpc = Rpc.make(WS_METHODS.teamFlowsEditorWatch, {
   success: TeamFlowEditorEvent,
   error: Schema.Union([TeamFlowProposalError, EnvironmentAuthorizationError]),
   stream: true,
+});
+
+const WsTeamFlowsEditorChatRpc = Rpc.make(WS_METHODS.teamFlowsEditorChat, {
+  payload: TeamFlowEditorChatInput,
+  success: Schema.NullOr(TeamFlowEditorChat),
+  error: Schema.Union([TeamFlowProposalError, EnvironmentAuthorizationError]),
+});
+
+const WsTeamFlowsEditorEndRpc = Rpc.make(WS_METHODS.teamFlowsEditorEnd, {
+  payload: TeamFlowEditorEndInput,
+  success: Schema.Void,
+  error: Schema.Union([TeamFlowProposalError, EnvironmentAuthorizationError]),
 });
 
 const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourceControl, {
@@ -2975,6 +2992,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsTeamFlowsEditorStartRpc,
   WsTeamFlowsEditorSyncRpc,
   WsTeamFlowsEditorWatchRpc,
+  WsTeamFlowsEditorChatRpc,
+  WsTeamFlowsEditorEndRpc,
   WsPromptStashTakeRpc,
   WsPromptStashRemoveRpc,
   WsPeerLinksListRpc,

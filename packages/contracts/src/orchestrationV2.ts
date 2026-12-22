@@ -285,8 +285,9 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
   /**
-   * The chat of an agent team draft in the team editor. It lives beside that draft and the server
-   * deletes it once no editor holds the draft (`teamFlows.editorWatch`).
+   * A chat in the team editor. A saved team keeps its chat (`teamFlows.editorChat`); the chat of
+   * a draft that is no saved team's is deleted once no editor holds the draft
+   * (`teamFlows.editorWatch`).
    */
   teamEditor: Schema.optional(Schema.Boolean),
 });

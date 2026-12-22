@@ -5,7 +5,9 @@ import {
   type ModelSelection,
   type RuntimeMode,
   type ServerProvider,
+  type TeamFlowEditorChatInput,
   type TeamFlowEditorContext,
+  type TeamFlowEditorEndInput,
   type TeamFlowEditorEvent,
   type TeamFlowEditorStartInput,
   type TeamFlowEditorSyncInput,
@@ -24,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -33,6 +36,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { teamFlowSimulationReport } from "./TeamFlowSimulationReport.ts";
+import * as TeamFlowStore from "./TeamFlowStore.ts";
 import {
   buildTeamFlowEditorBrief,
   decodeTeamFlowCandidate,
@@ -42,9 +46,10 @@ import {
 } from "./TeamFlowProposal.ts";
 
 /**
- * How long an editor chat's thread outlives the last editor that watched it. A draft lives only in
- * an editor's window, and a window whose computer sleeps overnight still holds its draft, so the
- * wait is long. An editor that discards its draft deletes the thread itself, at once.
+ * How long the chat of a draft that is no saved team's outlives the last editor that watched it. A
+ * draft lives only in an editor's window, and a window whose computer sleeps overnight still holds
+ * its draft, so the wait is long. A saved team's chat is kept with the team instead
+ * (`TeamFlowStore.editorChat`).
  */
 const UNWATCHED_GRACE = Duration.hours(24);
 
@@ -114,6 +119,11 @@ export class TeamFlowEditorDrafts extends Context.Service<
     /** Threads whose last watcher left. */
     readonly unwatched: Queue.Dequeue<ThreadId>;
     readonly forget: (threadId: ThreadId) => Effect.Effect<void>;
+    /**
+     * Runs one change to which chat a team keeps at a time. The RPC handlers are built per
+     * connection, and two of them must not both make a chat the same team's.
+     */
+    readonly linking: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   }
 >()("t3/agentTeams/TeamFlowEditor/TeamFlowEditorDrafts") {}
 
@@ -125,6 +135,7 @@ const makeDrafts = Effect.gen(function* () {
     readonly event: TeamFlowEditorEvent;
   }>();
   const unwatched = yield* Queue.unbounded<ThreadId>();
+  const linking = yield* Semaphore.make(1);
   let sequence = 0;
 
   return TeamFlowEditorDrafts.of({
@@ -231,6 +242,7 @@ const makeDrafts = Effect.gen(function* () {
         contexts.delete(threadId);
       }),
     ),
+    linking: linking.withPermits(1),
   });
 });
 
@@ -250,6 +262,88 @@ export const makeChats = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const store = yield* TeamFlowStore.TeamFlowStore;
+  /**
+   * The team each thread is known to be the chat of, so a draft sent again reads no file. A
+   * team's chat is never replaced while its thread lives, so what is known here stays true.
+   */
+  const linked = new Map<ThreadId, string>();
+
+  const teamChat = (teamId: string) =>
+    store
+      .editorChat(teamId)
+      .pipe(
+        Effect.mapError((cause) =>
+          cause.reason === "not-found"
+            ? fail("invalid-input", "The team for the editor chat was not found.")
+            : fail("failed", "Could not read the team's chat."),
+        ),
+      );
+  const keepTeamChat = (teamId: string, threadId: ThreadId | null) =>
+    store
+      .setEditorChat(teamId, threadId)
+      .pipe(Effect.mapError(() => fail("failed", "Could not save the team's chat.")));
+
+  const deleteThread = Effect.fn("TeamFlowEditorChats.deleteThread")(function* (
+    threadId: ThreadId,
+  ) {
+    linked.delete(threadId);
+    yield* drafts.forget(threadId);
+    yield* threads
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`team-editor-end:${yield* randomUuidV4}`),
+        threadId,
+      })
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not delete a team editor chat's thread", { threadId, cause }),
+        ),
+      );
+  });
+
+  const editorThread = Effect.fn("TeamFlowEditorChats.editorThread")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* threads
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(() => fail("failed", "Could not read the editor chat.")));
+    if (shell === null) return null;
+    if (shell.lineage.teamEditor !== true || shell.deletedAt !== null)
+      return yield* fail("invalid-input", "That thread is not a team editor chat.");
+    return shell;
+  });
+  /** A thread that is gone or deleted is no chat; one that could not be read stays a failure. */
+  const liveEditorThread = (threadId: ThreadId) =>
+    editorThread(threadId).pipe(
+      Effect.catchIf(
+        (cause) => cause.reason === "invalid-input",
+        () => Effect.succeed(null),
+      ),
+    );
+
+  /** The thread of the team's chat while that thread lives. */
+  const liveTeamChat = Effect.fn("TeamFlowEditorChats.liveTeamChat")(function* (teamId: string) {
+    const threadId = yield* teamChat(teamId);
+    if (threadId === null || (yield* liveEditorThread(threadId)) === null) return null;
+    return threadId;
+  });
+
+  /**
+   * Makes the thread the team's chat unless the team has a living one, which is never replaced:
+   * the person ends a chat, nothing else does. Answers with the thread that is the team's chat.
+   */
+  const link = Effect.fn("TeamFlowEditorChats.link")(function* (
+    teamId: string,
+    threadId: ThreadId,
+  ) {
+    if (linked.get(threadId) === teamId) return threadId;
+    const live = yield* liveTeamChat(teamId);
+    if (live !== null && live !== threadId) return live;
+    if (live === null) yield* keepTeamChat(teamId, threadId);
+    linked.set(threadId, teamId);
+    return threadId;
+  });
 
   /** Only a person drafts teams, as only a person publishes them. */
   const allowed = Effect.fn("TeamFlowEditorChats.allowed")(function* (caller: TeamFlowProposer) {
@@ -268,16 +362,59 @@ export const makeChats = Effect.gen(function* () {
     return current;
   });
 
-  const editorThread = Effect.fn("TeamFlowEditorChats.editorThread")(function* (
-    threadId: ThreadId,
+  type Allowed = Effect.Success<ReturnType<typeof allowed>>;
+  const launch = Effect.fn("TeamFlowEditorChats.launch")(function* (
+    input: TeamFlowEditorStartInput,
+    current: Allowed,
   ) {
-    const shell = yield* threads
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(() => fail("failed", "Could not read the editor chat.")));
-    if (shell === null) return null;
-    if (shell.lineage.teamEditor !== true || shell.deletedAt !== null)
-      return yield* fail("invalid-input", "That thread is not a team editor chat.");
-    return shell;
+    // A start asked for again, as after a lost reply, finds the chat it already made.
+    if ((yield* editorThread(input.threadId)) === null) {
+      const project = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.mapError(() => fail("failed", "Could not read the project.")));
+      if (Option.isNone(project))
+        return yield* fail("invalid-input", "The project for the editor chat was not found.");
+      const defaults = resolveProjectSettings(current, input.projectId, project.value).settings;
+      // The project's own model first; the editor's pick only where the project has none.
+      const modelSelection =
+        resolveNewThreadModelSelection({
+          defaultSelection: defaults.defaultModelSelection,
+          fallbackSelection: defaults.fallbackModelSelection,
+          providers: yield* providers.getProviders,
+          settings: defaults,
+          projectId: input.projectId,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).selection ?? input.modelSelection;
+      if (modelSelection == null)
+        return yield* fail("unavailable", "Choose a model for the editor chat.");
+      yield* launches
+        .launch({
+          commandId: CommandId.make(`team-editor-start:${input.threadId}`),
+          threadId: input.threadId,
+          projectId: input.projectId,
+          title: "Team editor",
+          titleRenamed: true,
+          modelSelection,
+          runtimeMode: defaults.defaultRuntimeMode,
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+          teamEditor: true,
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            fail(
+              "failed",
+              cause._tag === "ThreadManagementProviderInstanceDisabledError"
+                ? cause.message
+                : "Could not start the editor chat.",
+            ),
+          ),
+        );
+    }
+    yield* drafts.put(input.threadId, input.context);
+    return { threadId: input.threadId };
   });
 
   return {
@@ -288,54 +425,20 @@ export const makeChats = Effect.gen(function* () {
       const current = yield* allowed(caller);
       const invalid = checkTeamFlowEditorContext(input.context);
       if (invalid !== undefined) return yield* invalid;
-      // A start asked for again, as after a lost reply, finds the chat it already made.
-      if ((yield* editorThread(input.threadId)) === null) {
-        const project = yield* projects
-          .getById(input.projectId)
-          .pipe(Effect.mapError(() => fail("failed", "Could not read the project.")));
-        if (Option.isNone(project))
-          return yield* fail("invalid-input", "The project for the editor chat was not found.");
-        const defaults = resolveProjectSettings(current, input.projectId, project.value).settings;
-        // The project's own model first; the editor's pick only where the project has none.
-        const modelSelection =
-          resolveNewThreadModelSelection({
-            defaultSelection: defaults.defaultModelSelection,
-            fallbackSelection: defaults.fallbackModelSelection,
-            providers: yield* providers.getProviders,
-            settings: defaults,
-            projectId: input.projectId,
-            now: DateTime.toEpochMillis(yield* DateTime.now),
-          }).selection ?? input.modelSelection;
-        if (modelSelection == null)
-          return yield* fail("unavailable", "Choose a model for the editor chat.");
-        yield* launches
-          .launch({
-            commandId: CommandId.make(`team-editor-start:${input.threadId}`),
-            threadId: input.threadId,
-            projectId: input.projectId,
-            title: "Team editor",
-            titleRenamed: true,
-            modelSelection,
-            runtimeMode: defaults.defaultRuntimeMode,
-            interactionMode: "default",
-            workspaceStrategy: { type: "root" },
-            createdBy: "user",
-            creationSource: "web",
-            teamEditor: true,
-          })
-          .pipe(
-            Effect.mapError((cause) =>
-              fail(
-                "failed",
-                cause._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? cause.message
-                  : "Could not start the editor chat.",
-              ),
-            ),
+      const { teamId } = input;
+      if (teamId === undefined) return yield* launch(input, current);
+      return yield* drafts.linking(
+        Effect.gen(function* () {
+          // The team's chat, started in another window or found too late here, is the one to use.
+          const live = yield* liveTeamChat(teamId);
+          if (live !== null && live !== input.threadId) return { threadId: live };
+          const made = yield* launch(input, current);
+          yield* link(teamId, input.threadId).pipe(
+            Effect.tapError(() => deleteThread(input.threadId)),
           );
-      }
-      yield* drafts.put(input.threadId, input.context);
-      return { threadId: input.threadId };
+          return made;
+        }),
+      );
     }),
     sync: Effect.fn("TeamFlowEditorChats.sync")(function* (
       input: TeamFlowEditorSyncInput,
@@ -347,6 +450,35 @@ export const makeChats = Effect.gen(function* () {
       const invalid = checkTeamFlowEditorContext(input.context);
       if (invalid !== undefined) return yield* invalid;
       yield* drafts.put(input.threadId, input.context);
+      // A team that already has a living chat keeps it; this one then stays a draft's chat.
+      const { teamId } = input;
+      if (teamId !== undefined) yield* drafts.linking(link(teamId, input.threadId));
+    }),
+    /** The saved team's chat, if its thread is still there. */
+    find: Effect.fn("TeamFlowEditorChats.find")(function* (
+      input: TeamFlowEditorChatInput,
+      caller: TeamFlowProposer,
+    ) {
+      yield* allowed(caller);
+      const threadId = yield* liveTeamChat(input.id);
+      return threadId === null ? null : { threadId };
+    }),
+    /** Ends a chat for good: its thread is deleted, and its team has none. */
+    end: Effect.fn("TeamFlowEditorChats.end")(function* (
+      input: TeamFlowEditorEndInput,
+      caller: TeamFlowProposer,
+    ) {
+      yield* allowed(caller);
+      const shell = yield* liveEditorThread(input.threadId);
+      yield* drafts.linking(
+        Effect.gen(function* () {
+          const teamId = (yield* store.editorChatThreads.pipe(
+            Effect.mapError(() => fail("failed", "Could not read the team's chat.")),
+          )).get(input.threadId);
+          if (teamId !== undefined) yield* keepTeamChat(teamId, null);
+          if (shell !== null) yield* deleteThread(input.threadId);
+        }),
+      );
     }),
     watch: (input: TeamFlowEditorWatchInput, caller: TeamFlowProposer) =>
       Stream.unwrap(
@@ -361,18 +493,26 @@ export const makeChats = Effect.gen(function* () {
 });
 
 /**
- * Deletes an editor chat's thread once no editor has watched it for `UNWATCHED_GRACE`: after its
- * last watcher leaves, and after a start for the threads an earlier server run left behind.
+ * Deletes the thread of a chat that is no saved team's once no editor has watched it for
+ * `UNWATCHED_GRACE`: after its last watcher leaves, and after a start for the threads an earlier
+ * server run left behind.
  */
 export const layerCleanup = Layer.effectDiscard(
   Effect.gen(function* () {
     const drafts = yield* TeamFlowEditorDrafts;
     const threads = yield* ThreadManagement.ThreadManagementService;
+    const store = yield* TeamFlowStore.TeamFlowStore;
 
     const deleteUnwatched = Effect.fn("TeamFlowEditor.deleteUnwatched")(function* (
       threadId: ThreadId,
     ) {
       if (yield* drafts.isWatched(threadId)) return;
+      // A chat whose team cannot be read is kept: deleting it cannot be undone.
+      const kept = yield* store.editorChatThreads.pipe(
+        Effect.map((chats) => chats.has(threadId)),
+        Effect.orElseSucceed(() => true),
+      );
+      if (kept) return;
       yield* drafts.forget(threadId);
       yield* threads
         .dispatch({

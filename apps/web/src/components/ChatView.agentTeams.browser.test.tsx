@@ -1243,6 +1243,24 @@ describe("Team studio", () => {
     await expect.element(step("Security review")).not.toBeInTheDocument();
   });
 
+  it("keeps a saved team's chat with the team until it is ended", async () => {
+    await using _app = await installStudio({ versions: [published] });
+    await openCrew();
+    await startChat();
+    const close = studio().getByRole("button", { name: "Close the editor" });
+    const end = studio().getByRole("button", { name: "End this chat and delete it" });
+    const start = studio().getByRole("button", { name: "Start chat" });
+    // Closing an untouched draft lets go of its chat here; the team still has it.
+    await close.click();
+    await openCrew();
+    await expect.element(end).toBeVisible();
+    await end.click();
+    await expect.element(start).toBeVisible();
+    await close.click();
+    await openCrew();
+    await expect.element(start).toBeVisible();
+  });
+
   it("tracks the selected agent and the same connection across a change of kind and order", async () => {
     await using _app = await installStudio({ versions: [published] });
     await openCrew();

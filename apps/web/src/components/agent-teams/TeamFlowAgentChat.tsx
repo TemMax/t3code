@@ -1,16 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  type EnvironmentId,
-  type ProjectId,
-  type TeamFlow,
-  type TeamFlowEditorContext,
-} from "@t3tools/contracts";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { type EnvironmentId, type TeamFlow, type TeamFlowEditorContext } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { MessageSquareTextIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
@@ -18,12 +15,13 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { newThreadId } from "../../lib/utils";
 import { useProjects, useQuietThreadShell } from "../../state/entities";
+import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatView from "../ChatView";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
@@ -32,6 +30,7 @@ import type { TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowProposalCard } from "./TeamFlowProposalCard";
 import {
   applyTeamFlowProposal,
+  chatTeamId,
   getTeamFlowDraft,
   nextTeamFlowRequestId,
   rejectTeamFlowProposal,
@@ -86,39 +85,79 @@ function chatFocus(graph: TeamFlow, subflowId: string | null, selection: TeamFlo
 }
 
 /**
- * The editor chat as a thread: an agent with the project, the web, skills and tools, plus one tool
- * that reads this draft and proposes changes to it. No thread list shows the thread, and it is
- * deleted with the draft. A proposal is only shown on the canvas until the person applies it.
+ * The editor chat as a thread that no thread list shows. It belongs to the team, not to a project:
+ * a saved team keeps it until the person ends it, and one of a team not published yet is deleted
+ * with its draft. A proposal is only shown on the canvas until the person applies it.
  */
 export function TeamFlowAgentChat(props: TeamFlowAgentChatProps) {
   const { environmentId, session, seedRequest } = props;
   const gt = useGT();
   const m = useMessages();
-  const projects = useProjects().filter((project) => project.environmentId === environmentId);
+  // An environment whose home sits inside a repository has no folder for a chat without a project.
+  // A thread still needs one, so the chat then works in the first project and says so.
+  const scratchOffered =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.scratchWorkspaceRoot !==
+    undefined;
+  const fallbackProject = useProjects().find(
+    (project) => project.environmentId === environmentId && !project.isScratch,
+  );
   const modelChoices = useTeamFlowModelChoices(environmentId);
   // Used only when the project has no model of its own to start a thread on.
   const fallbackModel = useTeamFlowModels(environmentId).defaultModel();
   const startChat = useAtomCommand(serverEnvironment.startTeamFlowEditorChat, {
     reportFailure: false,
   });
-  const [picked, setPicked] = useState<ProjectId | null>(null);
+  const findChat = useAtomCommand(serverEnvironment.findTeamFlowEditorChat, {
+    reportFailure: false,
+  });
+  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const teamId = chatTeamId(session);
+  const chat = session.agentChat;
+  const [looking, setLooking] = useState(teamId !== undefined && chat === undefined);
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const chat = session.agentChat;
-  const projectId =
-    picked ?? session.review?.projectId ?? projects.find((project) => !project.isScratch)?.id;
-  const project = projects.find((candidate) => candidate.id === projectId) ?? projects[0];
+
+  const resume = useStableCallback(async (id: string) => {
+    if (chat !== undefined) return;
+    const result = await findChat({ environmentId, input: { id } });
+    setLooking(false);
+    // A server that keeps no chat with a team answers with a failure; the chat then starts anew.
+    if (result._tag !== "Success" || result.value === null) return;
+    if (getTeamFlowDraft(session.key)?.agentChat === undefined)
+      setTeamFlowAgentChat(session.key, { threadId: result.value.threadId });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the team's chat is kept on the server, which is asked for it once the editor shows the team
+  useEffect(() => {
+    if (teamId !== undefined) void resume(teamId);
+  }, [resume, teamId]);
+
+  const canStart = scratchOffered || fallbackProject !== undefined;
 
   const start = async () => {
-    if (project === undefined || starting) return;
+    if (starting || !canStart) return;
     setStarting(true);
     setProblem(null);
+    let projectId = fallbackProject?.id;
+    if (scratchOffered) {
+      const scratch = await openScratch({ environmentId, input: {} });
+      if (scratch._tag !== "Success") {
+        setStarting(false);
+        setProblem(
+          thrownErrorMessage(squashAtomCommandFailure(scratch), m) ??
+            gt`Could not start the chat. Try again.`,
+        );
+        return;
+      }
+      projectId = scratch.value.id;
+    }
+    if (projectId === undefined) return;
     const threadId = newThreadId();
     const result = await startChat({
       environmentId,
       input: {
         threadId,
-        projectId: project.id,
+        projectId,
+        ...(teamId === undefined ? {} : { teamId }),
         ...(fallbackModel === null ? {} : { modelSelection: fallbackModel }),
         context: {
           graph: session.draft,
@@ -134,20 +173,22 @@ export function TeamFlowAgentChat(props: TeamFlowAgentChatProps) {
     }
     // The draft may have been discarded while the chat started; then nothing holds the thread.
     if (getTeamFlowDraft(session.key) === undefined) return;
+    // The team may already have a chat, as one started in another window: that one is shown.
+    const started = result.value.threadId;
     if (seedRequest !== undefined)
       useComposerDraftStore
         .getState()
-        .setPrompt(scopeThreadRef(environmentId, threadId), seedRequest);
-    setTeamFlowAgentChat(session.key, { threadId, projectId: project.id });
+        .setPrompt(scopeThreadRef(environmentId, started), seedRequest);
+    setTeamFlowAgentChat(session.key, { threadId: started });
   };
 
-  if (chat !== undefined)
+  if (chat !== undefined) return <StartedChat {...props} chat={chat} teamId={teamId} />;
+
+  if (looking)
     return (
-      <StartedChat
-        {...props}
-        chat={chat}
-        projectTitle={projects.find((candidate) => candidate.id === chat.projectId)?.title}
-      />
+      <p className="p-3 text-xs text-muted-foreground" role="status">
+        <T>Loading the chat…</T>
+      </p>
     );
 
   return (
@@ -155,44 +196,30 @@ export function TeamFlowAgentChat(props: TeamFlowAgentChatProps) {
       <p className="flex items-start gap-2 text-sm text-muted-foreground">
         <MessageSquareTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-info" />
         <T>
-          Talk the team over with an agent that can read the project, search the web and use skills.
-          It proposes changes on the graph, and only you apply them. The chat stays out of your
-          threads and is deleted with the draft.
-        </T>
+          Talk the team over with an agent that can search the web and use skills. It proposes
+          changes on the graph, and only you apply them.
+        </T>{" "}
+        {teamId === undefined ? (
+          <T>The chat stays out of your threads and is deleted with the draft.</T>
+        ) : (
+          <T>The chat stays out of your threads and is kept with this team until you end it.</T>
+        )}
       </p>
-      {project === undefined ? (
+      {canStart ? (
+        <Button
+          type="button"
+          size="sm"
+          className="justify-self-start"
+          disabled={starting}
+          onClick={() => void start()}
+        >
+          {starting ? <Spinner size="sm" /> : null}
+          <T>Start chat</T>
+        </Button>
+      ) : (
         <p className="text-sm text-muted-foreground">
           <T>Add a project to this environment to start the chat.</T>
         </p>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={project.id}
-            disabled={starting}
-            onValueChange={(value) => {
-              if (value !== null) setPicked(value as ProjectId);
-            }}
-          >
-            <SelectTrigger
-              aria-label={gt`Project the chat works in`}
-              className="min-w-40"
-              size="sm"
-            >
-              <SelectValue>{project.title}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {projects.map((candidate) => (
-                <SelectItem key={candidate.id} value={candidate.id}>
-                  {candidate.title}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-          <Button type="button" size="sm" disabled={starting} onClick={() => void start()}>
-            {starting ? <Spinner size="sm" /> : null}
-            <T>Start chat</T>
-          </Button>
-        </div>
       )}
       {problem === null ? null : (
         <p className="text-xs text-destructive" role="alert">
@@ -215,19 +242,26 @@ function StartedChat({
   onProposal,
   onLocateChange,
   chat,
-  projectTitle,
+  teamId,
 }: TeamFlowAgentChatProps & {
   readonly chat: AgentChat;
-  readonly projectTitle: string | undefined;
+  readonly teamId: string | undefined;
 }) {
   const gt = useGT();
   const threadRef = scopeThreadRef(environmentId, chat.threadId);
   const shell = useQuietThreadShell(threadRef);
+  const project = useProjects().find(
+    (candidate) => candidate.environmentId === environmentId && candidate.id === shell?.projectId,
+  );
   const openThreadPage = useOpenThreadPage();
   const modelChoices = useTeamFlowModelChoices(environmentId);
   const syncChat = useAtomCommand(serverEnvironment.syncTeamFlowEditorChat, {
     reportFailure: false,
   });
+  const endChat = useAtomCommand(serverEnvironment.endTeamFlowEditorChat, {
+    reportFailure: false,
+  });
+  const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const watch = useAtomValue(
     serverEnvironment.teamFlowEditorWatch({ environmentId, input: { threadId: chat.threadId } }),
   );
@@ -251,15 +285,35 @@ function StartedChat({
     ...(session.lastDecision === undefined ? {} : { lastDecision: session.lastDecision }),
   };
   // A server that restarted lost the draft, and a dropped proposal is still pending there.
-  const signature = JSON.stringify([context, watched?.lost ?? 0, resync]);
+  // The team is sent too: a draft's first publish is what makes its chat the team's.
+  const signature = JSON.stringify([context, teamId, watched?.lost ?? 0, resync]);
   const sendContext = useStableCallback(() => {
-    void syncChat({ environmentId, input: { threadId: chat.threadId, context } });
+    void syncChat({
+      environmentId,
+      input: {
+        threadId: chat.threadId,
+        ...(teamId === undefined ? {} : { teamId }),
+        context,
+      },
+    });
   });
+  /** The team the server was last told this chat is of. */
+  const toldTeam = useRef<string | undefined>(undefined);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the draft to the server, where the chat's agent reads it
   useEffect(() => {
-    const timer = window.setTimeout(sendContext, SYNC_DELAY_MS, signature);
+    // A team the server has not heard of yet is sent at once: the editor may close right after
+    // the publish that made it, and the chat would then stay a draft's.
+    const delay = teamId !== undefined && toldTeam.current !== teamId ? 0 : SYNC_DELAY_MS;
+    const timer = window.setTimeout(
+      () => {
+        toldTeam.current = teamId;
+        sendContext();
+      },
+      delay,
+      signature,
+    );
     return () => window.clearTimeout(timer);
-  }, [sendContext, signature]);
+  }, [sendContext, signature, teamId]);
 
   const arrived = watched?.proposal;
   const showArrived = useStableCallback(() => {
@@ -293,13 +347,26 @@ function StartedChat({
     openToolDiff: openFull,
     runShellCommand: openFull,
   };
-  const ended = AsyncResult.isFailure(watch);
+  // A chat ended in another window loses its thread here while its watch goes on.
+  const [seen, setSeen] = useState(false);
+  if (shell !== null && !seen) setSeen(true);
+  const ended = AsyncResult.isFailure(watch) || (seen && shell === null);
+  const end = async () => {
+    const { threadId } = chat;
+    setTeamFlowAgentChat(session.key, null);
+    const result = await endChat({ environmentId, input: { threadId } });
+    // A server that could not end it, or an older one, still loses the thread: a team's chat
+    // whose thread is gone counts as ended.
+    if (result._tag === "Failure") void deleteThread({ environmentId, input: { threadId } });
+  };
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={gt`Editor chat`}>
       <div className="flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">
-          {projectTitle === undefined ? null : gt`Works in ${{ project: projectTitle }}`}
+          {project === undefined || project.isScratch
+            ? null
+            : gt`Works in ${{ project: project.title }}`}
         </span>
         <SharedTooltipTrigger
           render={
@@ -308,7 +375,7 @@ function StartedChat({
               variant="ghost-muted"
               size="icon-xs"
               aria-label={gt`End this chat and delete it`}
-              onClick={() => setTeamFlowAgentChat(session.key, null)}
+              onClick={() => void end()}
             >
               <RotateCcwIcon />
             </Button>

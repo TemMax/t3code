@@ -7,6 +7,7 @@ import {
   TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlowError,
   TeamFlowVersion,
+  ThreadId,
   isManagedSettingPath,
   teamFlowFormatVersion,
   teamFlowLeadModel,
@@ -50,6 +51,7 @@ export interface TeamFlowReader {
 
 const VERSION_FILE = /^v([0-9]{6,9})\.json$/;
 const ARCHIVE_FILE = "archive.json";
+const CHAT_FILE = "chat.json";
 const FLOW_DIR = /^[A-Za-z0-9_-]{1,40}$/;
 
 // A graph is saved in the format it needs, which servers that know only earlier ones refuse to
@@ -60,6 +62,11 @@ const VersionFileJson = Schema.fromJsonString(
 const ArchiveFileJson = Schema.fromJsonString(
   Schema.Struct({ format: Schema.Literal(1), archivedAt: Schema.NullOr(Schema.String) }),
 );
+const ChatFileJson = Schema.fromJsonString(
+  Schema.Struct({ format: Schema.Literal(1), threadId: Schema.NullOr(ThreadId) }),
+);
+const decodeChatFile = Schema.decodeUnknownEffect(ChatFileJson);
+const encodeChatFile = Schema.encodeEffect(ChatFileJson);
 const decodeVersionFile = Schema.decodeUnknownEffect(VersionFileJson);
 const encodeVersionFile = Schema.encodeEffect(VersionFileJson);
 const decodeArchiveFile = Schema.decodeUnknownEffect(ArchiveFileJson);
@@ -163,6 +170,17 @@ export class TeamFlowStore extends Context.Service<
     ) => Effect.Effect<TeamFlowSummary, TeamFlowError>;
     /** A snapshot, then each change. Subscribes before reading, so no change is lost. */
     readonly subscribe: Stream.Stream<TeamFlowCatalogEvent, TeamFlowError>;
+    /**
+     * The team's chat in the editor, which is kept with the team so it is there on every device
+     * and after a restart. Null for a team that never had one.
+     */
+    readonly editorChat: (id: string) => Effect.Effect<ThreadId | null, TeamFlowError>;
+    readonly setEditorChat: (
+      id: string,
+      threadId: ThreadId | null,
+    ) => Effect.Effect<void, TeamFlowError>;
+    /** The thread of every team's chat, with its team. */
+    readonly editorChatThreads: Effect.Effect<ReadonlyMap<ThreadId, string>, TeamFlowError>;
   }
 >()("t3/agentTeams/TeamFlowStore") {}
 
@@ -192,6 +210,22 @@ const make = Effect.gen(function* () {
         Effect.logWarning("unreadable team flow archive marker", { id }).pipe(
           Effect.as(DateTime.formatIso(DateTime.makeUnsafe(0))),
         ),
+      ),
+    );
+  });
+
+  const readChat = Effect.fn("TeamFlowStore.readChat")(function* (id: string) {
+    const raw = yield* fs.readFileString(path.join(flowDir(id), CHAT_FILE)).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (raw === undefined) return null;
+    return yield* decodeChatFile(raw).pipe(
+      Effect.map((file) => file.threadId),
+      Effect.catch(() =>
+        Effect.logWarning("unreadable team flow chat marker", { id }).pipe(Effect.as(null)),
       ),
     );
   });
@@ -492,6 +526,33 @@ const make = Effect.gen(function* () {
 
   return {
     list,
+    editorChat: (id) =>
+      serialized(
+        Effect.gen(function* () {
+          if (!(yield* loadIndex()).has(id)) return yield* notFound(id);
+          return yield* readChat(id);
+        }),
+      ),
+    setEditorChat: (id, threadId) =>
+      serialized(
+        Effect.gen(function* () {
+          if (!(yield* loadIndex()).has(id)) return yield* notFound(id);
+          const contents = yield* encodeChatFile({ format: 1, threadId }).pipe(
+            Effect.mapError(storageError),
+          );
+          yield* writeFile(flowDir(id), CHAT_FILE, contents, "replace-marker");
+        }),
+      ),
+    editorChatThreads: serialized(
+      Effect.gen(function* () {
+        const threads = new Map<ThreadId, string>();
+        for (const id of (yield* loadIndex()).keys()) {
+          const threadId = yield* readChat(id);
+          if (threadId !== null) threads.set(threadId, id);
+        }
+        return threads as ReadonlyMap<ThreadId, string>;
+      }),
+    ),
     get: (id, version, reader) =>
       serialized(
         Effect.gen(function* () {

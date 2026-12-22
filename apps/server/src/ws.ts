@@ -4384,6 +4384,10 @@ const layerWsRpc = (
             teamFlowEditorChats.sync(input, currentSession),
           [WS_METHODS.teamFlowsEditorWatch]: (input) =>
             teamFlowEditorChats.watch(input, currentSession),
+          [WS_METHODS.teamFlowsEditorChat]: (input) =>
+            teamFlowEditorChats.find(input, currentSession),
+          [WS_METHODS.teamFlowsEditorEnd]: (input) =>
+            teamFlowEditorChats.end(input, currentSession),
           [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
           [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
             const thread =

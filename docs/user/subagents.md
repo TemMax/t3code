@@ -215,7 +215,7 @@ An agent can run several steps. Editing it changes every step it runs. To change
 
 ### Ask an agent to change the graph
 
-The side panel's **Chat** is a full chat with an agent, like any thread. Pick the project it works in and choose **Start chat**. The agent can read that project, search the web, open links and use skills and MCP servers, on any provider and model you choose in the message box. It has no team menu and always works on **Auto**. It also reads the draft you are editing and can propose changes to it.
+The side panel's **Chat** is a full chat with an agent, like any thread. Choose **Start chat**. The chat belongs to the team, not to a project: the agent works in a folder of its own, so to discuss your code, tell it where the code is. The agent can search the web, open links and use skills and MCP servers, on any provider and model you choose in the message box. It has no team menu and always works on **Auto**. It also reads the draft you are editing and can propose changes to it.
 
 Discuss the team in plain words, such as "add a second review", "use another model for this step" or "build a team around this skill". Select a step, agent or connection to ask about it.
 
@@ -225,7 +225,8 @@ When the agent proposes changes, choose **Before** for the current draft or **Af
 
 Choose **Apply to draft** to keep the changes, or **Reject** to discard them. **Undo** brings the previous draft back. If you edit the draft while the agent works, its proposal is dropped: ask again.
 
-- The chat doesn't appear among your threads. It is deleted when you discard the draft, end the chat, or close the editor with nothing left unsaved. A draft you keep keeps its chat while this window stays open.
+- The chat doesn't appear among your threads. A saved team keeps its chat: open the team again, on this device or another, and the conversation is there. End the chat to delete it and start a new one.
+- A team that isn't published yet keeps its chat only while its draft is open in this window. Its first publication makes the chat the team's.
 - A proposal can add skills to an agent, and shows each one before you apply it. It can't give an agent more access to your files and commands, move an agent out of its own worktree, link to another team, or add or change a script. Make those changes yourself.
 - Applying a proposal never publishes it.
 - The chat is unavailable when your organization manages agent teams.

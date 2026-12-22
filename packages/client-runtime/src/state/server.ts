@@ -2243,6 +2243,14 @@ export function createServerEnvironmentAtoms<R, E>(
           context: withTeamFlowFormat(input.context),
         }),
     }),
+    findTeamFlowEditorChat: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:editor-chat",
+      tag: WS_METHODS.teamFlowsEditorChat,
+    }),
+    endTeamFlowEditorChat: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:team-flows:editor-end",
+      tag: WS_METHODS.teamFlowsEditorEnd,
+    }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",
       tag: WS_METHODS.scheduledTasksRotateWebhookToken,
