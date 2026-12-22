@@ -40,9 +40,9 @@ export type TeamFlowEditorContext = typeof TeamFlowEditorContext.Type;
 
 /**
  * Starts the chat of one draft: a thread in `projectId` that no thread list shows. With `teamId`
- * it becomes that saved team's chat and stays until it is ended (`teamFlows.editorEnd`) or another
- * takes its place; without, the server deletes it once no editor watches it
- * (`teamFlows.editorWatch`).
+ * it becomes that saved team's chat, unless the team has one, which is then the answer, and stays
+ * until it is ended (`teamFlows.editorEnd`); without, the server deletes it once no editor watches
+ * it (`teamFlows.editorWatch`).
  */
 export const TeamFlowEditorStartInput = Schema.Struct({
   threadId: ThreadId,
@@ -68,14 +68,8 @@ export type TeamFlowEditorWatchInput = typeof TeamFlowEditorWatchInput.Type;
 export const TeamFlowEditorChatInput = Schema.Struct({ id: TeamFlowId });
 export type TeamFlowEditorChatInput = typeof TeamFlowEditorChatInput.Type;
 
-/**
- * A saved team's chat. Without `threadId` the team has none now, and `projectId` is where its last
- * one worked.
- */
-export const TeamFlowEditorChat = Schema.Struct({
-  threadId: Schema.NullOr(ThreadId),
-  projectId: ProjectId,
-});
+/** A saved team's chat. */
+export const TeamFlowEditorChat = Schema.Struct({ threadId: ThreadId });
 export type TeamFlowEditorChat = typeof TeamFlowEditorChat.Type;
 
 export const TeamFlowEditorEndInput = Schema.Struct({ threadId: ThreadId });

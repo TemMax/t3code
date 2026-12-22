@@ -3,7 +3,6 @@ import {
   validateTeamFlow,
   type AgentTeam,
   type EnvironmentId,
-  type ProjectId,
   type RunId,
   type TeamFlow,
   type TeamFlowRunEvidence,
@@ -27,8 +26,6 @@ export interface TeamFlowProposal {
 export interface TeamFlowRunReview {
   readonly runId: RunId;
   readonly evidence: TeamFlowRunEvidence;
-  /** The run's project, which decides the providers the assistant may use. */
-  readonly projectId?: ProjectId;
   /** A step of the top graph the person picked in the run, which the editor opens selected. */
   readonly selectedNodeId?: string;
   /** What the composer starts with. */
@@ -59,7 +56,6 @@ export interface TeamFlowDraftSession {
 
 export interface TeamFlowAgentChat {
   readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
   /** The last proposal of the thread already shown, so a reopened studio does not show it again. */
   readonly sequence?: number;
 }

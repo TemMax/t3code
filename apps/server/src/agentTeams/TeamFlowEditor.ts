@@ -5,8 +5,6 @@ import {
   type ModelSelection,
   type RuntimeMode,
   type ServerProvider,
-  type ProjectId,
-  type TeamFlowEditorChat,
   type TeamFlowEditorChatInput,
   type TeamFlowEditorContext,
   type TeamFlowEditorEndInput,
@@ -281,9 +279,9 @@ export const makeChats = Effect.gen(function* () {
             : fail("failed", "Could not read the team's chat."),
         ),
       );
-  const keepTeamChat = (teamId: string, chat: TeamFlowEditorChat) =>
+  const keepTeamChat = (teamId: string, threadId: ThreadId | null) =>
     store
-      .setEditorChat(teamId, chat)
+      .setEditorChat(teamId, threadId)
       .pipe(Effect.mapError(() => fail("failed", "Could not save the team's chat.")));
 
   const deleteThread = Effect.fn("TeamFlowEditorChats.deleteThread")(function* (
@@ -326,9 +324,9 @@ export const makeChats = Effect.gen(function* () {
 
   /** The thread of the team's chat while that thread lives. */
   const liveTeamChat = Effect.fn("TeamFlowEditorChats.liveTeamChat")(function* (teamId: string) {
-    const chat = yield* teamChat(teamId);
-    if (chat === null || chat.threadId === null) return null;
-    return (yield* liveEditorThread(chat.threadId)) === null ? null : chat.threadId;
+    const threadId = yield* teamChat(teamId);
+    if (threadId === null || (yield* liveEditorThread(threadId)) === null) return null;
+    return threadId;
   });
 
   /**
@@ -338,12 +336,11 @@ export const makeChats = Effect.gen(function* () {
   const link = Effect.fn("TeamFlowEditorChats.link")(function* (
     teamId: string,
     threadId: ThreadId,
-    projectId: ProjectId,
   ) {
     if (linked.get(threadId) === teamId) return threadId;
     const live = yield* liveTeamChat(teamId);
     if (live !== null && live !== threadId) return live;
-    if (live === null) yield* keepTeamChat(teamId, { threadId, projectId });
+    if (live === null) yield* keepTeamChat(teamId, threadId);
     linked.set(threadId, teamId);
     return threadId;
   });
@@ -436,7 +433,7 @@ export const makeChats = Effect.gen(function* () {
           const live = yield* liveTeamChat(teamId);
           if (live !== null && live !== input.threadId) return { threadId: live };
           const made = yield* launch(input, current);
-          yield* link(teamId, input.threadId, input.projectId).pipe(
+          yield* link(teamId, input.threadId).pipe(
             Effect.tapError(() => deleteThread(input.threadId)),
           );
           return made;
@@ -448,16 +445,14 @@ export const makeChats = Effect.gen(function* () {
       caller: TeamFlowProposer,
     ) {
       yield* allowed(caller);
-      const shell = yield* editorThread(input.threadId);
-      if (shell === null)
+      if ((yield* editorThread(input.threadId)) === null)
         return yield* fail("invalid-input", "The editor chat is no longer there.");
       const invalid = checkTeamFlowEditorContext(input.context);
       if (invalid !== undefined) return yield* invalid;
       yield* drafts.put(input.threadId, input.context);
       // A team that already has a living chat keeps it; this one then stays a draft's chat.
       const { teamId } = input;
-      if (teamId !== undefined)
-        yield* drafts.linking(link(teamId, input.threadId, shell.projectId));
+      if (teamId !== undefined) yield* drafts.linking(link(teamId, input.threadId));
     }),
     /** The saved team's chat, if its thread is still there. */
     find: Effect.fn("TeamFlowEditorChats.find")(function* (
@@ -465,11 +460,10 @@ export const makeChats = Effect.gen(function* () {
       caller: TeamFlowProposer,
     ) {
       yield* allowed(caller);
-      const chat = yield* teamChat(input.id);
-      if (chat === null || chat.threadId === null) return chat;
-      return (yield* liveEditorThread(chat.threadId)) === null ? { ...chat, threadId: null } : chat;
+      const threadId = yield* liveTeamChat(input.id);
+      return threadId === null ? null : { threadId };
     }),
-    /** Ends a chat for good: its thread is deleted, and its team remembers only the project. */
+    /** Ends a chat for good: its thread is deleted, and its team has none. */
     end: Effect.fn("TeamFlowEditorChats.end")(function* (
       input: TeamFlowEditorEndInput,
       caller: TeamFlowProposer,
@@ -481,11 +475,7 @@ export const makeChats = Effect.gen(function* () {
           const teamId = (yield* store.editorChatThreads.pipe(
             Effect.mapError(() => fail("failed", "Could not read the team's chat.")),
           )).get(input.threadId);
-          if (teamId !== undefined) {
-            const chat = yield* teamChat(teamId);
-            if (chat?.threadId === input.threadId)
-              yield* keepTeamChat(teamId, { ...chat, threadId: null });
-          }
+          if (teamId !== undefined) yield* keepTeamChat(teamId, null);
           if (shell !== null) yield* deleteThread(input.threadId);
         }),
       );

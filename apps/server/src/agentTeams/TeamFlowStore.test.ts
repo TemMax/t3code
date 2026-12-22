@@ -3,7 +3,6 @@ import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   MAX_TEAM_FLOWS,
-  ProjectId,
   ProviderInstanceId,
   TeamFlow,
   ThreadId,
@@ -381,10 +380,7 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
     Effect.scoped(
       Effect.gen(function* () {
         const dir = yield* tempDir;
-        const chat = {
-          threadId: ThreadId.make("chat-thread"),
-          projectId: ProjectId.make("project"),
-        };
+        const chat = ThreadId.make("chat-thread");
         const id = yield* Effect.gen(function* () {
           const flows = yield* store;
           const published = yield* flows.publish({ graph: graph("Team") }, person);
@@ -398,9 +394,8 @@ it.layer(NodeServices.layer)("TeamFlowStore", (it) => {
           const flows = yield* store;
           yield* flows.publish({ graph: graph("Next"), id, expectedVersion: 1 }, person);
           assert.deepEqual(yield* flows.editorChat(id), chat);
-          assert.deepEqual([...(yield* flows.editorChatThreads)], [[chat.threadId, id]]);
-          // An ended chat leaves only where it worked.
-          yield* flows.setEditorChat(id, { ...chat, threadId: null });
+          assert.deepEqual([...(yield* flows.editorChatThreads)], [[chat, id]]);
+          yield* flows.setEditorChat(id, null);
           assert.deepEqual([...(yield* flows.editorChatThreads)], []);
           assert.equal((yield* flows.history(id)).versions.length, 2);
         }).pipe(Effect.provide(boot(dir)));

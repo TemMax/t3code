@@ -39,7 +39,6 @@ import {
   type TeamFlowEditorContext,
   type TeamFlowEditorEvent,
   type TeamFlowEditorStartInput,
-  type TeamFlowEditorChat,
   type TeamFlowEditorChatInput,
   type TeamFlowEditorEndInput,
   type TeamFlowEditorSyncInput,
@@ -544,11 +543,10 @@ const teamFlowSubscribers = new Set<Queue.Queue<TeamFlowCatalogEvent>>();
 let teamEditorContexts: TeamFlowEditorContext[] = [];
 let teamEditorProposals = 0;
 /** Each saved team's chat, as the server keeps it with the team. */
-let teamEditorChats = new Map<string, TeamFlowEditorChat>();
+let teamEditorChats = new Map<string, ThreadId>();
 const teamEditorWatchers = new Set<Queue.Queue<TeamFlowEditorEvent>>();
 const dropTeamEditorChat = (threadId: ThreadId) => {
-  for (const [id, chat] of teamEditorChats)
-    if (chat.threadId === threadId) teamEditorChats.set(id, { ...chat, threadId: null });
+  for (const [id, chat] of teamEditorChats) if (chat === threadId) teamEditorChats.delete(id);
 };
 const teamFlowSummaries = (): ReadonlyArray<TeamFlowSummary> => {
   const latest = new Map<string, TeamFlowVersion>();
@@ -648,26 +646,24 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.teamFlowsArchive]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, true),
   [WS_METHODS.teamFlowsRestore]: ({ id }: TeamFlowArchiveInput) => setTeamFlowArchived(id, false),
   // No agent answers here; a test proposes for it with `proposeToTeamEditor`.
-  [WS_METHODS.teamFlowsEditorStart]: ({
-    threadId,
-    projectId,
-    teamId,
-    context,
-  }: TeamFlowEditorStartInput) =>
+  [WS_METHODS.teamFlowsEditorStart]: ({ threadId, teamId, context }: TeamFlowEditorStartInput) =>
     Effect.sync(() => {
       teamEditorContexts.push(context);
       if (teamId === undefined) return { threadId };
       // A team's living chat is never replaced, as on the server.
-      const live = teamEditorChats.get(teamId)?.threadId ?? null;
-      if (live === null) teamEditorChats.set(teamId, { threadId, projectId });
-      return { threadId: live ?? threadId };
+      const live = teamEditorChats.get(teamId) ?? threadId;
+      teamEditorChats.set(teamId, live);
+      return { threadId: live };
     }),
   [WS_METHODS.teamFlowsEditorSync]: ({ context }: TeamFlowEditorSyncInput) =>
     Effect.sync(() => {
       teamEditorContexts.push(context);
     }),
   [WS_METHODS.teamFlowsEditorChat]: ({ id }: TeamFlowEditorChatInput) =>
-    Effect.sync(() => teamEditorChats.get(id) ?? null),
+    Effect.sync(() => {
+      const threadId = teamEditorChats.get(id);
+      return threadId === undefined ? null : { threadId };
+    }),
   [WS_METHODS.teamFlowsEditorEnd]: ({ threadId }: TeamFlowEditorEndInput) =>
     Effect.sync(() => dropTeamEditorChat(threadId)),
   [WS_METHODS.teamFlowsEditorWatch]: () =>

@@ -3,7 +3,6 @@ import {
   AuthSettingsWriteScope,
   CommandId,
   type EnvironmentId,
-  type ProjectId,
   type TeamFlow,
   type TeamFlowRunStatus,
   type TeamFlowStepProgress,
@@ -98,14 +97,12 @@ function useRunStatusText() {
 export function ThreadDetailsTeamFlow({
   environmentId,
   threadId,
-  projectId,
   run,
   compact,
   onOpenStep,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly projectId: ProjectId | null;
   readonly run: TeamFlowRunView;
   readonly compact: boolean;
   readonly onOpenStep: OpenStep;
@@ -203,7 +200,6 @@ export function ThreadDetailsTeamFlow({
       createReviewDraft(environmentId, version.data, {
         runId: run.runId,
         evidence: teamFlowRunEvidence(progress),
-        ...(projectId === null ? {} : { projectId }),
         ...(step === undefined || step.subflowPath.length > 0
           ? {}
           : { selectedNodeId: step.nodeId }),

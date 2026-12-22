@@ -85,7 +85,6 @@ export function ThreadDetailsTeam({
           key={`${environmentId}:${threadId}:${flowRun.runId}`}
           environmentId={environmentId}
           threadId={threadId}
-          projectId={projection?.thread.projectId ?? null}
           run={flowRun}
           compact={compact}
           onOpenStep={openSubagent}
