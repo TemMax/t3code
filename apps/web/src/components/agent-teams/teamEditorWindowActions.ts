@@ -2,7 +2,7 @@ import { type M, msg } from "gt-react";
 
 import { openTeamEditorPopout } from "../../threadPopoutStore";
 import { toastManager } from "../ui/toast";
-import { openTeamFlowStudio } from "./teamFlowDrafts";
+import { closeTeamFlowStudio } from "./teamFlowDrafts";
 
 /**
  * Moves the open team editor to its own window, so the main window is free for other work. A
@@ -19,7 +19,7 @@ export function popOutTeamEditor(m: M): void {
   void openTeamEditorPopout(
     () => import("./teamEditorPopoutContent"),
     // Closing the window closes the editor, as its own close button does; a changed draft stays.
-    () => openTeamFlowStudio(null),
+    closeTeamFlowStudio,
   ).then((opened) => {
     if (!opened) reportFailure();
   }, reportFailure);

@@ -11,6 +11,7 @@ import {
   type TeamFlowNodeKind,
   type TeamFlowPosition,
   type TeamFlowSubflow,
+  teamFlowJson,
   teamFlowReliableInputs,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -838,23 +839,13 @@ export const sameTeamFlow = (a: TeamFlow, b: TeamFlow) => JSON.stringify(a) === 
 
 const readTeamFlow = Schema.decodeUnknownOption(TeamFlow);
 
-function inKeyOrder(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(inKeyOrder);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, entry]) => [key, inKeyOrder(entry)]),
-  );
-}
-
 /**
  * Whether `received` is the draft as the server read it. The server trims texts and orders keys
  * its own way, so the copy it sends back seldom matches the draft letter for letter.
  */
 export function isTeamFlowAsSent(draft: TeamFlow, received: TeamFlow): boolean {
   const sent = Option.getOrElse(readTeamFlow(draft), () => draft);
-  return JSON.stringify(inKeyOrder(sent)) === JSON.stringify(inKeyOrder(received));
+  return teamFlowJson(sent) === teamFlowJson(received);
 }
 
 export type TeamFlowChangeKind = "added" | "removed" | "changed";

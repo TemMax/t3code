@@ -50,7 +50,7 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { closeTeamEditorPopout } from "../../threadPopoutStore";
@@ -82,12 +82,12 @@ import { TeamFlowComparison } from "./TeamFlowComparison";
 import {
   createUnpublishedDraft,
   discardTeamFlowDraft,
-  setTeamFlowAgentChat,
   editTeamFlowDraft,
   isDetachedTeamFlowDraft,
   isTeamFlowDraftDirty,
   markTeamFlowPublished,
   openTeamFlowStudio,
+  registerTeamFlowStudioClose,
   redoTeamFlowDraft,
   replaceTeamFlowDraft,
   undoTeamFlowDraft,
@@ -120,6 +120,7 @@ import { TeamFlowInspector, type TeamFlowSelection } from "./TeamFlowInspector";
 import { TeamFlowSimulationPanel, useTeamFlowSimulation } from "./TeamFlowSimulationPanel";
 import { popOutTeamEditor } from "./teamEditorWindowActions";
 import { useEditProblemText } from "./useIssueExplanation";
+import { useTeamFlowStudioClose } from "./useTeamFlowStudioClose";
 import { useTeamFlowFormat, useTeamFlowModels } from "./useTeamFlowModels";
 
 type PaneMode = "chat" | "settings" | "history" | "simulation";
@@ -182,6 +183,12 @@ export function TeamFlowStudio({
   const m = useMessages();
   const navigate = useNavigate();
   const session = useTeamFlowDraft(draftKey);
+  const closeEditor = useTeamFlowStudioClose(draftKey, onClose);
+  const closesWithWindow = ownWindow === "inside";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets the native window's close button, which is outside React, close the editor the way this one does
+  useEffect(() => {
+    if (closesWithWindow) return registerTeamFlowStudioClose(closeEditor);
+  }, [closesWithWindow, closeEditor]);
   const models = useTeamFlowModels(environmentId);
   const supportedFormat = useTeamFlowFormat(environmentId);
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
@@ -634,21 +641,7 @@ export function TeamFlowStudio({
     openTeamFlowStudio(key);
   };
 
-  // Drafts outlive the studio in memory, so closing says where an unpublished one waits.
-  const close = () => {
-    if (dirty && readOnlyReason === undefined)
-      toastManager.add({
-        type: "info",
-        title: gt`Draft of ${{ team: session.draft.name }} kept`,
-        description: gt`Reopen it from Saved teams to publish or discard it. It lasts until this window closes.`,
-      });
-    onClose();
-    if (isDetachedTeamFlowDraft(session) && !dirty && !session.review && !session.proposal) {
-      discardTeamFlowDraft(draftKey);
-    }
-    // Nothing is left to work on, so the chat about it ends too; a kept draft keeps its chat.
-    else if (!dirty && !session.proposal) setTeamFlowAgentChat(draftKey, null);
-  };
+  const close = () => closeEditor({ canPublish: readOnlyReason === undefined });
 
   const forget = () => {
     if (dropping === "revert" && session.base !== null) {
@@ -771,7 +764,10 @@ export function TeamFlowStudio({
           "flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5",
           // In its own window the header is the title bar: it moves the window, and on macOS
           // starts after the native window buttons.
-          ownWindow === "inside" && ["drag-region", POPOUT_WINDOW_BUTTONS_INSET_CLASS],
+          ownWindow === "inside" && [
+            "drag-region wco:pr-(--workspace-native-controls-inset)",
+            POPOUT_WINDOW_BUTTONS_INSET_CLASS,
+          ],
         )}
       >
         <Button

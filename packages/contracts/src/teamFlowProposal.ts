@@ -154,6 +154,22 @@ const executionScopes = (graph: TeamFlow): ReadonlyArray<ExecutionScope> => [
 
 const placeKey = (scope: string | null, nodeId: string) => `${scope ?? ""}/${nodeId}`;
 
+function inKeyOrder(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(inKeyOrder);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entry]) => [key, inKeyOrder(entry)]),
+  );
+}
+
+/**
+ * JSON that is the same for the same values whatever order their keys were set in. An editor adds
+ * keys at the end, and a graph read through the schema has them in the schema's order.
+ */
+export const teamFlowJson = (value: unknown) => JSON.stringify(inKeyOrder(value));
+
 /** What a script step is beyond its looks: its name, icon, tone and place on the canvas aside. */
 const scriptAuthority = ({
   position: _position,
@@ -161,10 +177,10 @@ const scriptAuthority = ({
   icon: _icon,
   tone: _tone,
   ...rest
-}: TeamFlowNode) => JSON.stringify(rest);
+}: TeamFlowNode) => teamFlowJson(rest);
 
 const edgeText = (edge: TeamFlowEdge) =>
-  JSON.stringify([
+  teamFlowJson([
     edge.kind,
     edge.from,
     edge.to,

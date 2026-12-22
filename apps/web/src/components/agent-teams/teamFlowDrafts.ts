@@ -361,6 +361,22 @@ export function openTeamFlowStudio(key: string | null): void {
   for (const listener of studioListeners) listener();
 }
 
+let closeOpenStudio: (() => void) | null = null;
+
+/** The open editor's own way to close, which also says where a changed draft waits. */
+export function registerTeamFlowStudioClose(close: () => void): () => void {
+  closeOpenStudio = close;
+  return () => {
+    if (closeOpenStudio === close) closeOpenStudio = null;
+  };
+}
+
+/** Closes the open editor as its close button does. */
+export function closeTeamFlowStudio(): void {
+  if (closeOpenStudio) closeOpenStudio();
+  else openTeamFlowStudio(null);
+}
+
 export function useOpenTeamFlowStudio(): string | null {
   return useSyncExternalStore(
     (listener) => {

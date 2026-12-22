@@ -412,8 +412,14 @@ export function openTeamEditorPopout(
     const popout: TeamEditorPopout = { ...frame, TeamFlowStudio: editor.TeamFlowStudio };
     frame.window.addEventListener("pagehide", () => {
       if (useThreadPopoutStore.getState().teamEditor !== popout) return;
-      closeTeamEditorPopout();
+      // A field saves what was typed when focus leaves it, which a closing window never reports.
+      const focused = frame.window.document.activeElement;
+      if (focused !== null && "blur" in focused && typeof focused.blur === "function") {
+        focused.blur();
+      }
+      // The editor closes first, while it is still drawn and can say where a changed draft waits.
       onClosedByUser();
+      closeTeamEditorPopout();
     });
     useThreadPopoutStore.setState({ teamEditor: popout });
   });
