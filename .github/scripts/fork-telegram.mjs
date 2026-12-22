@@ -175,10 +175,8 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
   const result = await announce(post, {
     token: env.TELEGRAM_BOT_TOKEN?.trim(),
     channel: env.TELEGRAM_CHAT_ID?.trim(),
-    publish:
-      plan.requestId && ["workflow_run", "schedule"].includes(env.GITHUB_EVENT_NAME)
-        ? delivery(gitHub(env.GH_TOKEN), plan, env.GITHUB_RUN_ID)
-        : undefined,
+    // A preview plan never carries a request.
+    publish: plan.requestId ? delivery(gitHub(env.GH_TOKEN), plan, env.GITHUB_RUN_ID) : undefined,
   });
   NodeFS.appendFileSync(env.GITHUB_STEP_SUMMARY, result + "\n");
   console.log(result);

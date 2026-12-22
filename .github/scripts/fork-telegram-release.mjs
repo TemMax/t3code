@@ -38,17 +38,20 @@ async function statuses(api, release) {
   };
 }
 
-export async function planRelease(api, { event, tag, previewBuild }) {
+export async function planRelease(api, { event, tag, previewBuild, withoutIos }) {
   const latest = await api("releases/latest");
-  if (event === "workflow_dispatch") {
+  const manual = event === "workflow_dispatch";
+  if (manual) {
     if (tag !== latest.tag_name)
-      throw new Error("Only the latest desktop release can be previewed.");
+      throw new Error("Only the latest desktop release can be previewed or posted.");
     if (previewBuild && !/^\d{12}$/.test(previewBuild))
       throw new Error("Invalid iOS build number.");
-    return { latest, releases: await api("releases?per_page=30"), iosBuild: previewBuild };
+    if (!withoutIos) {
+      return { latest, releases: await api("releases?per_page=30"), iosBuild: previewBuild };
+    }
   }
   if (
-    !["workflow_run", "schedule"].includes(event) ||
+    (!manual && !["workflow_run", "schedule"].includes(event)) ||
     !/^[a-f0-9]{40}$/.test(latest.target_commitish)
   ) {
     return { wait: "No eligible release." };
@@ -74,7 +77,7 @@ export async function planRelease(api, { event, tag, previewBuild }) {
     return { wait: "Waiting for the Android APK from the release commit." };
   }
   let iosBuild;
-  if (scope.includes("ios")) {
+  if (scope.includes("ios") && !(manual && withoutIos)) {
     if (upload?.state === "success") iosBuild = /^Build (\d{12})$/.exec(upload.description)?.[1];
     if (!iosBuild) return { wait: "Waiting for the iOS upload from the release commit." };
   }
@@ -119,6 +122,7 @@ if (process.argv[1] && import.meta.url === NodeURL.pathToFileURL(process.argv[1]
     event: env.GITHUB_EVENT_NAME,
     tag: env.TAG,
     previewBuild: env.PREVIEW_IOS_BUILD,
+    withoutIos: env.POST_WITHOUT_IOS === "true",
   });
   if (plan.wait) {
     console.log(plan.wait);

@@ -39,6 +39,10 @@ late publications, including Apple approval. Only a new desktop release on `main
 a post. The job considers only the latest release. Replacing assets or publishing a
 mobile build on its own does not create another announcement.
 
+To announce before Apple approves the iOS build, say in the notes that iOS is still in review
+and merge them. Then run **Fork Telegram** on `main` with the desktop tag and
+**post_without_ios**. It sends the queued post once, and the approval does not send another.
+
 ## Preview and recovery
 
 To build Linux packages for an existing release, select **linux_only** in **Fork release**
@@ -48,7 +52,8 @@ and queues no announcement. Upload only missing files to the matching release.
 
 Run **Fork Telegram** manually on `main` with the latest stable desktop tag including its
 `v`. Optionally enter an iOS build number to check Friends access. The public run summary
-shows the post and links. A manual run checks the bot's channel permissions and never sends.
+shows the post and links. Without **post_without_ios**, a manual run checks the bot's channel
+permissions and never sends.
 
 If publication stalls, check the last **Fork Telegram** run and the release commit's
 `Fork Telegram/<tag>` status. Missing notes, builds or permissions are checked again on
