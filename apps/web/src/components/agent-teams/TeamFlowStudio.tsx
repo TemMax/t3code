@@ -148,6 +148,22 @@ export interface TeamFlowStudioProps {
   readonly ownWindow?: "available" | "inside";
 }
 
+/** Lets the native window's close button close the editor the way the editor's own one does. */
+function ClosesWithWindow({
+  closeEditor,
+  canPublish,
+}: {
+  closeEditor: (options: { readonly canPublish: boolean }) => void;
+  canPublish: boolean;
+}) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the window's close button is outside React
+  useEffect(
+    () => registerTeamFlowStudioClose(() => closeEditor({ canPublish })),
+    [closeEditor, canPublish],
+  );
+  return null;
+}
+
 function downloadFile(name: string, contents: string) {
   const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
   const link = document.createElement("a");
@@ -184,11 +200,6 @@ export function TeamFlowStudio({
   const navigate = useNavigate();
   const session = useTeamFlowDraft(draftKey);
   const closeEditor = useTeamFlowStudioClose(draftKey, onClose);
-  const closesWithWindow = ownWindow === "inside";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets the native window's close button, which is outside React, close the editor the way this one does
-  useEffect(() => {
-    if (closesWithWindow) return registerTeamFlowStudioClose(closeEditor);
-  }, [closesWithWindow, closeEditor]);
   const models = useTeamFlowModels(environmentId);
   const supportedFormat = useTeamFlowFormat(environmentId);
   const capabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment
@@ -759,6 +770,9 @@ export function TeamFlowStudio({
       role="region"
       aria-label={gt`Team editor: ${{ team: session.draft.name }}`}
     >
+      {ownWindow === "inside" ? (
+        <ClosesWithWindow closeEditor={closeEditor} canPublish={readOnlyReason === undefined} />
+      ) : null}
       <header
         className={cn(
           "flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5",
