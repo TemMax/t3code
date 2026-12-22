@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { MessageSquareTextIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
@@ -22,6 +22,7 @@ import { newThreadId } from "../../lib/utils";
 import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatView from "../ChatView";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
@@ -188,11 +189,17 @@ export function TeamFlowAgentChat(props: TeamFlowAgentChatProps) {
     }
     // The draft may have been discarded while the chat started; then nothing holds the thread.
     if (getTeamFlowDraft(session.key) === undefined) return;
+    // The team may already have a chat, as one started in another window: that one is shown.
+    const started = result.value.threadId;
+    if (started !== threadId && teamId !== undefined) {
+      const kept = await findChat({ environmentId, input: { id: teamId } });
+      if (kept._tag === "Success" && kept.value !== null) projectId = kept.value.projectId;
+    }
     if (seedRequest !== undefined)
       useComposerDraftStore
         .getState()
-        .setPrompt(scopeThreadRef(environmentId, threadId), seedRequest);
-    setTeamFlowAgentChat(session.key, { threadId, projectId });
+        .setPrompt(scopeThreadRef(environmentId, started), seedRequest);
+    setTeamFlowAgentChat(session.key, { threadId: started, projectId });
   };
 
   if (chat !== undefined)
@@ -307,6 +314,7 @@ function StartedChat({
   const endChat = useAtomCommand(serverEnvironment.endTeamFlowEditorChat, {
     reportFailure: false,
   });
+  const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const watch = useAtomValue(
     serverEnvironment.teamFlowEditorWatch({ environmentId, input: { threadId: chat.threadId } }),
   );
@@ -342,11 +350,23 @@ function StartedChat({
       },
     });
   });
+  /** The team the server was last told this chat is of. */
+  const toldTeam = useRef<string | undefined>(undefined);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the draft to the server, where the chat's agent reads it
   useEffect(() => {
-    const timer = window.setTimeout(sendContext, SYNC_DELAY_MS, signature);
+    // A team the server has not heard of yet is sent at once: the editor may close right after
+    // the publish that made it, and the chat would then stay a draft's.
+    const delay = teamId !== undefined && toldTeam.current !== teamId ? 0 : SYNC_DELAY_MS;
+    const timer = window.setTimeout(
+      () => {
+        toldTeam.current = teamId;
+        sendContext();
+      },
+      delay,
+      signature,
+    );
     return () => window.clearTimeout(timer);
-  }, [sendContext, signature]);
+  }, [sendContext, signature, teamId]);
 
   const arrived = watched?.proposal;
   const showArrived = useStableCallback(() => {
@@ -380,7 +400,19 @@ function StartedChat({
     openToolDiff: openFull,
     runShellCommand: openFull,
   };
-  const ended = AsyncResult.isFailure(watch);
+  // A chat ended in another window loses its thread here while its watch goes on.
+  const [seen, setSeen] = useState(false);
+  if (shell !== null && !seen) setSeen(true);
+  const ended = AsyncResult.isFailure(watch) || (seen && shell === null);
+  const end = async () => {
+    const { threadId } = chat;
+    setTeamFlowAgentChat(session.key, null);
+    onEnded();
+    const result = await endChat({ environmentId, input: { threadId } });
+    // A server that could not end it, or an older one, still loses the thread: a team's chat
+    // whose thread is gone counts as ended.
+    if (result._tag === "Failure") void deleteThread({ environmentId, input: { threadId } });
+  };
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={gt`Editor chat`}>
@@ -399,12 +431,7 @@ function StartedChat({
               variant="ghost-muted"
               size="icon-xs"
               aria-label={gt`End this chat and delete it`}
-              onClick={() => {
-                // The server deletes the thread; an older one drops it once nothing watches it.
-                void endChat({ environmentId, input: { threadId: chat.threadId } });
-                setTeamFlowAgentChat(session.key, null);
-                onEnded();
-              }}
+              onClick={() => void end()}
             >
               <RotateCcwIcon />
             </Button>

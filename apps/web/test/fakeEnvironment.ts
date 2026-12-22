@@ -656,8 +656,11 @@ const handlers: Record<string, (input: never) => unknown> = {
   }: TeamFlowEditorStartInput) =>
     Effect.sync(() => {
       teamEditorContexts.push(context);
-      if (teamId !== undefined) teamEditorChats.set(teamId, { threadId, projectId });
-      return { threadId };
+      if (teamId === undefined) return { threadId };
+      // A team's living chat is never replaced, as on the server.
+      const live = teamEditorChats.get(teamId)?.threadId ?? null;
+      if (live === null) teamEditorChats.set(teamId, { threadId, projectId });
+      return { threadId: live ?? threadId };
     }),
   [WS_METHODS.teamFlowsEditorSync]: ({ context }: TeamFlowEditorSyncInput) =>
     Effect.sync(() => {
