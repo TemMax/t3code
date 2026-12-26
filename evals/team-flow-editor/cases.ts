@@ -1,4 +1,6 @@
-import { ProviderInstanceId, type TeamFlow, TeamFlowEditorContext } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { TeamFlow } from "@t3tools/contracts/teamFlow";
+import { TeamFlowEditorContext } from "@t3tools/contracts/teamFlowEditor";
 import * as Schema from "effect/Schema";
 import { agentOf, agentSettings, type Case } from "./grade.ts";
 

@@ -7,13 +7,12 @@ import {
   subagentDetailPreview,
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
-  type EnvironmentId,
   type OrchestrationV2Subagent,
-  type ServerProvider,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";

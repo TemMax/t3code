@@ -4,17 +4,19 @@ import { useMessages, msg, plural, part } from "gt-react";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import type { MessageResolver } from "~/i18n/messages";
 import type { ChatComposerProps } from "./ChatComposer";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type {
+  ComposerContextRecord,
+  ThreadContextRecord,
+} from "@t3tools/contracts/composerContext";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import {
-  type ComposerContextRecord,
-  type EnvironmentId,
   PROMPT_STASH_MAX_ENTRIES,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  type PreviewAnnotationPayload,
   type PromptStashAttachment,
   type PromptStashEntry as ServerPromptStashEntry,
   type PromptStashPutInput,
-  type ThreadContextRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/promptStash";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
@@ -101,6 +103,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
 import { promptStashCommands } from "../../state/promptStash";
 import { readPreparedConnection } from "../../state/session";
+import { forgetVoiceRecording, readVoiceRecording } from "../../lib/voiceRecordingStore";
 import { remainingComposerAttachmentSlots } from "./composerThreadImport";
 import { composerImageDedupKey } from "./composerAttachmentFiles";
 import {
@@ -174,7 +177,7 @@ async function downloadStashedImage(
 }
 
 const OPEN_MODAL_DIALOG_SELECTOR =
-  ':is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
+  ':is([data-slot="dialog-popup"], [data-slot="media-dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
 const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
 
 export interface QueuedMessageStashMove {
@@ -423,9 +426,20 @@ export function useComposerStash(input: {
         verifyStashedAttachmentUpload({ environmentId, attachmentId: file.attachmentId }),
       ),
     );
+    const missingFiles = filesToVerify.filter(
+      (_, index) => verifications[index]?.status === "missing",
+    );
+    // A voice recording outlives its pending upload; it restores as bytes that upload again.
+    const recoveredRecordings = await Promise.all(missingFiles.map(readVoiceRecording));
+    const recoveredFiles = new Map(
+      missingFiles.flatMap((file, index) => {
+        const recording = recoveredRecordings[index];
+        return recording ? [[file.attachmentId, recording] as const] : [];
+      }),
+    );
     const expiredAttachmentIds = new Set(
-      filesToVerify
-        .filter((_, index) => verifications[index]?.status === "missing")
+      missingFiles
+        .filter((file) => !recoveredFiles.has(file.attachmentId))
         .map((file) => file.attachmentId),
     );
 
@@ -460,6 +474,7 @@ export function useComposerStash(input: {
       sourceEnvironmentId: null,
       durable,
       expiredAttachmentIds,
+      recoveredFiles,
     });
   };
 
@@ -683,6 +698,8 @@ export function useComposerStash(input: {
       readonly sourceEnvironmentId: EnvironmentId | null;
       readonly durable: boolean;
       readonly expiredAttachmentIds: ReadonlySet<string>;
+      /** Voice recordings whose upload expired, by attachment id; their bytes upload again. */
+      readonly recoveredFiles?: ReadonlyMap<string, File>;
       /** Composer image id to the server upload it already has, so it is not uploaded again. */
       readonly uploadedImageIds?: ReadonlyMap<string, string>;
       readonly droppedFileNames?: ReadonlyArray<string>;
@@ -767,9 +784,9 @@ export function useComposerStash(input: {
           name: file.name,
           mimeType: file.mimeType,
           sizeBytes: file.sizeBytes,
-          file: null,
+          file: options.recoveredFiles?.get(file.attachmentId) ?? null,
           ...(file.source ? { source: file.source } : {}),
-          ...(expired
+          ...(expired || options.recoveredFiles?.has(file.attachmentId)
             ? {}
             : { uploadedAttachmentId: file.attachmentId, uploadEnvironmentId: environmentId }),
         };
@@ -846,6 +863,7 @@ export function useComposerStash(input: {
           });
         }
         for (const file of skippedFiles) {
+          forgetVoiceRecording(file.name);
           if (file.uploadedAttachmentId) {
             releasePersistedAttachmentUpload({
               id: file.id,
@@ -1046,6 +1064,7 @@ export function useComposerStash(input: {
     const { entry: removed, durable } = takeStashEntry(entry.id);
     if (durable && removed) {
       for (const file of removed.files ?? []) {
+        forgetVoiceRecording(file.name);
         releasePersistedAttachmentUpload({
           id: file.id,
           environmentId: file.environmentId,

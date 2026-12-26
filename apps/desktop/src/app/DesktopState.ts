@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type { DatabaseMigrationProgress } from "@t3tools/contracts";
+import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
 
@@ -38,6 +38,8 @@ export class DesktopState extends Context.Service<
     readonly quitClosedWindows: Ref.Ref<boolean>;
     // Set by DesktopUpdates.configure, which runs before the first backend start.
     readonly canInstallUpdates: Ref.Ref<boolean>;
+    /** True only while keepRunningInTray is on and a tray icon exists. */
+    readonly closeToTray: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
     readonly databaseMigrationProgress: Ref.Ref<DatabaseMigrationProgress | null>;
   }
@@ -49,6 +51,7 @@ const make = Effect.all({
   teamDraftWindows: Effect.sync(() => new Map<number, TeamDraftWindow>()),
   quitClosedWindows: Ref.make(false),
   canInstallUpdates: Ref.make(false),
+  closeToTray: Ref.make(false),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
   databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),
 });

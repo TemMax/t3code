@@ -4,7 +4,9 @@ import {
   teamFlowPickStatus,
   type TeamFlowPickStatus,
 } from "@t3tools/client-runtime/team-flows";
-import type { AgentTeam, ServerConfig, TeamFlowSummary } from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import { msg } from "gt-i18n";
 
 import { m, type MessageResolver } from "../i18n/messages.ts";

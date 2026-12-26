@@ -1,10 +1,8 @@
-import {
-  EnvironmentId,
-  type OrchestrationV2BoardCard,
-  type OrchestrationV2BoardCardStage,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2BoardCard,
+  OrchestrationV2BoardCardStage,
+} from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "vite-plus/test";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";

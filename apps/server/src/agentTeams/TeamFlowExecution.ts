@@ -2,17 +2,13 @@
  * The work a team flow step does without a thread: a text-only agent's tool-free answer, and a
  * project script a person approved. Both run only from the pinned graph's static data.
  */
-import {
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type ProjectId,
-  type TeamFlowScript,
-  type TeamFlowUsage,
-  isProviderAvailable,
-  isProviderTextGenerationCapable,
-  isRuntimeModeAbove,
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
+import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import type { TeamFlowScript, TeamFlowUsage } from "@t3tools/contracts/teamFlow";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

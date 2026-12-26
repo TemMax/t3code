@@ -1,4 +1,5 @@
-import { ProviderInstanceId, type TeamFlow } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { TeamFlow } from "@t3tools/contracts/teamFlow";
 import type { Expectation } from "./grade.ts";
 
 export interface Case extends Expectation {

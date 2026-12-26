@@ -1,4 +1,5 @@
-import { EnvironmentId, type PromptStashSummary } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PromptStashSummary } from "@t3tools/contracts/promptStash";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { PromptStashEntry } from "../promptStashStore";

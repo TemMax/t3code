@@ -8,7 +8,7 @@ import {
   type TeamFlowPosition,
   type TeamFlowProgress,
   type TeamFlowStepProgress,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { teamFlowScope } from "@t3tools/shared/teamFlowRuntime";
 import { useGT } from "gt-react";
 import {

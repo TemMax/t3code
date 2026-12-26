@@ -1,14 +1,10 @@
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { validateTeamFlow, type TeamFlow, type TeamFlowVersion } from "@t3tools/contracts/teamFlow";
 import {
   teamFlowExecutionEscalations,
-  validateTeamFlow,
-  type AgentTeam,
-  type EnvironmentId,
-  type RunId,
-  type TeamFlow,
   type TeamFlowRunEvidence,
-  type TeamFlowVersion,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlowProposal";
 import { useSyncExternalStore } from "react";
 
 import { revealTeamEditorPopout } from "../../threadPopoutStore";

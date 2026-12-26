@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useThreadActions } from "./useThreadActions";
@@ -53,7 +53,10 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ state: { location: { href: "/" }, matches: [] }, navigate: vi.fn() }),
 }));
 vi.mock("./useSettings", () => ({ useClientSettings: () => false }));
-vi.mock("../composerDraftStore", () => ({ useComposerDraftStore: () => vi.fn() }));
+vi.mock("../composerDraftStore", async (original) => ({
+  ...(await original<typeof import("../composerDraftStore")>()),
+  useComposerDraftStore: () => vi.fn(),
+}));
 vi.mock("../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn() }));
 vi.mock("../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));
 vi.mock("../localApi", () => ({ readLocalApi: () => ({ dialogs: { confirm } }) }));

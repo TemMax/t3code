@@ -1,9 +1,5 @@
-import type {
-  EnvironmentId,
-  TeamFlowRunStatus,
-  TeamFlowStepStatus,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TeamFlowRunStatus, TeamFlowStepStatus } from "@t3tools/contracts/teamFlow";
 import { part, plural, useGT, useLocale } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";

@@ -1,4 +1,4 @@
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 const REPLY_CHARACTER_LIMIT = 2_000;

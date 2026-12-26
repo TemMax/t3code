@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside a pure path helper.
 import * as NodeCrypto from "node:crypto";
 
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as Path from "effect/Path";
 
 /** Where every thread's temp folder lives. Under the state folder: servers sharing a T3 home must not sweep each other's. */

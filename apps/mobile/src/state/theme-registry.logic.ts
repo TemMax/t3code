@@ -1,4 +1,5 @@
-import { EnvironmentId, EnvironmentTheme } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentTheme } from "@t3tools/contracts/server";
 import { parseStoredTheme, publishedThemeDefinitions } from "@t3tools/shared/themeConversion";
 import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
 import * as Schema from "effect/Schema";

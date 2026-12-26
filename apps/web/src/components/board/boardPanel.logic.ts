@@ -2,13 +2,12 @@ import { mSource, msg, part, plural } from "gt-react";
 import { resolveBoardLeadKey, topicUpdatedSince } from "@t3tools/client-runtime/state/thread-board";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadGroupCandidate } from "@t3tools/client-runtime/state/thread-groups";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2BoardCard,
   OrchestrationV2BoardCardPullRequest,
   OrchestrationV2BoardTopic,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { MessageResolver } from "~/i18n/messages";
 

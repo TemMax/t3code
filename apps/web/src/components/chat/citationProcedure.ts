@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { getMessages, msg } from "gt-react";
 import type { TimelineEntry } from "../../session-logic";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
@@ -97,20 +98,6 @@ export async function loadCitedHistory(input: {
   }
 }
 
-/** Sent messages and published pages have no message id; their citations name the turn item. */
-export function isCitationSource(
-  candidate: TimelineEntry | MessagesTimelineRow,
-  messageId: string,
-): boolean {
-  if (candidate.kind === "message") return candidate.message.id === messageId;
-  return (
-    (candidate.kind === "sent-message" ||
-      candidate.kind === "html-render" ||
-      candidate.kind === "proposed-plan") &&
-    candidate.id === messageId
-  );
-}
-
 /** Where the citation stands for the rows the timeline currently shows. */
 export function resolveCitationPhase(input: {
   readonly history: CitedHistory;
@@ -119,11 +106,25 @@ export function resolveCitationPhase(input: {
   readonly rows: ReadonlyArray<MessagesTimelineRow>;
 }): CitationPhase {
   if (input.history._tag === "failed") return { _tag: "failed" };
-  const source = input.entries.find((entry) => isCitationSource(entry, input.messageId));
+  const source = input.entries.find(
+    (entry) =>
+      (entry.kind === "message" && entry.message.id === input.messageId) ||
+      ((entry.kind === "html-render" ||
+        entry.kind === "sent-message" ||
+        entry.kind === "proposed-plan") &&
+        entry.id === input.messageId),
+  );
   // The history store can hold the message a render before the entries do.
   if (!source) return { _tag: "loading" };
   if (source.kind === "message" && source.message.role !== "assistant") return { _tag: "failed" };
-  const row = input.rows.find((candidate) => isCitationSource(candidate, input.messageId));
+  const row = input.rows.find(
+    (candidate) =>
+      (candidate.kind === "message" && candidate.message.id === input.messageId) ||
+      ((candidate.kind === "html-render" ||
+        candidate.kind === "sent-message" ||
+        candidate.kind === "proposed-plan") &&
+        candidate.id === input.messageId),
+  );
   if (row) return { _tag: "ready", rowId: row.id };
   return { _tag: "expanding" };
 }

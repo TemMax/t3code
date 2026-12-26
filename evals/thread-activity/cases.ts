@@ -1,4 +1,4 @@
-import { NodeId, RunId, TurnItemId } from "@t3tools/contracts";
+import { NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   buildActivityDigest,
   emptyActivityBuffer,

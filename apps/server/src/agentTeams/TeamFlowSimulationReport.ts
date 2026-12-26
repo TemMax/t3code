@@ -1,4 +1,8 @@
-import { isTextOnlyTeamFlowAgent, type TeamFlow, type TeamFlowEdge } from "@t3tools/contracts";
+import {
+  isTextOnlyTeamFlowAgent,
+  type TeamFlow,
+  type TeamFlowEdge,
+} from "@t3tools/contracts/teamFlow";
 import {
   EMPTY_SCENARIO,
   OTHER_FIELD_VALUE,

@@ -1,4 +1,8 @@
-import { ChatWidth, SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts";
+import {
+  ChatWidth,
+  SidebarProjectGroupingMode,
+  ToolCallVisibility,
+} from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_LOCALE } from "../i18n/locales";
@@ -198,6 +202,7 @@ export const DEVICE_ONLY_MOBILE_PREFERENCES = {
   pullRequestHideTestFiles: "view state",
   pullRequestHideViewedFiles: "view state",
   pullRequestActivityVisibility: "view state",
+  pullRequestNewestFirst: "view state",
   pullRequestListFilters: "view state",
   pullRequestSavedViews: "view state",
   issueSavedViews: "view state",
@@ -215,7 +220,9 @@ export const DEVICE_ONLY_MOBILE_PREFERENCES = {
   modelFavorites: "legacy copy; model favorites live in each server's settings",
   modelMentionOptions: "remembered per device",
   connectOnboardingOptOutAccounts: "notices seen on this phone",
-  dismissedDatabaseStorageNotices: "notices seen on this phone",
+  dismissedStoreUpdate: "notices seen on this phone",
+  openedWrapped2026: "notices seen on this phone",
+  reviewPrompt: "when this phone's store last asked for a rating",
   connectDevicesSeenThrough: "notices seen on this phone",
   hostPressureDismissals: "notices seen on this phone",
   clientProfileSync: "the sync's own record for this phone",

@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { McpServer } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
 
 import { agentThreadsHarness, refusal } from "./AgentThreads.testkit.ts";
 

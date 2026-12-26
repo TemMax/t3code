@@ -1,4 +1,5 @@
-import type { EnvironmentId, PromptStashPutInput, PromptStashSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PromptStashPutInput, PromptStashSummary } from "@t3tools/contracts/promptStash";
 
 import type { PendingStashTake, PromptStashEntry } from "../promptStashStore";
 

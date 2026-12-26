@@ -1,9 +1,9 @@
-import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId, type ThreadPinScope } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadPinScope } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -17,7 +17,7 @@ import {
   readThreadShells,
   useProjects,
   useQuietThreadShells,
-  useServerConfigs,
+  useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { makeThreadFixture } from "../test-fixtures";
@@ -87,17 +87,7 @@ function mountGroup(threads: readonly EnvironmentThreadShell[], openThreadId?: s
       ? ({ kind: "none" } as never)
       : { kind: "server", threadRef: scopeThreadRef(environmentId, ThreadId.make(openThreadId)) },
   );
-  vi.mocked(useServerConfigs).mockReturnValue(
-    new Map([
-      [
-        environmentId,
-        {
-          scratchWorkspaceRoot: null,
-          shellThreadFamilies: false,
-        } as unknown as EnvironmentServerConfig,
-      ],
-    ]),
-  );
+  vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([environmentId]));
   vi.mocked(useHandleNewThread).mockReturnValue({
     activeDraftThread: null,
     activeThread: null,

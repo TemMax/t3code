@@ -1,7 +1,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { boardHasUpdates } from "@t3tools/client-runtime/state/thread-board";
 import { resolveThreadGroupFor } from "@t3tools/client-runtime/state/thread-groups";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { LayoutListIcon } from "lucide-react";

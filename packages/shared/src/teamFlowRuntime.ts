@@ -7,6 +7,10 @@ import {
   type OrchestrationV2TeamFlowInput,
   type OrchestrationV2TeamFlowRunState,
   type OrchestrationV2TeamFlowStep,
+  TEAM_FLOW_TEXT_MAX_CHARS,
+  teamFlowApprovalRequestId,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   type TeamFlow,
   type TeamFlowEdge,
   type TeamFlowEdgeUse,
@@ -16,13 +20,11 @@ import {
   type TeamFlowScript,
   type TeamFlowStepProgress,
   TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
-  TEAM_FLOW_TEXT_MAX_CHARS,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
-  teamFlowApprovalRequestId,
   teamFlowScriptApprovalQuestion,
   validateTeamFlow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 
 /** Agent turns and script runs one run may start, counted before each one. */
 const TEAM_FLOW_MAX_LAUNCHES = 128;

@@ -1,9 +1,9 @@
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type {
-  ServerProvider,
   SidebarUsageBarFocus,
   SidebarUsageBarShape,
   SidebarUsageBarStyle,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import {
   displayLimitWindows,
   type LimitAccount,

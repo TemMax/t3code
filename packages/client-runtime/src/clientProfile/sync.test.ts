@@ -1,5 +1,6 @@
-import { CLIENT_PROFILE_MAX_VALUE_BYTES } from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { CLIENT_PROFILE_MAX_VALUE_BYTES } from "@t3tools/contracts/clientProfile";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { isClientProfileBaseKey, type ClientProfileSurface } from "./keys.ts";

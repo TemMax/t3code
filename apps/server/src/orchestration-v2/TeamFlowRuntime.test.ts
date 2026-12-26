@@ -1,28 +1,26 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ThreadAgentTeamId } from "@t3tools/contracts/agentTeam";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import {
-  type ChatAttachment,
-  ChatAttachmentId,
-  CommandId,
   ComposerContextId,
-  MessageId,
   type OrchestrationMessageContext,
+} from "@t3tools/contracts/composerContext";
+import {
   type OrchestrationV2Run,
   OrchestrationV2RunJson,
   OrchestrationV2TeamFlowRunState,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
+  teamFlowApprovalRequestId,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   type TeamFlow,
-  ThreadAgentTeamId,
-  ThreadId,
   TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
-  teamFlowApprovalRequestId,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeController, Quiescence } from "@t3tools/shared/Quiescence";
 import {

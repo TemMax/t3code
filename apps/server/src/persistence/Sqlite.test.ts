@@ -23,9 +23,9 @@ import {
   migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
-import GroupBoard from "./Migrations/165_GroupBoard.ts";
-import ThreadNotes from "./Migrations/166_ThreadNotes.ts";
-import GroupParentIndex from "./Migrations/167_GroupParentIndex.ts";
+import GroupBoard from "./Migrations/186_GroupBoard.ts";
+import ThreadNotes from "./Migrations/187_ThreadNotes.ts";
+import GroupParentIndex from "./Migrations/188_GroupParentIndex.ts";
 import { databaseMigrationHead } from "./databaseMigrationHead.ts";
 import { BackupFiles, removeExpiredBackups } from "./migrationBackup.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
@@ -325,6 +325,7 @@ const layerFiles = (overrides: Partial<typeof BackupFiles.Service> = {}) =>
     canClone: () => Promise.resolve(true),
     readFreeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER),
     readCloneMetadataSpace: () => Promise.resolve(undefined),
+    cloneBlocksReads: () => Promise.resolve(false),
     clone: (source, target) => NodeFSP.copyFile(source, target).then(() => true),
     ...overrides,
   });

@@ -4,15 +4,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 type MigrationRow = { readonly id: number; readonly name: string };
 
 // Earlier fork builds recorded the fork's migrations under ids upstream took later: GroupBoard as
-// 97, 103, 116, 118, 120, 131, 134, then 136, ThreadNotes as 121, 132, 135, then 137, and
-// GroupParentIndex as 122, 133, 136, then 138. Dropping those exact pairs lets upstream's
-// migrations run; the fork's are idempotent and rerun as 165, 166 and 167.
+// 97, 103, 116, 118, 120, 131, 134, 136, then 165, ThreadNotes as 121, 132, 135, 137, then 166, and
+// GroupParentIndex as 122, 133, 136, 138, then 167. Dropping those exact pairs lets upstream's
+// migrations run; the fork's are idempotent and rerun as 186, 187 and 188.
 const SUPERSEDED_FORK_MIGRATIONS: ReadonlyArray<
   readonly [name: string, ids: ReadonlyArray<number>]
 > = [
-  ["GroupBoard", [97, 103, 116, 118, 120, 131, 134, 136]],
-  ["ThreadNotes", [121, 132, 135, 137]],
-  ["GroupParentIndex", [122, 133, 136, 138]],
+  ["GroupBoard", [97, 103, 116, 118, 120, 131, 134, 136, 165]],
+  ["ThreadNotes", [121, 132, 135, 137, 166]],
+  ["GroupParentIndex", [122, 133, 136, 138, 167]],
 ];
 
 const SUPERSEDED_FORK_MIGRATION_IDS: ReadonlyMap<string, ReadonlySet<number>> = new Map(

@@ -1,4 +1,4 @@
-import type { TeamFlow, TeamFlowProgress } from "@t3tools/contracts";
+import type { TeamFlow, TeamFlowProgress } from "@t3tools/contracts/teamFlow";
 import { part, plural, T, useGT } from "gt-react";
 import {
   CheckIcon,

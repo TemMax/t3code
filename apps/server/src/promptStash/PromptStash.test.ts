@@ -1,12 +1,12 @@
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import {
-  ComposerContextId,
   PROMPT_STASH_CONSUMED_TTL_MS,
   PROMPT_STASH_MAX_ENTRIES,
   PROMPT_STASH_MAX_ENTRY_JSON_BYTES,
   type PromptStashAttachment,
   type PromptStashEntry,
   type PromptStashError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/promptStash";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";

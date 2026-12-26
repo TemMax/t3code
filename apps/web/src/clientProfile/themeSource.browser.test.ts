@@ -138,6 +138,7 @@ describe("web theme profile source", () => {
     expect(source.read().values).not.toHaveProperty("customTheme.x");
     const onChange = vi.fn();
     using _subscription = { [Symbol.dispose]: source.subscribe(onChange) };
+    onChange.mockClear();
 
     // Another tab's write, before its storage event reaches this tab.
     localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, library);

@@ -1,6 +1,10 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-console -- A promise controller driven by client callbacks, outside an Effect runtime.
-import { CLIENT_PROFILE_MAX_KEY_LENGTH, CLIENT_PROFILE_MAX_VALUE_BYTES } from "@t3tools/contracts";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import {
+  CLIENT_PROFILE_MAX_KEY_LENGTH,
+  CLIENT_PROFILE_MAX_VALUE_BYTES,
+} from "@t3tools/contracts/clientProfile";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { clientProfileKeyName, isClientProfileBaseKey, type ClientProfileSurface } from "./keys.ts";
 import {

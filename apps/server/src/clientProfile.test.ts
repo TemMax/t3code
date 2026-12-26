@@ -2,7 +2,7 @@ import {
   CLIENT_PROFILE_MAX_VALUE_BYTES,
   ClientProfileError,
   type ClientProfileEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/clientProfile";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

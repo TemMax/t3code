@@ -1,10 +1,10 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type RunId,
-  type TeamFlowStepProgress,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { TeamFlowStepProgress } from "@t3tools/contracts/teamFlow";
 import {
   currentTeamFlowRun as sharedCurrentTeamFlowRun,
   type TeamFlowRunView as SharedTeamFlowRunView,

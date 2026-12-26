@@ -6,7 +6,7 @@ import {
   type OrchestrationV2BoardCardStage,
   type OrchestrationV2BoardCardState,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import { groupMemberWorkState } from "./GroupTurnSummary.ts";
 import type { GroupMemberQuestion } from "./ProjectionStore.ts";

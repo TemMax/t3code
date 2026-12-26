@@ -1,4 +1,4 @@
-import { TEAM_FLOW_TEXT_MAX_CHARS } from "@t3tools/contracts";
+import { TEAM_FLOW_TEXT_MAX_CHARS } from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

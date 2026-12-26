@@ -1,8 +1,6 @@
-import {
-  type EnvironmentId,
-  teamFlowExecutionEscalations,
-  validateTeamFlow,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { validateTeamFlow } from "@t3tools/contracts/teamFlow";
+import { teamFlowExecutionEscalations } from "@t3tools/contracts/teamFlowProposal";
 import { part, plural, T, useGT } from "gt-react";
 import { CheckIcon, GitCompareArrowsIcon, MinusIcon, PencilIcon, PlusIcon } from "lucide-react";
 

@@ -1,16 +1,16 @@
 import { offeredTeamSkill, teamSkillAction } from "@t3tools/client-runtime/providerSkills";
+import { ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  RunId,
   teamFlowApprovalRequestId,
-  teamFlowPick,
   type OrchestrationV2Run,
-  type ServerConfig,
-  type ServerProviderSkill,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig, ServerProviderSkill } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  teamFlowPick,
   type TeamFlowProgress,
   type TeamFlowSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { expect, it } from "vite-plus/test";
 
 import {

@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { teamFlowStepThreadName } from "@t3tools/client-runtime/team-flows";
-import type { OrchestrationV2Run, ScopedThreadRef, TeamFlow } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { TeamFlow } from "@t3tools/contracts/teamFlow";
 import { Text, View } from "nitro-ui-renderer";
 
 import { childThreadCardsAtom } from "../../state/threads.ts";

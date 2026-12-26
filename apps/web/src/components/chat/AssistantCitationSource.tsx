@@ -1,5 +1,7 @@
 import type { LegendListRef } from "@legendapp/list/react";
-import type { AssistantCitation, MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type M, useMessages, msg } from "gt-react";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
@@ -15,7 +17,7 @@ const CITATION_HIGHLIGHT_FADE_MS = 450;
 const CITATION_HIGHLIGHT_TOTAL_MS =
   1.5 * CITATION_PULSE_DURATION_MS + CITATION_HIGHLIGHT_HOLD_MS + CITATION_HIGHLIGHT_FADE_MS;
 const CITATION_HIGHLIGHT_OPACITY = "--assistant-citation-highlight-opacity";
-const CITATION_HIGHLIGHT_PEAK = 0.45;
+const CITATION_HIGHLIGHT_PEAK = 1;
 const COMMENT_HIGHLIGHT_NAME = "t3-assistant-citation-comment";
 /** The body belongs to this window. A pop-out mirrors the main window's root attributes. */
 const COMMENT_HIGHLIGHT_MARKER = "data-citation-comment-highlights";
@@ -114,13 +116,13 @@ function observeAssistantCitationSource(
     itemKey,
     request,
     list,
-    textless,
+    textInFrame,
   }: {
     root: HTMLElement;
     itemKey: string;
     request: AssistantCitationTarget;
     list: LegendListRef;
-    textless: boolean;
+    textInFrame: boolean;
   },
   m: M,
 ) {
@@ -180,7 +182,7 @@ function observeAssistantCitationSource(
     const state = list.getState();
     const index = state.indexByKey(itemKey);
     if (index === undefined || !(state.sizeAtIndex(index) > 0)) return;
-    const range = textless ? null : resolveAssistantCitationRange(root, request.citation);
+    const range = resolveAssistantCitationRange(root, request.citation);
     const rect = (range ?? root).getBoundingClientRect();
     if (rect.height <= 0 || scrollNode.clientHeight <= 0) {
       clear();
@@ -229,7 +231,7 @@ function observeAssistantCitationSource(
       ) {
         root.focus({ preventScroll: true });
       }
-      if (!range && !textless) {
+      if (!range && !textInFrame) {
         toastManager.add({
           type: "warning",
           title: m(msg("The quoted text has changed")),
@@ -363,7 +365,7 @@ export function AssistantCitationSource({
   itemKey,
   request,
   listRef,
-  textless = false,
+  textInFrame = false,
   children,
 }: {
   messageId: MessageId;
@@ -371,8 +373,8 @@ export function AssistantCitationSource({
   itemKey: string;
   request: AssistantCitationTarget | null;
   listRef: RefObject<LegendListRef | null>;
-  /** The quoted text lives outside this document, as in a published page's frame: reveal the source only. */
-  textless?: boolean;
+  /** The text sits in a sandboxed frame, where a quote can be neither found nor called changed. */
+  textInFrame?: boolean;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -382,8 +384,8 @@ export function AssistantCitationSource({
     const root = rootRef.current;
     const list = listRef.current;
     if (!root || !list || !request || request.citation.messageId !== messageId) return;
-    return observeAssistantCitationSource({ root, itemKey, request, list, textless }, m);
-  }, [itemKey, listRef, messageId, request, textless, m]);
+    return observeAssistantCitationSource({ root, itemKey, request, list, textInFrame }, m);
+  }, [itemKey, listRef, messageId, request, textInFrame, m]);
 
   return (
     <div

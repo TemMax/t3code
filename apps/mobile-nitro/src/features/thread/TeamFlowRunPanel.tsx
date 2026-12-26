@@ -1,10 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  TeamFlowRunStatus,
-  TeamFlowStepStatus,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TeamFlowRunStatus, TeamFlowStepStatus } from "@t3tools/contracts/teamFlow";
 import { msg, part as gtPart, plural } from "gt-i18n";
 import { useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";

@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isTextOnlyTeamFlowAgent,
-  type EnvironmentId,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowNode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { diffWordsWithSpace } from "diff";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";

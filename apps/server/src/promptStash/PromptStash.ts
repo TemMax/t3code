@@ -9,8 +9,8 @@ import {
   type PromptStashRemoveInput,
   type PromptStashSummary,
   type PromptStashTakeInput,
-  type ServerConfigPromptStashUpdatedPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/promptStash";
+import type { ServerConfigPromptStashUpdatedPayload } from "@t3tools/contracts/server";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

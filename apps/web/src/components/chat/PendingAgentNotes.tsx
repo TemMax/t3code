@@ -1,9 +1,6 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadNote,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadNote } from "@t3tools/contracts/orchestrationV2";
 import { useGT, part, plural } from "gt-react";
 import { BotIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 
 import { useEnvironments } from "~/state/environments";

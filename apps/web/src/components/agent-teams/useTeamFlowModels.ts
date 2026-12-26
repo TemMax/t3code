@@ -1,23 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   isTextOnlyTeamFlowAgent,
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
   TEAM_FLOW_FILE_FORMAT_VERSION,
-  ProviderDriverKind,
-  type EnvironmentId,
-  type ModelSelection,
   type TeamFlow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 
 import { agentTeamModelProblem } from "../../agentTeams";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
-import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 
 /** Providers whose models can run a text-only agent: they can answer without tools. */
 export const TEAM_FLOW_EDITOR_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
@@ -52,6 +53,7 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const managedPolicy = useManagedPolicy(environmentId);
   const entries = providerInstanceEntriesFor(providers, settings, null);
   const describe = (selection: ModelSelection) => {
     const options = getCustomModelOptionsByInstance(
@@ -87,7 +89,8 @@ export function useTeamFlowModels(environmentId: EnvironmentId) {
   const unavailableAgents = (graph: TeamFlow) =>
     graph.agents.filter((agent) => describe(agent.modelSelection).unavailable);
   /** A model to start a new agent on; the person can change it before anything runs. */
-  const defaultModel = () => scheduledTaskDefaultModel(settings, null, entries);
+  const defaultModel = () =>
+    scheduledTaskDefaultModel({ settings, providers, managedPolicy }, null);
   /** The ready model a file's hint names, for the person to confirm or change on import. */
   const matchHint = (model: string): ModelSelection | null => {
     for (const entry of entries) {

@@ -1,12 +1,12 @@
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   DEFAULT_CLIENT_SETTINGS,
-  type ServerProvider,
   type SidebarUsageBarAlignment,
   type SidebarUsageBarShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import {
   collectLimitAccounts,
   collectLimitPools,
@@ -32,7 +32,7 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { environmentPresentations } from "../../state/presentation";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
@@ -405,7 +405,7 @@ function UsageCard({
       })}
       <div className="flex items-center gap-1 border-t pt-2 text-2xs text-muted-foreground">
         {checkedAt ? (
-          <span>{gt`Updated ${{ time: formatRelativeTimeLabel(checkedAt, now, m) }}`}</span>
+          <span>{gt`Updated ${{ time: formatRelativeTimeLabel(checkedAt, m, now) }}`}</span>
         ) : null}
         <Button
           variant="ghost"

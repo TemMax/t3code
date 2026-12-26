@@ -1,18 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  type AgentTeam,
-  MessageId,
-  type ModelSelection,
-  NodeId,
-  ProviderInstanceId,
-  type RuntimeMode,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import { MessageId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
-import { type McpSchema, McpServer } from "effect/ai";
+import type * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { projectThreadProjectionForWire } from "../orchestration-v2/WireProjection.ts";
 import { agentThreadsHarness, modelSelection, refusal } from "./AgentThreads.testkit.ts";

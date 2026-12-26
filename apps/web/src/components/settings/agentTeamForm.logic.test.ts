@@ -1,11 +1,7 @@
-import {
-  type AgentTeam,
-  MAX_AGENT_TEAMS,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ServerProvider,
-  validateTeamFlow,
-} from "@t3tools/contracts";
+import { type AgentTeam, MAX_AGENT_TEAMS } from "@t3tools/contracts/agentTeam";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerProvider } from "@t3tools/contracts/server";
+import { validateTeamFlow } from "@t3tools/contracts/teamFlow";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import { mSource } from "gt-react";

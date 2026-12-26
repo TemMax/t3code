@@ -1,8 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
-import type { AgentTeam, EnvironmentId, TeamFlowSummary } from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useGT, useMessages } from "gt-react";
 import { useContext } from "react";
 

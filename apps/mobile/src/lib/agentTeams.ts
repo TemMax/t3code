@@ -4,13 +4,11 @@ import {
   teamFlowPickStatus,
   type TeamFlowPickStatus,
 } from "@t3tools/client-runtime/team-flows";
-import type {
-  AgentTeam,
-  ModelSelection,
-  ProjectId,
-  ServerConfig,
-  TeamFlowSummary,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";

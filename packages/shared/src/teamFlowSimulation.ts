@@ -1,15 +1,16 @@
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2TeamFlowInput,
+  OrchestrationV2TeamFlowStep,
+} from "@t3tools/contracts/orchestrationV2";
 import {
-  RunId,
-  ThreadId,
   validateTeamFlow,
-  type OrchestrationV2TeamFlowInput,
-  type OrchestrationV2TeamFlowStep,
   type TeamFlow,
   type TeamFlowEdge,
   type TeamFlowIssue,
   type TeamFlowNode,
   type TeamFlowProgress,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { opensWithSlashCommand } from "./composerTrigger.ts";
 import {
   applyTeamFlowInput,

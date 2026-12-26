@@ -1,4 +1,4 @@
-import type { TeamFlowIssue } from "@t3tools/contracts";
+import type { TeamFlowIssue } from "@t3tools/contracts/teamFlow";
 import { useGT } from "gt-react";
 
 import type { PlacementProblem } from "./teamFlowEditor.logic";

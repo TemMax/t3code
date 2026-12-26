@@ -1,5 +1,5 @@
-import type { OrchestrationV2ThreadNote } from "@t3tools/contracts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadNote } from "@t3tools/contracts/orchestrationV2";
 import { expect, it } from "vite-plus/test";
 
 import { presentPendingAgentNotes } from "./pendingAgentNotes.logic";

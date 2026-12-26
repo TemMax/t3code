@@ -1,13 +1,12 @@
 import { Button } from "../../components/ui/Button";
-import {
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  isTeamFlowApprovalRequestId,
-  type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isTeamFlowApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+} from "@t3tools/contracts/providerPolicy";
 import {
   type ApprovalTextPart,
   approvalTextParts,
@@ -98,14 +97,13 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
-      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-        {script !== undefined ? (
-          gt`Team script needs your approval`
-        ) : teamFlow ? (
-          <T>Team step needs your decision</T>
-        ) : (
-          <T>Approval needed</T>
-        )}
+      <Text className="font-t3-bold text-2xs tracking-[1.1px] text-foreground-secondary">
+        {(script !== undefined
+          ? gt`Team script needs your approval`
+          : teamFlow
+            ? gt`Team step needs your decision`
+            : gt`Approval needed`
+        ).toUpperCase()}
       </Text>
       <Text className="font-t3-bold text-lg text-foreground">
         {pushHooks

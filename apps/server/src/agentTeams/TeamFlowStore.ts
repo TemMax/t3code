@@ -1,5 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- one-shot hash for a deterministic file name
 import * as NodeCrypto from "node:crypto";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   MAX_TEAM_FLOW_JSON_BYTES,
   MAX_TEAM_FLOW_VERSIONS,
@@ -7,21 +10,18 @@ import {
   TEAM_FLOW_FILE_FORMAT_VERSION,
   TeamFlowError,
   TeamFlowVersion,
-  ThreadId,
-  isManagedSettingPath,
   teamFlowFormatVersion,
   teamFlowLeadModel,
   teamFlowPick,
   teamFlowReadableAt,
   validateTeamFlow,
-  type ModelSelection,
   type TeamFlowCatalogEvent,
   type TeamFlowHistoryResult,
   type TeamFlowPublishInput,
   type TeamFlowPublishResult,
   type TeamFlowSummary,
   type TeamFlowVersionInfo,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

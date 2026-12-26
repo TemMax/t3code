@@ -107,7 +107,7 @@ jobs:
           # Upstream cross-builds Windows on Linux, which skips the server compile cache. Native
           # Windows runners generate it, one file per server chunk (243 on Linux in v0.1.17), so
           # the fork needs room above upstream's limit.
-          sed -i.bak "s/^export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;/export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 400;/" scripts/build-desktop-artifact.ts
+          sed -i.bak "s/^export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = [0-9]*;/export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 400;/" scripts/build-desktop-artifact.ts
           rm scripts/build-desktop-artifact.ts.bak
           grep -q "^export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 400;" scripts/build-desktop-artifact.ts
 

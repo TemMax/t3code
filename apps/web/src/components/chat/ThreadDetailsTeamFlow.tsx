@@ -1,14 +1,11 @@
-import {
-  AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
-  CommandId,
-  type EnvironmentId,
-  type TeamFlow,
-  type TeamFlowRunStatus,
-  type TeamFlowStepProgress,
-  teamFlowRunEvidence,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  TeamFlow,
+  TeamFlowRunStatus,
+  TeamFlowStepProgress,
+} from "@t3tools/contracts/teamFlow";
+import { teamFlowRunEvidence } from "@t3tools/contracts/teamFlowProposal";
 import {
   teamFlowAttemptUsage,
   teamFlowAttemptWork,

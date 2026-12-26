@@ -7,6 +7,7 @@
     "mcp-tool-use:trim-capture": "node mcp-tool-use/trim-capture.ts",
     "mcp-tool-use:regrade": "node mcp-tool-use/regrade.ts",
     "mcp-tool-use:compare": "node mcp-tool-use/compare-arms.ts",
+    "thread-search": "node thread-search/run.ts",
     "thread-titles": "node --env-file-if-exists=../.env thread-titles/run.ts",
     "pr-content": "node --env-file-if-exists=../.env pr-content/run.ts",
     "prompt-suggestions": "node prompt-suggestions/run.ts",
@@ -15,8 +16,7 @@
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
     "team-flow-steps": "node --env-file-if-exists=../.env team-flow-steps/run.ts",
     "team-flow-editor": "node --env-file-if-exists=../.env team-flow-editor/run.ts",
-    "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
-    "test": "vp test run --config ../vite.config.ts --dir ."
+    "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

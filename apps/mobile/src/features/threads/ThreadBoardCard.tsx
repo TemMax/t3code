@@ -1,8 +1,8 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2BoardCard,
   OrchestrationV2BoardTopic,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, View } from "react-native";
@@ -21,7 +21,7 @@ import {
   presentBoardCardState,
   presentBoardTopic,
 } from "./threadBoardPresentation";
-import type { ThreadListStatus } from "./threadList";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-list";
 
 const BRIEF_CLAMP_THRESHOLD = 140;
 

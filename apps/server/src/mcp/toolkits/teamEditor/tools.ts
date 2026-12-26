@@ -1,8 +1,11 @@
-import { OrchestratorMcpFailure, TEAM_FLOW_PROPOSAL_LIMITS } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { TEAM_FLOW_PROPOSAL_LIMITS } from "@t3tools/contracts/teamFlowProposal";
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as TeamFlowEditor from "../../../agentTeams/TeamFlowEditor.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";

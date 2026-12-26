@@ -9,7 +9,7 @@ import {
   teamFlowScriptApproval,
   type TeamFlowScriptApproval,
 } from "@t3tools/client-runtime/team-flows";
-import { isTeamFlowApprovalRequestId } from "@t3tools/contracts";
+import { isTeamFlowApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
 import { msg, part as gtPart, plural, T, useGT, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";

@@ -14,15 +14,15 @@ import type {
   AcpSubagentModelsInput,
   AcpSubagentModelsResult,
   AcpSubagentPool,
-  EnvironmentId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/acpRegistry";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useState } from "react";
-import { View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { GroupedSection } from "../../ui/Grouped.tsx";
 import { ActionRow, ChoiceRow, TextBlock, ToggleRow } from "./controls.tsx";
 
 type Loaded = {
@@ -80,14 +80,16 @@ export function SubagentModels(props: {
 
   if (!open) {
     return (
-      <ActionRow
-        icon="brain"
-        title={`${labels.settings}: ${labels.configure}`}
-        onPress={() => {
-          setOpen(true);
-          void request();
-        }}
-      />
+      <GroupedSection title={labels.settings}>
+        <ActionRow
+          icon="brain"
+          title={labels.configure}
+          onPress={() => {
+            setOpen(true);
+            void request();
+          }}
+        />
+      </GroupedSection>
     );
   }
   const failure = error === null ? null : <TextBlock lines={[error]} tone="danger" />;
@@ -106,11 +108,11 @@ export function SubagentModels(props: {
   );
   if (loaded === null) {
     return (
-      <View>
+      <GroupedSection title={labels.settings}>
         {failure}
         {reload}
         {cancelRow}
-      </View>
+      </GroupedSection>
     );
   }
 
@@ -119,8 +121,7 @@ export function SubagentModels(props: {
   const setDraft = (pool: AcpSubagentPool) => setLoaded({ ...loaded, draft: pool });
   const nameOf = (id: string) => data.models.find((model) => model.id === id)?.name || id;
   return (
-    <View>
-      <TextBlock title={labels.settings} lines={[labels.scope]} />
+    <GroupedSection title={labels.settings} footer={labels.scope}>
       {autoCompactPercent === undefined ? null : (
         <>
           <TextBlock title={labels.autoCompact} lines={[labels.autoCompactHint]} />
@@ -214,6 +215,6 @@ export function SubagentModels(props: {
       />
       {error === null ? null : reload}
       {cancelRow}
-    </View>
+    </GroupedSection>
   );
 }

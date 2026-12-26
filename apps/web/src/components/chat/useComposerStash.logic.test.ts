@@ -1,5 +1,6 @@
 import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
-import { EnvironmentId, type PromptStashSummary } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PromptStashSummary } from "@t3tools/contracts/promptStash";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { StashMenuItem } from "../../promptStash/promptStashSync.logic";

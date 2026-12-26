@@ -3,20 +3,24 @@ import {
   AGENT_TEAM_SOLO,
   type AgentTeam,
   type AgentTeamMember,
+  type OrchestratorMcpTaskRole,
+} from "@t3tools/contracts/agentTeam";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   isOrchestrationV2WorkActive,
-  type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpFailure,
   type OrchestratorMcpTarget,
-  type OrchestratorMcpTaskRole,
-  type RunId,
-  type RuntimeMode,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
@@ -99,7 +103,7 @@ type ContinuationMessage = Pick<
   "creationSource" | "delegatedCompletion" | "notification"
 >;
 
-const followedRunId = (run: Continuation, message: ContinuationMessage) =>
+export const followedRunId = (run: Continuation, message: ContinuationMessage) =>
   run.restartContinuationOfRunId ??
   run.usageLimitContinuationOfRunId ??
   run.manualContinuationOfRunId ??

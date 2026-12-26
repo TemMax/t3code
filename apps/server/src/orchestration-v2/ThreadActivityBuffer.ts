@@ -1,12 +1,10 @@
+import type { NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  NodeId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadActivitySummary,
   OrchestrationV2TurnItem,
-  RunId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 const FIRST_MIN_SIGNALS = 3;
 const FIRST_DELAY_MS = 8_000;

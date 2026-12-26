@@ -1,4 +1,4 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createJSONStorage } from "zustand/middleware";
 import { describe, expect, it } from "vite-plus/test";
 
