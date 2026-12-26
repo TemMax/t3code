@@ -1,6 +1,5 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
-import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
 // only Codex carries this line.
@@ -158,7 +157,11 @@ const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
 const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
-const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
+/** Lines that transcripts from before the removal of `t3_feedback` still carry. */
+const FEEDBACK_LINES = [
+  "Use `t3_feedback` only when the user asks you to send T3 feedback.",
+  "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use T3 Code, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about T3 Code, never the user's code or other tools.",
+];
 
 /** Skips an optional `open...close` section; indexOf keeps the scan linear. */
 const skipSection = (text: string, open: string, close: string): string | null => {

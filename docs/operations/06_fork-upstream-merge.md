@@ -23,6 +23,14 @@ runs the guards that need a decision when upstream adds something:
   ([keys](../../packages/client-runtime/src/clientProfile/keys.ts),
   [phone](../../apps/mobile/src/state/client-profile.logic.ts)). Settings already in either list
   are decided and need nothing.
+- **Telemetry that came back** fails [`fork-no-telemetry.test.ts`](../../scripts/fork-no-telemetry.test.ts).
+  The fork sends none: keep files it deleted deleted, and drop upstream's new events from the
+  files it kept ([why](../internals/08_product-analytics.md)). The test knows only today's
+  senders, so also read the upstream diff for new outside hosts and reporting SDKs:
+
+  ```sh
+  git diff <previous tag> <upstream tag> -- apps packages | grep -E '^\+.*(https://|telemetry|analytics)'
+  ```
 
 Browser tests (`*.browser.test.*`) need Playwright's Chromium installed locally.
 

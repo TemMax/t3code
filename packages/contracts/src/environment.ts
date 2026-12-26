@@ -275,8 +275,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
-  /** Honors the `agentFeedback` setting; older servers drop it, so hide its switch where absent. */
-  agentFeedback: Schema.optionalKey(Schema.Boolean),
   /** Keeps `agentTeams` in settings and a thread's `agentTeamId`; older servers drop both. */
   agentTeams: Schema.optionalKey(Schema.Boolean),
   /** Keeps a team's `strategySkill` and its members' `useWhen`; older servers drop both on save. */
@@ -300,8 +298,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   teamFlowMigration: Schema.optionalKey(Schema.Boolean),
   /** Serves `teamFlows.editor*`: the team editor's chat is a thread. Where absent, it has no chat. */
   teamFlowEditorChat: Schema.optionalKey(Schema.Boolean),
-  /** Honors the saved `telemetryTier` and serves `server.setTelemetryTier`. */
-  telemetryTiers: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */

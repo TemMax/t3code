@@ -34,7 +34,6 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import * as ToolFailures from "../../ToolFailures.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as GitManager from "../../../git/GitManager.ts";
@@ -157,17 +156,6 @@ export class PullRequestGuideFailedError extends Schema.TaggedError<PullRequestG
   }
 }
 
-/** The codes analytics reports for a host's refusal, by the reason the forge layer gave. */
-const FORGE_FAILURE_CODES = {
-  "missing-tool": "PullRequestForgeToolMissing",
-  unauthenticated: "PullRequestForgeUnauthenticated",
-  forbidden: "PullRequestForgeForbidden",
-  "rate-limited": "PullRequestForgeRateLimited",
-  "not-found": "PullRequestForgeNotFound",
-  unreachable: "PullRequestForgeUnreachable",
-  invalid: "PullRequestForgeInvalid",
-} as const satisfies Record<SourceControlFailureReason, string>;
-
 /** Why a call failed on this machine, not at the host: from this toolkit, GitManager, or Git. */
 export const PullRequestLocalFailure = Schema.Union([
   Schema.Literals([
@@ -185,45 +173,6 @@ export const PullRequestLocalFailure = Schema.Union([
 ]);
 export type PullRequestLocalFailure = typeof PullRequestLocalFailure.Type;
 
-/** The codes analytics reports for a call that failed on this machine rather than at the host. */
-const LOCAL_FAILURE_CODES = {
-  "project-unreadable": "PullRequestProjectUnreadable",
-  "several-repositories": "PullRequestSeveralRepositories",
-  "unknown-host": "PullRequestUnknownHost",
-  "push-hooks-declined": "PullRequestPushHooksDeclined",
-  "push-hooks-unconfirmed": "PullRequestPushHooksUnconfirmed",
-  "push-hooks-changing": "PullRequestPushHooksChanging",
-  "push-hooks-unapproved": "PullRequestPushHooksUnapproved",
-  "git-failed": "PullRequestGitFailed",
-  "branch-missing": "PullRequestBranchMissing",
-  "branch-not-checked-out": "PullRequestBranchNotCheckedOut",
-  "worktree-stale": "PullRequestWorktreeStale",
-  "head-moved": "PullRequestHeadMoved",
-  "detached-head": "PullRequestDetachedHead",
-  "head-is-base": "PullRequestHeadIsBase",
-  "not-pushed": "PullRequestNotPushed",
-  "unpushed-commits": "PullRequestUnpushedCommits",
-  "push-failed": "PullRequestPushFailed",
-  "upstream-not-recorded": "PullRequestUpstreamNotRecorded",
-  "push-hooks-unreadable": "PullRequestPushHooksUnreadable",
-  "private-unsupported": "PullRequestPrivateUnsupported",
-  "body-not-written": "PullRequestBodyNotWritten",
-  authentication_failed: "PullRequestGitAuthenticationFailed",
-  branch_already_exists: "PullRequestGitBranchAlreadyExists",
-  branch_checked_out_in_worktree: "PullRequestGitBranchCheckedOutInWorktree",
-  config_locked: "PullRequestGitConfigLocked",
-  host_key_unverified: "PullRequestGitHostKeyUnverified",
-  not_a_repository: "PullRequestGitNotARepository",
-  path_already_exists: "PullRequestGitPathAlreadyExists",
-  push_hook_failed: "PullRequestGitPushHookFailed",
-  push_rejected_by_remote: "PullRequestGitPushRejectedByRemote",
-  push_rejected_non_fast_forward: "PullRequestGitPushRejectedNonFastForward",
-  ref_name_conflict: "PullRequestGitRefNameConflict",
-  ref_not_found: "PullRequestGitRefNotFound",
-  remote_unreachable: "PullRequestGitRemoteUnreachable",
-  tag_would_be_clobbered: "PullRequestGitTagWouldBeClobbered",
-} as const satisfies Record<PullRequestLocalFailure, string>;
-
 export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeError>()(
   "PullRequestForgeError",
   {
@@ -235,11 +184,6 @@ export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeEr
 ) {
   override get message(): string {
     return this.detail ?? "Could not read this thread's project.";
-  }
-
-  get [ToolFailures.FailureCode](): string {
-    if (this.reason !== undefined) return FORGE_FAILURE_CODES[this.reason];
-    return this.local === undefined ? this._tag : LOCAL_FAILURE_CODES[this.local];
   }
 }
 

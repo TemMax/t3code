@@ -198,7 +198,7 @@ export function expandServerConfigStreamEvent(
     }
     case "settingsPatched": {
       if (currentConfig === undefined) return event;
-      const { set, reset, ...telemetryStatus } = event.payload;
+      const { set, reset } = event.payload;
       return {
         version: 1,
         type: "settingsUpdated",
@@ -207,7 +207,6 @@ export function expandServerConfigStreamEvent(
             set,
             ...(reset === undefined ? {} : { reset }),
           }),
-          ...telemetryStatus,
         },
       };
     }
@@ -289,20 +288,12 @@ export function applyServerConfigProjection(
       });
     case "settingsUpdated":
       return Option.map(current, (projection) => {
-        const { telemetry, relayTracingAllowed } = event.payload;
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);
-        // A host sends its telemetry status with the push when the status changed.
-        const observability = reuseUnchanged(projection.config.observability, {
-          ...projection.config.observability,
-          ...(telemetry === undefined ? {} : { telemetry }),
-          ...(relayTracingAllowed === undefined ? {} : { relayTracingAllowed }),
-        });
         return {
           config:
-            settings === projection.config.settings &&
-            observability === projection.config.observability
+            settings === projection.config.settings
               ? projection.config
-              : { ...projection.config, settings, observability },
+              : { ...projection.config, settings },
           latestEvent: event,
           source: "live",
         };

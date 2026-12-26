@@ -59,6 +59,8 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
             mcpGatewayEnabled: { value: false, locked: true },
             // Removed since; locked off, it carries over as a locked empty list.
             simlockDeviceHostsEnabled: { value: false, locked: true },
+            // Removed since with nothing to carry over.
+            "agentFeedback.mode": { value: "off", locked: true },
           },
         }),
       );
@@ -142,7 +144,6 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
       });
       assert.equal(ManagedPolicy.deniedBy(policy, "webhookTasks"), "Example Corp");
       assert.equal(ManagedPolicy.deniedBy(policy, "previewTunnel"), "Example Corp");
-      assert.isUndefined(ManagedPolicy.deniedBy(policy, "telemetry"));
     }),
   );
 

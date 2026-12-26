@@ -15,7 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { modelIdCandidates } from "../telemetry/ProviderDimensions.ts";
+import { modelIdCandidates } from "../provider/vendorModelNames.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import { resolveModelAliases } from "../usage/usageAggregation.ts";
 import { lookupRate, type RateTable } from "../usage/usagePricing.ts";

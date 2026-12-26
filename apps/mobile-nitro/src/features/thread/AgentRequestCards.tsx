@@ -1,15 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  feedbackCardPreview,
-  feedbackConversationHint,
-  feedbackPreviewFields,
-  feedbackRequestDisplay,
-  feedbackRequestFailureMessage,
-  type FeedbackRequestItem,
-  feedbackTraceLines,
-  feedbackTraceSummary,
-} from "@t3tools/client-runtime/feedback-request";
-import {
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -30,13 +20,11 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
-  isFeedbackRequestActivityGroup,
   isHandoffRequestActivityGroup,
   isLinkRequestActivityGroup,
   isSecretRequestActivityGroup,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import type { AgentFeedbackPreview } from "@t3tools/contracts/agentFeedback";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
@@ -59,30 +47,21 @@ import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
-import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, confirmAlert, promptSecrets } from "../../ui/uikit.ts";
 import { HandoffRequestCard } from "./HandoffRequestCard.tsx";
 import { LinkRequestCard } from "./LinkRequestCard.tsx";
-import {
-  Card,
-  RequestError,
-  RequestField,
-  RequestNote,
-  RequestOutcome,
-  RequestTitle,
-} from "./RequestCards.tsx";
+import { Card, RequestError, RequestField, RequestOutcome, RequestTitle } from "./RequestCards.tsx";
 
 type ActivityGroup = Extract<ThreadFeedEntry, { type: "activity-group" }>;
 
 /** The feed entries apps/mobile draws as an agent's request card instead of work rows. */
 export const isAgentRequestActivityGroup = (entry: ActivityGroup) =>
   isSecretRequestActivityGroup(entry) ||
-  isFeedbackRequestActivityGroup(entry) ||
   isHandoffRequestActivityGroup(entry) ||
   isLinkRequestActivityGroup(entry);
 
-/** apps/mobile's SecretRequestCard, FeedbackRequestCard, HandoffRequestCard and LinkRequestCard. */
+/** apps/mobile's SecretRequestCard, HandoffRequestCard and LinkRequestCard. */
 export function AgentRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
@@ -91,8 +70,6 @@ export function AgentRequestCard(props: {
   const content =
     projectedItem.item.type === "secret_request" ? (
       <SecretRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
-    ) : projectedItem.item.type === "feedback_request" ? (
-      <FeedbackRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "handoff_request" ? (
       <HandoffRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "link_request" ? (
@@ -422,183 +399,5 @@ function PendingSecretRequest(props: {
         />
       </View>
     </Card>
-  );
-}
-
-const FEEDBACK_TITLE = msg("Feedback for the T3 team");
-
-function FeedbackRequestCard(props: {
-  readonly environmentId: EnvironmentId;
-  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
-}) {
-  const m = useMessages();
-  const { item, visibility } = props.projectedItem;
-  const [open, setOpen] = useState(false);
-  if (item.type !== "feedback_request") return null;
-  const display = feedbackRequestDisplay(item, visibility, m);
-  if (display.kind === "pending") {
-    return <PendingFeedbackRequest environmentId={props.environmentId} item={item} />;
-  }
-  return (
-    <View layout={{ gap: 8 }}>
-      <RequestOutcome
-        icon={
-          display.kind === "pending-elsewhere"
-            ? "lock"
-            : display.outcome === "sent"
-              ? "checkmark"
-              : "minus"
-        }
-        label={`${m(FEEDBACK_TITLE)} · ${display.label}`}
-        onPress={() => setOpen((value) => !value)}
-      />
-      {open ? (
-        <View layout={{ paddingLeft: 4, paddingRight: 4 }}>
-          <FeedbackPreview preview={item.preview} />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function PendingFeedbackRequest(props: {
-  readonly environmentId: EnvironmentId;
-  readonly item: FeedbackRequestItem;
-}) {
-  const theme = useTheme();
-  const m = useMessages();
-  const canAnswer = useAtomValue(
-    serverEnvironment.answerFeedbackRequest.permissionAtom(props.environmentId),
-  );
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [includeConversation, setIncludeConversation] = useState(false);
-  // Two taps can land before a re-render; this guard is synchronous.
-  const inFlight = useRef(false);
-  const disabled = submitting || !canAnswer;
-
-  const send = async (reply: "send" | "decline") => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setSubmitting(true);
-    setError(null);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.answerFeedbackRequest,
-      {
-        environmentId: props.environmentId,
-        input: {
-          threadId: props.item.threadId,
-          turnItemId: props.item.id,
-          answer: reply,
-          includeConversation,
-        },
-      },
-      { reportFailure: false },
-    ).finally(() => {
-      inFlight.current = false;
-      setSubmitting(false);
-    });
-    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    setError(feedbackRequestFailureMessage(squashAtomCommandFailure(result), mNow));
-  };
-
-  return (
-    <Card>
-      <View layout={{ gap: 4 }}>
-        <Text fontSize={16} fontWeight="bold" color={theme.foreground}>
-          {m(msg("Send this report to the T3 team?"))}
-        </Text>
-        <RequestNote>
-          {m(
-            msg(
-              "This is everything that leaves your machine. Nothing is sent unless you tap Send.",
-            ),
-          )}
-        </RequestNote>
-      </View>
-      {props.item.conversationTrace !== undefined ? (
-        <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={14} color={theme.foreground}>
-              {m(msg("Include the conversation"))}
-            </Text>
-            <RequestNote>{feedbackConversationHint(props.item.conversationTrace, m)}</RequestNote>
-          </View>
-          <Switch
-            value={includeConversation}
-            disabled={disabled}
-            accessibilityTitle={m(msg("Include the conversation"))}
-            onChange={setIncludeConversation}
-          />
-        </View>
-      ) : null}
-      <FeedbackPreview preview={feedbackCardPreview(props.item, includeConversation)} />
-      {error !== null ? (
-        <RequestError message={error} />
-      ) : !canAnswer ? (
-        <RequestNote>
-          {m(msg("Only someone who can run agents on this machine can send or decline it."))}
-        </RequestNote>
-      ) : null}
-      <Button
-        label={m(msg("Send"))}
-        tone="primary"
-        fullWidth
-        disabled={disabled}
-        onPress={() => void send("send")}
-      />
-      <Button
-        label={m(msg("Don't send"))}
-        tone="text"
-        fullWidth
-        disabled={disabled}
-        onPress={() => void send("decline")}
-      />
-    </Card>
-  );
-}
-
-function FeedbackPreview(props: { readonly preview: AgentFeedbackPreview }) {
-  const theme = useTheme();
-  const m = useMessages();
-  const { preview } = props;
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  return (
-    <View layout={{ gap: 8 }}>
-      {feedbackPreviewFields(preview, m).map((field) => (
-        <View key={field.label} layout={{ gap: 2 }}>
-          <Text fontSize={12} color={theme.muted}>
-            {field.label}
-          </Text>
-          <Text fontSize={14} lineHeight={20} color={theme.foreground}>
-            {field.value}
-          </Text>
-        </View>
-      ))}
-      {preview.trace !== null ? (
-        <View layout={{ gap: 4 }}>
-          <Pressable onPress={() => setOutlineOpen((value) => !value)}>
-            <Text fontSize={12} color={theme.muted}>
-              {`${feedbackTraceSummary(preview.trace, m)} · ${outlineOpen ? m(msg("Hide")) : m(msg("Show"))}`}
-            </Text>
-          </Pressable>
-          {outlineOpen
-            ? feedbackTraceLines(preview.trace, m).map((entry) => (
-                <View key={entry.key} layout={{ gap: 2 }}>
-                  <Text fontSize={12} color={theme.muted}>
-                    {entry.line}
-                  </Text>
-                  {entry.text !== undefined ? (
-                    <Text fontSize={12} color={theme.foreground}>
-                      {entry.text}
-                    </Text>
-                  ) : null}
-                </View>
-              ))
-            : null}
-        </View>
-      ) : null}
-    </View>
   );
 }

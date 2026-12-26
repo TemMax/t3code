@@ -36,7 +36,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections, type SettingsSearchRow } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
 
 export function SettingsRouteScreen() {
@@ -352,16 +352,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       rows: [
-        {
-          ...serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Maintenance`),
-          terms:
-            selectedProjectKey === null &&
-            selectedTargets.some(
-              (target) => target.serverConfig.environment.capabilities.agentFeedback,
-            )
-              ? [msg({ context: "settings search keyword" })`agent feedback`]
-              : [],
-        },
+        serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Maintenance`),
         page("SettingsLabs", "flask", gt`Labs`),
         page("SettingsAbout", "info.circle", gt`About`),
         page("SettingsArchive", "archivebox", gt`Archive`),

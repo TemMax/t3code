@@ -41,7 +41,6 @@
   "src/device/DeviceService.test.ts": 0.5,
   "src/device/sshDeviceScript.test.ts": 0.6,
   "src/entrypoint.test.ts": 3.1,
-  "src/feedback/FeedbackService.test.ts": 3.1,
   "src/git/GitManager.test.ts": 135,
   "src/guest/GuestShareService.test.ts": 9,
   "src/mcp/McpClientOAuth.test.ts": 0.7,

@@ -133,9 +133,6 @@ export const DEVICE_ONLY_CLIENT_SETTINGS = {
   readAloud: "names a server and a voice installed on this device",
   broadcastMode: "hiding private details for a screen share is about this screen",
   keepRunningInTray: "keeps this computer's own server reachable after its window closes",
-  telemetryTier:
-    "each device's own privacy choice, which T3 Code applies to hosts by its own rules",
-  telemetryTierUpdatedAt: "the time of this device's telemetry choice",
   labsWarningAccepted: "each install shows its own Labs warning",
   onboardingCompletedAt: "onboarding is per install",
   githubStarPromptDismissed: "the server already keeps it",
