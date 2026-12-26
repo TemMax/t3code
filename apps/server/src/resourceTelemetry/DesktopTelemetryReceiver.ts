@@ -279,8 +279,6 @@ export function makeApplyDesktopShellEnvironmentSnapshot(
         ),
       );
     }
-    // Only the user's own login shell rules out a profile opt-out. A cache or a fallback cannot.
-    if (message.profileKnown) delete environment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING;
   });
 }
 

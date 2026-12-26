@@ -43,7 +43,6 @@ import {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import type { ServerProviderAuth } from "@t3tools/contracts/server";
-import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -677,7 +676,6 @@ export interface ProviderAdapterEnsureThreadInput {
 }
 
 export interface ProviderAdapterTurnInput {
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -1085,7 +1083,7 @@ export interface ProviderAdapterSessionRuntime {
       readonly matched: ReadonlyArray<string>;
       /**
        * Why nothing matched. `foreground_subagent`: the tasks run and were marked, but stop when the
-       * subagent that owns them ends its turn, so they cannot wake it. The others are for analytics:
+       * subagent that owns them ends its turn, so they cannot wake it. The others say
        * whether this session ever listed one of the ids.
        */
       readonly unmatchedKind?: "finished" | "never_listed" | "foreground_subagent";

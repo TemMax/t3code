@@ -42,8 +42,6 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
-import * as Feedback from "../feedback/FeedbackService.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ServerHttp from "../http.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -72,8 +70,6 @@ import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
-import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
-import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1353,135 +1349,6 @@ it.effect("gives outside clients an upload URL on the origin their request reach
 
       const proxied = yield* prepareUpload({ "x-forwarded-proto": "https" });
       expect(new URL(proxied.uploadUrl).protocol).toBe("https:");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const registryContext = yield* Layer.build(layerSessionRegistry);
-      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
-      const agentIssued = yield* registry.issue({
-        threadId: ThreadId.make("thread-feedback"),
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        capabilities: new Set(["orchestration"]),
-      });
-      const agentToken = agentIssued.config.authorizationHeader.slice("Bearer ".length);
-      // Any OAuth client can register under the label `t3 feedback` signs in with.
-      const cliScope: McpInvocationContext.McpInvocationScope = {
-        environmentId,
-        requestNamespace: "cliToken",
-        thread: undefined,
-        client: { sessionId: "cli", label: FEEDBACK_CLI_CLIENT_LABEL, access: "full-access" },
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
-      const serverLayer = McpHttpServer.layerMcpTransport(
-        Layer.mergeAll(
-          McpHttpServer.toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer),
-          McpHttpServer.layerToolSearch,
-        ),
-      ).pipe(
-        Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.succeed(
-            Feedback.FeedbackService,
-            Feedback.FeedbackService.of({
-              submit: () => Effect.die("unused feedback"),
-            }),
-          ),
-        ),
-        Layer.provide(Layer.succeedContext(registryContext)),
-        Layer.provide(
-          Layer.succeed(McpHttpServer.McpClientAuthenticator)({
-            authenticate: (request) =>
-              Effect.succeed(
-                request.headers.authorization === "Bearer cliToken" ? cliScope : undefined,
-              ),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
-      const httpClient = yield* HttpClient.HttpClient;
-      const rpc = (token: string, method: string, params: object) =>
-        Effect.gen(function* () {
-          const headers = {
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-          };
-          const initialize = yield* httpClient.post("/mcp", {
-            headers,
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-              "application/json",
-            ),
-          });
-          const response = yield* httpClient.post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": initialize.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
-              "application/json",
-            ),
-          });
-          // tool_search answers as a stream, its result after the list_changed notice.
-          const text = yield* response.text;
-          const messages = text.startsWith("data:")
-            ? text
-                .split("\n")
-                .filter((line) => line.startsWith("data:"))
-                .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
-            : [JSON.parse(text) as { readonly id?: number }];
-          return messages.find((message) => message.id === 2) as {
-            readonly result?: {
-              readonly tools?: ReadonlyArray<{ readonly name: string }>;
-              readonly structuredContent?: { readonly tools?: ReadonlyArray<{ name: string }> };
-              readonly content?: ReadonlyArray<{ readonly text: string }>;
-            };
-            readonly error?: unknown;
-          };
-        });
-      const listed = (token: string) =>
-        rpc(token, "tools/list", {}).pipe(
-          Effect.map((body) => body.result?.tools?.map((tool) => tool.name)),
-        );
-      // Only provider sessions can search.
-      const found = rpc(agentToken, "tools/call", {
-        name: "tool_search",
-        arguments: { query: "t3_feedback feedback report" },
-      }).pipe(
-        Effect.map((body) => body.result?.structuredContent?.tools?.map((tool) => tool.name)),
-      );
-      const report = (token: string) =>
-        rpc(token, "tools/call", {
-          name: "t3_feedback",
-          arguments: { kind: "bug", subject: "", expected: "a", actual: "b", workaround: "" },
-        });
-
-      expect((yield* settings.getSettings).agentFeedback.mode).toBe("on-request");
-      expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
-      for (const token of [agentToken, "cliToken"]) {
-        expect(yield* listed(token)).toEqual(["t3_feedback"]);
-      }
-
-      yield* settings.updateSettings({ agentFeedback: { mode: "off" } });
-      expect(yield* found).toEqual([]);
-      for (const token of [agentToken, "cliToken"]) {
-        expect(yield* listed(token)).toEqual([]);
-        // `t3 feedback` turns exactly this answer into the feedback-off message.
-        expect(yield* report(token)).toMatchObject({
-          error: { code: -32602, message: "Tool 't3_feedback' not found" },
-        });
-      }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

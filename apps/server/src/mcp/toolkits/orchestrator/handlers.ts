@@ -10,18 +10,11 @@ import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
-
-const UNMATCHED_WAIT_CODES = {
-  finished: "task_not_found_finished",
-  never_listed: "task_not_found_never_listed",
-  foreground_subagent: "task_owned_by_foreground_subagent",
-} as const;
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -85,25 +78,20 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
-          Effect.mapError((cause) => {
-            const failure = new OrchestratorMcpFailure({
-              code:
-                cause.reason === "unmatched" && cause.unmatchedKind !== "foreground_subagent"
-                  ? "task_not_found"
-                  : cause.reason === "unmatched" ||
-                      cause.reason === "unsupported" ||
-                      cause.reason === "user_action_unsupported"
-                    ? "invalid_request"
-                    : "orchestration_error",
-              message: cause.message,
-            });
-            // Analytics also learns why nothing matched.
-            return cause.unmatchedKind === undefined
-              ? failure
-              : Object.defineProperty(failure, ToolFailures.FailureCode, {
-                  value: UNMATCHED_WAIT_CODES[cause.unmatchedKind],
-                });
-          }),
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({
+                code:
+                  cause.reason === "unmatched" && cause.unmatchedKind !== "foreground_subagent"
+                    ? "task_not_found"
+                    : cause.reason === "unmatched" ||
+                        cause.reason === "unsupported" ||
+                        cause.reason === "user_action_unsupported"
+                      ? "invalid_request"
+                      : "orchestration_error",
+                message: cause.message,
+              }),
+          ),
         );
     }),
   ),

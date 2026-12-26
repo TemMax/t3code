@@ -161,10 +161,8 @@ describe("MuseAdapter", () => {
           }),
           modelSelection: MODEL_SELECTION,
           runtimePolicy: harness.defaultRuntimePolicy,
-          agentFeedback: "auto",
         });
         const turnInputJson = JSON.stringify((yield* fake.takeCall("turn/start")).params.input);
-        assert.match(turnInputJson, /t3_feedback/);
         assert.equal(turnInputJson.includes("## T3 Code browser"), browser);
       }
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),

@@ -339,7 +339,6 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       wrappedHistory: true,
       htmlPreviewTheme: true,
-      agentFeedback: true,
       agentTeams: true,
       agentTeamStrategies: true,
       agentTeamAdvisor: true,
@@ -350,7 +349,6 @@ export const make = Effect.gen(function* () {
       teamFlowMigration: true,
       teamFlowEditorChat: true,
       cloudMintKeyManifests: true,
-      telemetryTiers: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

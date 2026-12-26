@@ -332,8 +332,6 @@ public final class T3StartupPrefetch: @unchecked Sendable {
     }
     components.queryItems = [
       URLQueryItem(name: "clientSurface", value: "mobile"),
-      URLQueryItem(name: "clientDeviceType", value: "phone"),
-      URLQueryItem(name: "clientOs", value: "iOS"),
       URLQueryItem(name: "connectionMethod", value: "direct"),
       URLQueryItem(name: "orchestrationProtocol", value: "2"),
       URLQueryItem(name: "frameParts", value: "1"),

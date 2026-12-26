@@ -3,7 +3,7 @@ import { EVERYONE } from "@t3tools/shared/wrappedEveryone";
 import { WRAPPED_VENDOR_NAMES, wrappedModelName } from "@t3tools/shared/wrappedReport";
 
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
-import { listsVendorModels, modelIdCandidates } from "../telemetry/ProviderDimensions.ts";
+import { listsVendorModels, modelIdCandidates } from "../provider/vendorModelNames.ts";
 
 interface NamedModel {
   readonly slug: string;

@@ -174,7 +174,6 @@ export function useSettingsEnvironmentMenu({
   /** What the filter is narrowed to, for the header's second line; null for everything. */
   readonly scope: string | null;
   readonly noServerTargets: boolean;
-  readonly hasAgentFeedback: boolean;
 } {
   const m = useMessages();
   const {
@@ -260,9 +259,6 @@ export function useSettingsEnvironmentMenu({
   return {
     scope: scope === "" ? null : scope,
     noServerTargets: selectedTargets.length === 0,
-    hasAgentFeedback:
-      selectedProjectKey === null &&
-      selectedTargets.some((target) => target.serverConfig.environment.capabilities.agentFeedback),
     filters:
       items.length === 0
         ? null

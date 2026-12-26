@@ -72,23 +72,26 @@ export const loadedPolicy = Effect.fn("ManagedPolicy.loadedPolicy")(function* (
  */
 export function deniedBy(
   policy: Pick<ManagedPolicy["Service"], "document">,
-  capability: "webhookTasks" | "telemetry" | "previewTunnel" | "worktreeLayoutCommands",
+  capability: "webhookTasks" | "previewTunnel" | "worktreeLayoutCommands",
 ): string | undefined {
   return policy.document?.limits?.[capability] === false ? policy.document.organization : undefined;
 }
 
 /**
  * Settings since removed. A policy that locked one off still applies: links and the MCP gateway
- * become limits, and Simlock pools a locked empty list.
+ * become limits, and Simlock pools a locked empty list. Agent feedback has no replacement: this
+ * build sends none.
  */
 const withRetiredSettings = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
   const {
     linkedEnvironmentsEnabled: links,
     mcpGatewayEnabled: gateway,
     simlockDeviceHostsEnabled: simlock,
-    ...settings
+    ...remaining
   } = document.settings ?? {};
-  if (links === undefined && gateway === undefined && simlock === undefined) return document;
+  const settings = Object.fromEntries(
+    Object.entries(remaining).filter(([path]) => path.split(".")[0] !== "agentFeedback"),
+  );
   const lockedOff = (entry: typeof links) => entry?.locked === true && entry.value === false;
   const limits = {
     ...(lockedOff(links) ? { linkedEnvironments: false } : {}),

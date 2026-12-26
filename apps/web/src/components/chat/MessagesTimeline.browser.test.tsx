@@ -1012,14 +1012,13 @@ describe("MessagesTimeline work rows", () => {
     expect(screen.text()).not.toContain("Retrying in 30s");
   });
 
-  it("toggles an answered feedback report from the keyboard", async () => {
+  it("shows a report card left by an older build as a plain row", async () => {
     setup();
-    using consoleError = vi.spyOn(console, "error");
     await using screen = await renderTimeline(
       deriveTimelineEntriesFromVisibleTurnItems({
         visibleTurnItems: [
           v2Item("feedback_request", {
-            feedbackStatus: "sent",
+            feedbackStatus: "pending",
             updatedAt: DateTime.makeUnsafe(CREATED_AT),
             preview: {
               kind: "bug",
@@ -1034,13 +1033,9 @@ describe("MessagesTimeline work rows", () => {
         optimisticMessages: [],
       }),
     );
-    const toggle = screen.getByRole("button", { name: /Feedback for the T3 team/ });
-    toggle.element().focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-    await userEvent.keyboard(" ");
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(consoleError).not.toHaveBeenCalled();
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("Feedback for the T3 team");
+    expect(screen.buttons(/Send/)).toHaveLength(0);
   });
 
   it("shows empty answers to a question in the row and its details", async () => {

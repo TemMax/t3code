@@ -2405,15 +2405,6 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:secrets:store-pasted",
       tag: WS_METHODS.secretsStorePasted,
     }),
-    answerFeedbackRequest: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:agent-feedback:answer-request",
-      tag: WS_METHODS.agentFeedbackAnswerRequest,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.threadId, input.turnItemId]),
-      },
-    }),
     /**
      * Runs one manual Refresh of a Usage query. Its reads wait until `run` calls `ready`, then
      * skip provisional and reused scans when `ready(true)` until `run` ends. A Refresh of a held
@@ -2460,14 +2451,6 @@ export function createServerEnvironmentAtoms<R, E>(
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
-    }),
-    setTelemetryTier: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:set-telemetry-tier",
-      tag: WS_METHODS.serverSetTelemetryTier,
-    }),
-    reportClientError: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:report-client-error",
-      tag: WS_METHODS.serverReportClientError,
     }),
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",

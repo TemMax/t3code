@@ -195,8 +195,6 @@ export const DEVICE_ONLY_MOBILE_PREFERENCES = {
   androidNavigationStyle: "the phone's own tab bar",
   liveActivitiesEnabled: "phone-only feature",
   streamingHapticsEnabled: "phone-only feature",
-  crashReportsEnabled: "consent is per install",
-  connectionTracesEnabled: "consent is per install",
   pullRequestMergeMethod: "phone-only default; computers keep one per repository",
   reviewDefaultSection: "view state: the diff scope last picked in a review on this phone",
   pullRequestHideTestFiles: "view state",
