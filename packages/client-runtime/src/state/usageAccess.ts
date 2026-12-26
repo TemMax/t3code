@@ -28,7 +28,7 @@ import {
 
 const decodeAcpSettings = Schema.decodeUnknownOption(AcpRegistrySettings);
 
-export function acpInstanceReadsUsage(config: unknown): boolean {
+function acpInstanceReadsUsage(config: unknown): boolean {
   const settings = decodeAcpSettings(config);
   return Option.isSome(settings) && isKimiCode(settings.value);
 }

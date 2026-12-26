@@ -33,8 +33,8 @@ fork regression.
 
 ## 3. Reconcile database migrations
 
-An older build refuses a database that a newer one has migrated (v0.1.17-fork.11 refuses a
-migration history at 167), so going back can lose data. When fork and upstream migrations
+An older build refuses a database that a newer one has migrated (v0.1.17 refuses a
+migration history at 188), so going back can lose data. When fork and upstream migrations
 overlap:
 
 - Match each migration's ID and name exactly to upstream's. Reconcile a database that already
