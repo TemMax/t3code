@@ -1,15 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthOrchestrationReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
-  AuthOrchestrationReadScope,
-  AuthSettingsWriteScope,
   MAX_TEAM_FLOWS,
-  ProviderInstanceId,
   TeamFlow,
-  ThreadId,
-  WS_METHODS,
   teamFlowPick,
   type TeamFlowError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

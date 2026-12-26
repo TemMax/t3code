@@ -8,7 +8,7 @@ import {
   visibleProjectOrder,
   type PendingProjectOrder,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
 import { useUpdatePrimarySettings } from "./hooks/useSettings";

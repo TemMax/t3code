@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  AgentTeam,
-  EnvironmentId,
-  ModelSelection,
-  OrchestratorMcpTaskRole,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RuntimeMode,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/agentTeam";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
@@ -29,6 +26,7 @@ import {
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProjects } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -80,7 +78,7 @@ import {
   type AgentTeamMemberDraft,
 } from "./agentTeamForm.logic";
 import type { AgentTeamTemplate } from "./agentTeamTemplates";
-import { scheduledTaskDefaultModel } from "./scheduledTasksSettings.logic";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 
 const INHERIT_MODE = "inherit";
@@ -174,6 +172,7 @@ function AgentTeamForm({
   const formId = useId();
   const useHintId = useId();
   const addMemberRef = useRef<HTMLButtonElement>(null);
+  const managedPolicy = useManagedPolicy(environmentId);
   const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -187,11 +186,7 @@ function AgentTeamForm({
       : AGENT_TEAM_ROLES.filter((role) => role !== "advisor");
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const defaultModel = () =>
-    scheduledTaskDefaultModel(
-      settings,
-      null,
-      providerInstanceEntriesFor(providers, settings, null),
-    );
+    scheduledTaskDefaultModel({ settings, providers, managedPolicy }, null);
   const memberName = (role: OrchestratorMcpTaskRole) => m(AGENT_TEAM_ROLE_COPY[role].memberName);
   const [draft, setDraft] = useState<AgentTeamDraft>(() =>
     team !== null

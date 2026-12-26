@@ -1,22 +1,20 @@
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  type EnvironmentId,
-  type ProjectReadFileResult,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
-  parseTeamFlowPick,
-  type TeamFlowSummary,
-  type ProjectId,
-  type ProviderInstanceId,
   type ServerConfig,
   type ServerProvider,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
+import { parseTeamFlowPick, type TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { deadlineStore } from "./clock.ts";
@@ -30,6 +28,11 @@ export function providerSkillInstructions(
 ): string | null {
   if (file.exists === false || file.truncated) return null;
   return maskMarkdownFrontmatter(file.contents).trim() || null;
+}
+
+/** A provider names a skill it keeps in memory with a URI (`acp://`, OpenCode's `skill://`). */
+export function providerSkillHasFile(skill: Pick<ServerProviderSkill, "path">): boolean {
+  return !/^[a-z][a-z\d+.-]*:\/\//i.test(skill.path);
 }
 
 export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | "system" | "other";

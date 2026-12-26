@@ -4,9 +4,11 @@ import {
   teamFlowStatusSource,
   type TeamFlowStatusContext,
 } from "@t3tools/client-runtime/team-flows";
-import type { EnvironmentId, OrchestrationV2Run, TeamFlowSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useQuietThreadShell } from "../../state/entities";

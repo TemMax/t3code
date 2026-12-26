@@ -1,10 +1,9 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2BoardCard,
   OrchestrationV2BoardCardStage,
   OrchestrationV2BoardTopic,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { resolveThreadGroupFor, type ThreadGroupCandidate } from "./threadGroups.ts";

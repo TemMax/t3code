@@ -12,6 +12,7 @@ export function resolveThreadNotificationStatus(
   thread: Parameters<typeof resolveSidebarThreadStatus>[0] & {
     readonly latestRun: Pick<ThreadRunSummary, "status"> | null;
   },
+  sideChat = false,
 ): {
   readonly status: SidebarThreadStatus;
   readonly needsAttention: boolean;
@@ -23,12 +24,13 @@ export function resolveThreadNotificationStatus(
   return {
     status,
     needsAttention:
-      status === "input" ||
-      status === "action" ||
-      status === "request" ||
-      status === "approval" ||
       status === "failed" ||
-      status === "limited",
+      status === "limited" ||
+      (!sideChat &&
+        (status === "input" ||
+          status === "action" ||
+          status === "request" ||
+          status === "approval")),
     completed: status === "ready" && thread.latestRun?.status === "completed",
   };
 }

@@ -1,8 +1,18 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { type AgentTeam, MAX_AGENT_TEAMS } from "@t3tools/contracts/agentTeam";
 import {
-  type AgentTeam,
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
   exportTeamFlowFile,
   type TeamFlow,
   type TeamFlowProgress,
@@ -11,19 +21,13 @@ import {
   teamFlowScriptApprovalQuestion,
   teamFlowPick,
   validateTeamFlow,
-  MAX_AGENT_TEAMS,
-  NodeId,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderInstanceId,
-  ProviderSessionId,
-  RuntimeRequestId,
+} from "@t3tools/contracts/teamFlow";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
   ServerSettingsError,
   type ServerSettingsPatch,
-  ThreadId,
-  TurnItemId,
-  WS_METHODS,
-} from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+} from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";

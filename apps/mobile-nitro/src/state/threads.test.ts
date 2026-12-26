@@ -1,12 +1,11 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  teamFlowPick,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { teamFlowPick } from "@t3tools/contracts/teamFlow";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 type Shell = { readonly id: string; readonly source: { readonly agentTeamId?: string } };
@@ -91,7 +90,17 @@ vi.mock("@t3tools/client-runtime/state/threads", () => {
   };
 });
 vi.mock("../connection/appStateWakeups.ts", () => ({}));
-vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../connection/runtime.ts", async () => {
+  const { OutboxPairings } = await import("../connection/storage.ts");
+  return {
+    connectionAtomRuntime: Atom.runtime(
+      Layer.succeed(
+        OutboxPairings,
+        Effect.succeed(new Map([[EnvironmentId.make("environment"), null]])),
+      ),
+    ),
+  };
+});
 vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
@@ -108,6 +117,7 @@ vi.mock("../platform/native.ts", () => ({
 vi.mock("../ui/uikit.ts", () => ({ alert: state.alert, showAlert: state.alert }));
 vi.mock("./composerAttachments.ts", () => ({
   discardAttachmentFiles: () => {},
+  unsentAttachmentsAtom: Atom.make<ReadonlyArray<unknown>>([]),
   uploadAttachmentsForSend: async () => ({ _tag: "Uploaded", references: [] }),
 }));
 vi.mock("./environments.ts", () => {
@@ -120,9 +130,14 @@ vi.mock("./environments.ts", () => {
 });
 vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ followUpBehavior: "queue", useLastProjectForNewThreads: false }),
+  savePreferences: async () => {},
 }));
 vi.mock("./reviewComments.ts", () => ({
-  takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
+  takeReviewComments: (_key: unknown, text: string) => ({
+    text,
+    restore: () => {},
+    commit: () => {},
+  }),
   waitForReviewCommentsLoaded: async () => {},
 }));
 vi.mock("./server.ts", () => {
@@ -386,8 +401,12 @@ it("frees a queued chat's thread from its deleted team once the chat goes with A
 
   state.teams = [];
   appAtomRegistry.set(state.connected, true);
+  await vi.waitFor(() =>
+    expect(appAtomRegistry.get(threadOutboxAtom)).toMatchObject([
+      { agentTeamId: "team-web", failure: expect.any(String) },
+    ]),
+  );
   const [chat] = appAtomRegistry.get(threadOutboxAtom);
-  expect(chat).toMatchObject({ agentTeamId: "team-web", failure: expect.any(String) });
   expect(state.sent).toEqual([]);
 
   const next = holdCommands();

@@ -1,4 +1,5 @@
-import { ProviderInstanceId, validateTeamFlow, type TeamFlow } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { validateTeamFlow, type TeamFlow } from "@t3tools/contracts/teamFlow";
 import { assert, it } from "@effect/vitest";
 
 import { teamFlowSimulationReport } from "./TeamFlowSimulationReport.ts";

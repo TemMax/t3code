@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadActivityPhase } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadActivityPhase } from "@t3tools/contracts/orchestrationV2";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 

@@ -5,7 +5,7 @@ import {
   layoutBoard,
   type BOARD_STAGE_ORDER,
 } from "@t3tools/client-runtime/state/thread-board";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -28,7 +28,7 @@ import {
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
 import { BoardTopicRow, ThreadBoardCard } from "./ThreadBoardCard";
-import { resolveThreadListStatus } from "./threadList";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-list";
 import { useReturnToThread } from "./thread-inspector-navigation";
 
 type BoardTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };

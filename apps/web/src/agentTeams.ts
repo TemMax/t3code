@@ -1,13 +1,10 @@
 import { teamFlowPickStatus, type TeamFlowPickStatus } from "@t3tools/client-runtime/team-flows";
-import {
-  parseTeamFlowPick,
-  type AgentTeam,
-  type ModelSelection,
-  type OrchestratorMcpTaskRole,
-  type ProviderInstanceId,
-  type ServerConfig,
-  type TeamFlowSummary,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/agentTeam";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { parseTeamFlowPick, type TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { mSource, msg, type Msg } from "gt-react";
 

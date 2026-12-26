@@ -1,25 +1,24 @@
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
   addTeamFlowUsage,
   parseTeamFlowPick,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
-  type AgentTeam,
-  type ModelSelection,
-  type OrchestrationV2Run,
-  type RunId,
   type TeamFlowProgress,
   type TeamFlowScript,
   type TeamFlowStepProgress,
   type TeamFlowStepStatus,
   type TeamFlowUsage,
-  type ThreadId,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowCatalogEvent,
   type TeamFlowEdge,
   type TeamFlowNode,
   type TeamFlowSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { msg, type Msg } from "gt-i18n";
 
 const newestFirst = (a: TeamFlowSummary, b: TeamFlowSummary) =>

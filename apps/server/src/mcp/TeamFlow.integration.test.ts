@@ -6,26 +6,28 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
 import {
-  type AgentTeam,
   CommandId,
   EnvironmentId,
   GuestMessageId,
   GuestShareId,
   MessageId,
-  type ModelSelection,
   type ProjectId,
-  ProviderDriverKind,
   RunId,
   type RunId as RunIdType,
-  type ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { teamFlowApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   type TeamFlow,
-  ThreadId,
-  teamFlowApprovalRequestId,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type { TeamFlowTextGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import { makeController, Quiescence } from "@t3tools/shared/Quiescence";
@@ -39,7 +41,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { McpServer } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as TeamFlowStore from "../agentTeams/TeamFlowStore.ts";
 import * as ServerConfig from "../config.ts";

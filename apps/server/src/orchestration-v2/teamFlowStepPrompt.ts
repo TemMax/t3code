@@ -1,13 +1,15 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2TeamFlowRunState,
   type OrchestrationV2TeamFlowStep,
   TEAM_FLOW_TEXT_MAX_CHARS,
-  type ThreadId,
-  type TeamFlow,
-  type TeamFlowAgent,
-  type TeamFlowEdge,
-  type TeamFlowNode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  TeamFlow,
+  TeamFlowAgent,
+  TeamFlowEdge,
+  TeamFlowNode,
+} from "@t3tools/contracts/teamFlow";
 import {
   TEAM_FLOW_OVERRIDDEN,
   teamFlowFieldsText,

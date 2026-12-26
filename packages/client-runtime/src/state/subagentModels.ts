@@ -1,4 +1,4 @@
-import type { AcpSubagentModelsResult, AcpSubagentPool } from "@t3tools/contracts";
+import type { AcpSubagentModelsResult, AcpSubagentPool } from "@t3tools/contracts/acpRegistry";
 import { msg, type M } from "gt-i18n";
 
 export function subagentModelLabels(m: M) {

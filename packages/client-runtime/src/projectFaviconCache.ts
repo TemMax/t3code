@@ -1,4 +1,5 @@
-import { EnvironmentId, ProjectIconColor } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProjectIconColor } from "@t3tools/contracts/project";
 import { mediaMimeType } from "@t3tools/shared/mediaPreview";
 import {
   getProjectFaviconCacheKey,

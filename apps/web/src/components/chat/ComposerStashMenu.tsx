@@ -1,7 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import type { EnvironmentId, PromptStashAttachment, PromptStashSummary } from "@t3tools/contracts";
+import type { PromptStashAttachment, PromptStashSummary } from "@t3tools/contracts/promptStash";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
@@ -11,15 +15,16 @@ import { useAssetUrls } from "~/assets/assetUrls";
 import type { MessageResolver } from "~/i18n/messages";
 import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
-import { markdownProseDirection } from "~/textDirection";
+import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { stashMenuItemId, type StashMenuItem } from "../../promptStash/promptStashSync.logic";
 import { ComposerBanner } from "./ComposerBanner";
+import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
 const THUMBNAIL_LIMIT = 3;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
-const snippetGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const NO_MODEL_KEYS: ReadonlySet<string> = new Set();
 
 // The drawer portals out of its composer, so DOM ancestry cannot name the form it serves.
 const drawerForms = new WeakMap<Element, RefObject<HTMLFormElement | null>>();
@@ -87,23 +92,46 @@ function stashedFileCount(entry: PromptStashEntry | PromptStashSummary): number 
     : (entry.files?.length ?? 0);
 }
 
+/**
+ * The row shows a prompt on one line, but its direction is read before the line breaks go:
+ * a tilde fence is only a fence at the start of a line.
+ */
 export function stashEntrySnippet(
   entry: PromptStashEntry | PromptStashSummary,
   resolve: MessageResolver = mSource,
-): string {
-  const trimmed = assistantCitationsToPlainText(
-    composerFileLinksToPlainText(
-      replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+  modelKeys: ReadonlySet<string> = NO_MODEL_KEYS,
+): { readonly text: string; readonly direction: TextDirection | undefined } {
+  // Only a model the composer draws as a chip reads as its slug, as in the thread's title.
+  const lines = assistantCitationsToPlainText(
+    composerModelMentionsToPlainText(
+      composerFileLinksToPlainText(
+        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+      ),
+      (_source, { instanceId, model }) =>
+        modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
     ),
   )
     .trim()
-    .replace(/\s+/g, " ");
-  if (trimmed.length > 0) {
-    if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    const end =
-      snippetGraphemes.segment(trimmed).containing(SNIPPET_MAX_CHARS)?.index ?? SNIPPET_MAX_CHARS;
-    return `${trimmed.slice(0, end).trimEnd()}…`;
+    .replace(/\s+/g, (space) => (/[\r\n]/.test(space) ? "\n" : " "));
+  if (lines.length > 0) {
+    const trimmed = lines.replaceAll("\n", " ");
+    if (trimmed.length <= SNIPPET_MAX_CHARS) {
+      return { text: trimmed, direction: markdownProseDirection(lines, { flatten: true }) };
+    }
+    const end = graphemePrefix(trimmed, SNIPPET_MAX_CHARS).length;
+    return {
+      text: `${trimmed.slice(0, end).trimEnd()}…`,
+      direction: markdownProseDirection(lines.slice(0, end), { flatten: true }),
+    };
   }
+  const text = stashAttachmentSummary(entry, resolve);
+  return { text, direction: markdownProseDirection(text) };
+}
+
+function stashAttachmentSummary(
+  entry: PromptStashEntry | PromptStashSummary,
+  resolve: MessageResolver,
+): string {
   const storedImageCount = isServerSummary(entry)
     ? entry.attachments.filter((attachment) => attachment.type === "image").length
     : entry.attachments.length;
@@ -202,6 +230,7 @@ function StashThumbnails(props: { item: StashMenuItem }) {
 
 /** Window capture gives the open menu priority over composer key handlers. */
 function ComposerStashMenuList<T extends StashMenuEntry>(props: {
+  environmentId?: EnvironmentId | null;
   entries: ReadonlyArray<T>;
   stashShortcutLabel: string | null;
   composerFormRef: RefObject<HTMLFormElement | null>;
@@ -210,6 +239,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
   onClose: () => void;
 }) {
   const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
+  const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
   const view = useOwnerWindow();
   const gt = useGT();
   const m = useMessages();
@@ -407,7 +437,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
               const missingImages = missingImageCount(stashed);
               const missingFiles = missingFileCount(stashed);
               const fileCount = stashedFileCount(stashed);
-              const snippet = stashEntrySnippet(stashed, m);
+              const { text: snippet, direction } = stashEntrySnippet(stashed, m, modelKeys);
               return (
                 <ComposerBanner.Row
                   render={<li />}
@@ -432,7 +462,7 @@ function ComposerStashMenuList<T extends StashMenuEntry>(props: {
                       type="button"
                       className="min-w-0 flex-1 cursor-pointer truncate text-start text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
                       data-stash-restore={id}
-                      dir={markdownProseDirection(snippet)}
+                      dir={direction}
                       aria-label={gt`Restore stashed prompt: ${{ snippet }}`}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => onRestore(entry)}

@@ -1,4 +1,5 @@
-import type { OrchestrationV2ProviderFailure, ServerProviderUsageLimits } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as HostProcess from "@t3tools/shared/HostProcess";

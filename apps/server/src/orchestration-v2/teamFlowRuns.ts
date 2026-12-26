@@ -1,10 +1,9 @@
-import {
-  type AgentTeam,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type TeamFlowAgent,
-  parseTeamFlowPick,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { type TeamFlowAgent, parseTeamFlowPick } from "@t3tools/contracts/teamFlow";
 
 import { continuesEarlierWork } from "./agentTeam.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
@@ -50,7 +49,7 @@ export {
   parseTeamFlowStepOrigin,
   TEAM_FLOW_WORKFLOW,
   teamFlowStepOrigin,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 /** What a step's agent is told privately: its instructions from the pinned graph. */
 export function teamFlowMemberContext(

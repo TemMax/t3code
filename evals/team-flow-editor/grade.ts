@@ -1,10 +1,7 @@
-import {
-  type ModelSelection,
-  ProviderInstanceId,
-  type TeamFlow,
-  type TeamFlowAgent,
-  type TeamFlowEditorContext,
-} from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { TeamFlow, TeamFlowAgent } from "@t3tools/contracts/teamFlow";
+import type { TeamFlowEditorContext } from "@t3tools/contracts/teamFlowEditor";
 import {
   buildTeamFlowEditorBrief,
   checkTeamFlowProposalReply,

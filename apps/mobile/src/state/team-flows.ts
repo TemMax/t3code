@@ -1,16 +1,17 @@
 import { createEnvironmentRpcCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   CommandId,
   type EnvironmentId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Run,
-  type RunId,
-  type ServerConfig,
-  type TeamFlow,
-  type TeamFlowSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { TeamFlow, TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { offersTeamFlows } from "../lib/agentTeams";

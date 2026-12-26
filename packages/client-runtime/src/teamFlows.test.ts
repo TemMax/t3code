@@ -1,13 +1,13 @@
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  ProviderInstanceId,
-  RunId,
   teamFlowPick,
   teamFlowScriptApprovalQuestion,
   validateTeamFlow,
   type TeamFlow,
   type TeamFlowProgress,
   type TeamFlowStepProgress,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { describe, expect, it } from "vite-plus/test";
 
 import { approvalTextParts } from "./state/threadRequests.ts";

@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
+import { AgentTeamStrategySkill } from "@t3tools/contracts/agentTeam";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
-  AgentTeamStrategySkill,
   isTextOnlyTeamFlowAgent,
-  type EnvironmentId,
-  type RuntimeMode,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowContext,
@@ -21,11 +21,11 @@ import {
   TEAM_FLOW_FILE_CONTROL_FORMAT_VERSION,
   TEAM_FLOW_FILE_LEAN_FORMAT_VERSION,
   TEAM_FLOW_LIMITS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,

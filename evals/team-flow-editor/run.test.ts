@@ -1,4 +1,4 @@
-import { validateTeamFlow } from "@t3tools/contracts";
+import { validateTeamFlow } from "@t3tools/contracts/teamFlow";
 import { describe, expect, it } from "vite-plus/test";
 import { cases } from "./cases.ts";
 import { editorPrompt, gradeCase, gradeSample } from "./grade.ts";

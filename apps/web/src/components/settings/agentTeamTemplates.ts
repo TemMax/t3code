@@ -1,4 +1,5 @@
-import type { ModelSelection, OrchestratorMcpTaskRole } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/agentTeam";
 import { createModelSelection } from "@t3tools/shared/model";
 import { msg } from "gt-react";
 

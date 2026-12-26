@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const server = vi.hoisted(() => ({
@@ -9,7 +9,7 @@ const server = vi.hoisted(() => ({
 }));
 vi.mock(import("../state/server"), async () => {
   const { Atom } = await import("effect/reactivity");
-  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts/settings");
   server.settings = Atom.make<ServerSettings>(DEFAULT_SERVER_SETTINGS);
   server.configs = Atom.make<ReadonlyMap<string, { readonly settings: ServerSettings }>>(new Map());
   const nightfall = {
@@ -23,6 +23,7 @@ vi.mock(import("../state/server"), async () => {
     themeServerSettingsAtom: server.settings,
     environmentServerConfigsAtom: server.configs,
     themeServerEnvironmentThemesAtom: Atom.make([nightfall]),
+    providersByEnvironmentIgnoringCheckedAtAtom: Atom.make(new Map()),
   } as never;
 });
 // Client settings as a queue of updates, like the real store: each runs on the settings saved so far.

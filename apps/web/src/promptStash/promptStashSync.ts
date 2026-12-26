@@ -3,9 +3,9 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, PromptStashPutInput } from "@t3tools/contracts";
-import { PROMPT_STASH_MAX_ENTRIES } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type PromptStashPutInput, PROMPT_STASH_MAX_ENTRIES } from "@t3tools/contracts/promptStash";
+import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";

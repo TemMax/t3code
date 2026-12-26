@@ -1,15 +1,12 @@
 import { teamSkillAction } from "@t3tools/client-runtime/providerSkills";
-import type {
-  AgentTeam,
-  ModelSelection,
-  ProjectId,
-  ProviderInstanceId,
-  RuntimeMode,
-  ServerConfig,
-  ServerProviderSkill,
-  TeamFlowSummary,
-  ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerConfig, ServerProviderSkill } from "@t3tools/contracts/server";
+import type { TeamFlowSummary } from "@t3tools/contracts/teamFlow";
 import { latestTeamFlowPick, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, useGT, useMessages } from "gt-react-native";

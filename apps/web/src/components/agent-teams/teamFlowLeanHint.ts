@@ -4,7 +4,7 @@ import {
   type TeamFlowAgent,
   type TeamFlowEdge,
   type TeamFlowNode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 
 const scopes = (graph: TeamFlow) => [graph, ...(graph.subflows ?? [])];
 

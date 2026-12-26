@@ -1,22 +1,26 @@
 // A team flow step's turn is an ordinary thread turn that was asked for a result.
+import { AGENT_TEAM_SOLO } from "@t3tools/contracts/agentTeam";
 import {
-  addTeamFlowUsage,
-  AGENT_TEAM_SOLO,
   CommandId,
   MessageId,
-  type ChatAttachment,
-  type ModelSelection,
-  type OrchestrationMessageContext,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type OrchestrationV2WorkflowOrigin,
   type ProjectId,
   type RunId,
-  type RuntimeMode,
-  type TeamFlowUsage,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  OrchestrationV2WorkflowOrigin,
+} from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
+import {
+  addTeamFlowUsage,
+  type TeamFlowUsage,
   type ThreadLeanSession,
-  type TurnTokenUsage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,

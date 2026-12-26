@@ -1,60 +1,65 @@
-import {
-  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import type { AssistantTextSelector } from "@t3tools/shared/assistantCitations";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   HTML_RENDER_COLUMN_WIDTH,
-  htmlRenderClearSelectionMessage,
   HTML_RENDER_FULLSCREEN_PARAM,
+  HTML_RENDER_SELECTION_PARAM,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   type HtmlRenderReference,
-  type HtmlRenderSelection,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { useOpenAssetUrlState } from "~/assets/openAssetUrl";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { CiteSelectionAction, SelectionToolbar } from "./AssistantSelectionToolbar";
+import { readRenderHeights, rememberRenderHeight, renderHeightKey } from "./htmlRenderHeights";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 import { observeResize } from "~/lib/observeResize";
-import { resolveSelectionToolbarPosition } from "~/lib/selectionActions";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
-const MAX_MEASURED_CONTENT_HEIGHTS = 200;
 
-// One page offers Cite at a time; a selection in another page takes it over.
-let dismissPageCite: (() => void) | null = null;
+function previewSrc(url: string, fullscreen: boolean) {
+  const src = new URL(url, window.location.href);
+  src.searchParams.set(HTML_RENDER_SELECTION_PARAM, "");
+  if (fullscreen) src.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
+  return src.href;
+}
 
-// The height each render's page last reported, so a remounted frame opens at it before its page loads.
-const measuredContentHeights = new Map<string, number>();
-
-function rememberContentHeight(attachmentId: string, height: number) {
-  measuredContentHeights.delete(attachmentId);
-  measuredContentHeights.set(attachmentId, height);
-  if (measuredContentHeights.size > MAX_MEASURED_CONTENT_HEIGHTS) {
-    const oldest = measuredContentHeights.keys().next().value;
-    if (oldest !== undefined) measuredContentHeights.delete(oldest);
+/** The full-screen page. One that a dropped connection left unfinished loads again afterwards. */
+function ExpandedHtmlRender(
+  props: Omit<ComponentProps<typeof HtmlRenderDialog>, "onComplete"> & {
+    readonly environmentId: EnvironmentId;
+    readonly resource: AssetResource;
+  },
+) {
+  const { environmentId, resource, ...dialog } = props;
+  const { assetUrl, reconnects } = useOpenAssetUrlState(environmentId, resource);
+  const [page, setPage] = useState({ src: props.src, reconnects });
+  const [completeSrc, setCompleteSrc] = useState<string | null>(null);
+  if (page.reconnects !== reconnects && page.src !== completeSrc && assetUrl._tag === "Success") {
+    setPage({ src: previewSrc(assetUrl.url, true), reconnects });
   }
+  return (
+    <HtmlRenderDialog {...dialog} src={page.src} onComplete={() => setCompleteSrc(page.src)} />
+  );
 }
 
 export function HtmlRenderFrame(props: {
+  readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
-  /** Offers Cite for text the reader selects in the page. */
-  readonly onCite?: ((selector: AssistantTextSelector) => boolean) | undefined;
 }) {
   const gt = useGT();
   const { attachmentId, title } = props.htmlRender;
@@ -65,11 +70,11 @@ export function HtmlRenderFrame(props: {
       if (entry) setWidth(entry.contentRect.width);
     });
   };
-  // Client fonts can exceed the server-measured height and cause nested scrolling.
-  const [contentHeight, setContentHeight] = useState(() =>
-    measuredContentHeights.get(attachmentId),
-  );
-  const height = htmlRenderFrameHeight(props.htmlRender, width, contentHeight);
+  const [contentHeight, setContentHeight] = useState<number>();
+  const [remembered] = useState(readRenderHeights);
+  const knownHeight =
+    contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
+  const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -88,48 +93,6 @@ export function HtmlRenderFrame(props: {
   const failed = loaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
-  const [selection, setSelection] = useState<{
-    readonly value: HtmlRenderSelection;
-    readonly frame: HTMLIFrameElement;
-  } | null>(null);
-  const citeRef = useRef<HTMLDivElement>(null);
-  // A thread pop-out draws this frame into another window.
-  const view = useOwnerWindow();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses Cite on a press elsewhere in the app, and hands the one Cite slot over from another page
-  useEffect(() => {
-    if (selection === null) return;
-    const dismiss = () => setSelection(null);
-    dismissPageCite?.();
-    dismissPageCite = dismiss;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!citeRef.current?.contains(event.target as Node)) dismiss();
-    };
-    view.document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      if (dismissPageCite === dismiss) dismissPageCite = null;
-      view.document.removeEventListener("pointerdown", onPointerDown, true);
-    };
-  }, [selection, view]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the Cite toolbar and places it like the chat's selection toolbar, inside the frame, before paint
-  useLayoutEffect(() => {
-    const toolbar = citeRef.current;
-    if (!toolbar || !selection) return;
-    const position = resolveSelectionToolbarPosition({
-      bounds: { left: 0, top: 0, right: width, bottom: height },
-      viewport: { width, height },
-      selection: selection.value.rect,
-      // The page's own edge, as the chat anchors at the message's edge.
-      anchorLeft: 0,
-      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
-    });
-    toolbar.style.left = `${position.x}px`;
-    toolbar.style.top = `${position.y}px`;
-  }, [height, selection, width]);
-  const cite = () => {
-    if (!selection || !props.onCite?.(selection.value.selector)) return;
-    selection.frame.contentWindow?.postMessage(htmlRenderClearSelectionMessage(), "*");
-    setSelection(null);
-  };
   const { onFullscreenChange } = props;
   // Tied to the viewer's lifetime: unmounting while expanded must still release
   // the timeline's follow pin, which a close handler alone never reaches.
@@ -146,32 +109,24 @@ export function HtmlRenderFrame(props: {
       {src !== null ? (
         <>
           <HtmlRenderDocument
-            src={src}
+            src={previewSrc(src, false)}
             title={title}
             threadRef={props.threadRef}
+            onAskInSideChat={props.onAskInSideChat}
+            onCite={props.onCite}
             className="block size-full"
             containScroll
-            onContentHeight={(height) => {
-              rememberContentHeight(attachmentId, height);
-              setContentHeight(height);
+            awaitingHeight={knownHeight === undefined}
+            onContentHeight={(displayHeight, measured) => {
+              // Older published pages only send a height.
+              rememberRenderHeight(
+                renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
+                measured.height,
+              );
+              setContentHeight(displayHeight);
             }}
             onFullscreenChange={onFullscreenChange}
-            onSelection={
-              props.onCite ? (value, frame) => setSelection(value && { value, frame }) : undefined
-            }
           />
-          {selection !== null ? (
-            <SelectionToolbar
-              ref={citeRef}
-              className="absolute z-10"
-              onDismiss={() => setSelection(null)}
-            >
-              <CiteSelectionAction
-                tooLong={selection.value.selector.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH}
-                onCite={cite}
-              />
-            </SelectionToolbar>
-          ) : null}
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
             <SharedTooltipTrigger
               render={
@@ -185,9 +140,7 @@ export function HtmlRenderFrame(props: {
                         ? src
                         : await refresh().catch(() => null);
                     if (url !== null) {
-                      const fullscreenUrl = new URL(url, window.location.href);
-                      fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
-                      setExpandedSrc(fullscreenUrl.href);
+                      setExpandedSrc(previewSrc(url, true));
                     } else
                       toastManager.add({
                         type: "error",
@@ -208,10 +161,14 @@ export function HtmlRenderFrame(props: {
             </SharedTooltipTrigger>
           </div>
           {expandedSrc !== null ? (
-            <HtmlRenderDialog
+            <ExpandedHtmlRender
+              environmentId={props.environmentId}
+              resource={resource}
               src={expandedSrc}
               htmlRender={props.htmlRender}
               threadRef={props.threadRef}
+              onAskInSideChat={props.onAskInSideChat}
+              onCite={props.onCite}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}

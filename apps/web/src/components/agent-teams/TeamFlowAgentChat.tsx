@@ -2,18 +2,21 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { type EnvironmentId, type TeamFlow, type TeamFlowEditorContext } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { TeamFlow } from "@t3tools/contracts/teamFlow";
+import type { TeamFlowEditorContext } from "@t3tools/contracts/teamFlowEditor";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { MessageSquareTextIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { newThreadId } from "../../lib/utils";
+import { showPanelOnPage } from "../../rightPanelStore";
 import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
@@ -347,6 +350,12 @@ function StartedChat({
     openToolDiff: openFull,
     runShellCommand: openFull,
   };
+  const showPanel = useEffectEvent(openFull);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this chat's page with the panel store while the editor shows the chat without its side panel
+  useEffect(
+    () => showPanelOnPage(scopeThreadRef(environmentId, chat.threadId), () => showPanel()),
+    [environmentId, chat.threadId],
+  );
   // A chat ended in another window loses its thread here while its watch goes on.
   const [seen, setSeen] = useState(false);
   if (shell !== null && !seen) setSeen(true);

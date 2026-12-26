@@ -1,10 +1,8 @@
-import {
-  isListedThreadLineage,
-  ProviderInstanceId,
-  TeamFlow,
-  ThreadId,
-  type TeamFlowEditorEvent,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { TeamFlow } from "@t3tools/contracts/teamFlow";
+import type { TeamFlowEditorEvent } from "@t3tools/contracts/teamFlowEditor";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

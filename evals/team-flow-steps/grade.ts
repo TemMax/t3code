@@ -1,11 +1,9 @@
-import {
-  isTextOnlyTeamFlowAgent,
-  type OrchestrationV2TeamFlowRunState,
-  type OrchestrationV2TeamFlowStep,
-  RunId,
-  type TeamFlow,
-  ThreadId,
-} from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2TeamFlowRunState,
+  OrchestrationV2TeamFlowStep,
+} from "@t3tools/contracts/orchestrationV2";
+import { isTextOnlyTeamFlowAgent, type TeamFlow } from "@t3tools/contracts/teamFlow";
 import {
   applyTeamFlowInput,
   teamFlowAccepted,

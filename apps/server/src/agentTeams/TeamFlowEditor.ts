@@ -1,20 +1,18 @@
-import {
-  CommandId,
-  TeamFlowProposalError,
-  isManagedSettingPath,
-  type ModelSelection,
-  type RuntimeMode,
-  type ServerProvider,
-  type TeamFlowEditorChatInput,
-  type TeamFlowEditorContext,
-  type TeamFlowEditorEndInput,
-  type TeamFlowEditorEvent,
-  type TeamFlowEditorStartInput,
-  type TeamFlowEditorSyncInput,
-  type TeamFlowEditorWatchInput,
-  type TeamFlowProposal,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type {
+  TeamFlowEditorChatInput,
+  TeamFlowEditorContext,
+  TeamFlowEditorEndInput,
+  TeamFlowEditorEvent,
+  TeamFlowEditorStartInput,
+  TeamFlowEditorSyncInput,
+  TeamFlowEditorWatchInput,
+} from "@t3tools/contracts/teamFlowEditor";
+import { TeamFlowProposalError, type TeamFlowProposal } from "@t3tools/contracts/teamFlowProposal";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";

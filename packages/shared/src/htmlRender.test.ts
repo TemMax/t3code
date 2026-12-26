@@ -1,14 +1,12 @@
-import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
-  readHtmlRenderSelection,
 } from "./htmlRender.ts";
-import { SELECTION_MAX_TEXT_LENGTH } from "./htmlRender/protocol.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
@@ -24,6 +22,28 @@ describe("htmlRenderFrameHeight", () => {
       [1144, 250],
     ],
   } as const;
+
+  it("preserves tall measurements through tool output while keeping scrolling frames capped", () => {
+    const render = htmlRenderFromToolItem({
+      toolName: "html_render",
+      output: {
+        htmlRender: {
+          ...reference,
+          height: 2000,
+          heights: [
+            [430, 7212],
+            [520, 6156],
+            [640, 5100],
+            [728, 4572],
+          ],
+        },
+      },
+    })!;
+    expect(htmlRenderFitHeight(render, 488)).toBe(6156);
+    expect(htmlRenderFitHeight(render, 644)).toBe(5100);
+    expect(htmlRenderFitHeight(render, 644, 5320)).toBe(5320);
+    expect(htmlRenderFrameHeight(render, 488)).toBe(2000);
+  });
 
   it("uses the last measured height at and above the widest sampled width", () => {
     expect(
@@ -95,60 +115,6 @@ describe("readHtmlRenderLinkRequest", () => {
     ).toBeUndefined();
     expect(
       readHtmlRenderLinkRequest({ type: "t3-html-render-link", url: "https://example.com" }),
-    ).toBeUndefined();
-  });
-});
-
-describe("readHtmlRenderSelection", () => {
-  const selection = (params: unknown) => ({
-    jsonrpc: "2.0",
-    method: "t3/notifications/selection",
-    params,
-  });
-  const rect = { left: 10, top: 20, right: 110, bottom: 40 };
-
-  it("places a selection from its context window at its offset in the whole page", () => {
-    // The page reads "Header\n\n  First   paragraph. Second sentence here." and sent only the last
-    // part of the text before the selection.
-    expect(
-      readHtmlRenderSelection(
-        selection({
-          text: "Second sentence",
-          before: "paragraph. ",
-          after: " here.",
-          offset: "Header First paragraph. ".length,
-          rect,
-        }),
-      ),
-    ).toEqual({
-      selector: {
-        text: "Second sentence",
-        start: 24,
-        end: 39,
-        prefix: "paragraph. ",
-        suffix: " here.",
-      },
-      rect,
-    });
-  });
-
-  it("reads a cleared or malformed selection as none, and ignores other messages", () => {
-    const valid = { text: "Quote", before: "", after: "", offset: 0, rect };
-    // The page script cannot import contracts, so its copy of the limit must stay one over Cite's.
-    expect(SELECTION_MAX_TEXT_LENGTH).toBe(ASSISTANT_CITATION_MAX_TEXT_LENGTH + 1);
-    expect(readHtmlRenderSelection(selection(null))).toBeNull();
-    expect(readHtmlRenderSelection(selection({ ...valid, text: "  " }))).toBeNull();
-    expect(readHtmlRenderSelection(selection({ ...valid, text: "a".repeat(8_002) }))).toBeNull();
-    expect(readHtmlRenderSelection(selection({ ...valid, before: "a".repeat(65) }))).toBeNull();
-    expect(readHtmlRenderSelection(selection({ ...valid, offset: -1 }))).toBeNull();
-    expect(
-      readHtmlRenderSelection(selection({ ...valid, rect: { ...rect, top: "0" } })),
-    ).toBeNull();
-    expect(
-      readHtmlRenderSelection(selection({ ...valid, text: "a".repeat(8_001) }))?.selector.text,
-    ).toHaveLength(8_001);
-    expect(
-      readHtmlRenderSelection({ ...selection(valid), method: "ui/open-link" }),
     ).toBeUndefined();
   });
 });

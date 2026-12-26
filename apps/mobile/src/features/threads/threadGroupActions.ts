@@ -3,10 +3,18 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  resolveThreadGroupFor,
   threadGroupEditTargets,
   threadGroupName,
 } from "@t3tools/client-runtime/state/thread-groups";
-import { AuthOrchestrationOperateScope, type ThreadGroup } from "@t3tools/contracts";
+import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveThreadGroupHeadingAction,
+  type ThreadGroupHeadingAction,
+  type ThreadListGroupHeading,
+} from "@t3tools/client-runtime/state/thread-list";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import { getMessages, type M, msg, part, plural } from "gt-react-native";
 
@@ -15,6 +23,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readEnvironmentScope } from "../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import type { BulkThreadListHandlers } from "./ThreadListSelectionBar";
 
 // Native menus and prompts call these outside React, as the web dialog's actions do.
 
@@ -149,4 +158,72 @@ export function ungroupThreadGroup(group: ThreadGroup, m: M) {
       void setThreadGroups(targets.map((thread) => ({ thread, group: null })));
     },
   });
+}
+
+export type ThreadGroupHeadingChoice =
+  | Exclude<ThreadGroupHeadingAction, "snooze">
+  | { readonly snoozedUntil: string };
+
+function workersOf(lead: Thread): ReadonlyArray<Thread> {
+  const group = resolveThreadGroupFor(liveThreads(), lead.environmentId, lead.id);
+  return group !== null && group.parent.id === lead.id ? group.workers : [];
+}
+
+/**
+ * A group heading's Pin, Settle, Snooze and Wake run the bulk thread actions on its threads.
+ * A lead lists by its liveliest worker, so Settle, Snooze and Wake reach its workers too.
+ */
+export function runThreadGroupHeadingAction(
+  heading: ThreadListGroupHeading,
+  choice: ThreadGroupHeadingChoice,
+  actions: Pick<
+    BulkThreadListHandlers,
+    | "pinThreads"
+    | "unpinThreads"
+    | "settleThreads"
+    | "unsettleThreads"
+    | "snoozeThreads"
+    | "unsnoozeThreads"
+  >,
+  m: M,
+) {
+  const now = new Date().toISOString();
+  const plan = resolveThreadGroupHeadingAction({
+    heading,
+    action: typeof choice === "string" ? choice : "snooze",
+    threads: liveThreads(),
+    now,
+  });
+  const withWorkers = (threads: ReadonlyArray<Thread>) =>
+    threads.flatMap((thread) => [thread, ...workersOf(thread)]);
+  const isSnoozed = (thread: Thread) => effectiveSnoozed(thread, { now });
+  switch (plan.kind) {
+    case "pin":
+      return void actions.pinThreads(plan.threads);
+    case "unpin":
+      return void actions.unpinThreads(plan.threads);
+    case "settle":
+      return void actions.settleThreads(withWorkers(plan.threads));
+    case "unsettle":
+      return void actions.unsettleThreads(plan.threads);
+    case "unsnooze":
+      return void actions.unsnoozeThreads(
+        plan.threads.flatMap((thread) =>
+          isSnoozed(thread) ? [thread] : workersOf(thread).filter(isSnoozed),
+        ),
+      );
+    case "snooze":
+      if (typeof choice === "string") return;
+      return void actions.snoozeThreads(
+        withWorkers(plan.threads).filter(
+          (thread) =>
+            thread.settledOverride !== "settled" &&
+            !isSnoozed(thread) &&
+            canSnooze(thread, { now }),
+        ),
+        choice.snoozedUntil,
+      );
+    case "cannot-snooze":
+      Dialog.alert(m(msg("Could not snooze group")), m(plan.reason));
+  }
 }

@@ -1,4 +1,5 @@
-import { AgentTeamStrategySkill, type ServerProvider } from "@t3tools/contracts";
+import { AgentTeamStrategySkill } from "@t3tools/contracts/agentTeam";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   teamSkillAvailabilityProblem,
   type TeamSkillAvailabilityProblem,

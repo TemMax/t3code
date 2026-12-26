@@ -5,19 +5,14 @@ import {
   pickableTeamFlows,
   unmigratedAgentTeams,
 } from "@t3tools/client-runtime/team-flows";
-import {
-  type AgentTeam,
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  isManagedSettingPath,
-  type ModelSelection,
-  MAX_AGENT_TEAMS,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type TeamFlowSummary,
-  parseTeamFlowPick,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { type AgentTeam, MAX_AGENT_TEAMS } from "@t3tools/contracts/agentTeam";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type TeamFlowSummary, parseTeamFlowPick } from "@t3tools/contracts/teamFlow";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react";
 import { useState } from "react";
 

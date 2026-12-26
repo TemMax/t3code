@@ -13,9 +13,9 @@ import type {
   AcpSubagentModelsInput,
   AcpSubagentModelsResult,
   AcpSubagentPool,
-  EnvironmentId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/acpRegistry";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

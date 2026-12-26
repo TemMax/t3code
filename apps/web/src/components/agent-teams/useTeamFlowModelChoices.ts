@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { TeamFlow } from "@t3tools/contracts/teamFlow";
 import {
   TEAM_FLOW_PROPOSAL_LIMITS,
   TeamFlowProposalError,
-  type EnvironmentId,
-  type ModelSelection,
-  type TeamFlow,
   type TeamFlowProposalModelChoice,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlowProposal";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

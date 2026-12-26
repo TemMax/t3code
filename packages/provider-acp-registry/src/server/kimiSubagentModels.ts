@@ -3,11 +3,11 @@ import {
   type AcpSubagentModelsInput,
   AcpSubagentModelsResult,
   type AcpSubagentPool,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/acpRegistry";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { HttpClientResponse } from "effect/http";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import type { AcpRegistrySettings } from "../settings.ts";
 import type { AcpRegistryCatalog } from "./AcpRegistrySupport.ts";
 import { openKimiApi } from "./kimiApi.ts";

@@ -10,8 +10,9 @@ import {
   type PendingProjectOrder,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

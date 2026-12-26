@@ -1,4 +1,4 @@
-import { EDITORS, EditorId } from "@t3tools/contracts";
+import { EDITORS, EditorId } from "@t3tools/contracts/editor";
 import { ClientProfileSidecarSchema } from "@t3tools/client-runtime/client-profile/merge";
 import * as Schema from "effect/Schema";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";

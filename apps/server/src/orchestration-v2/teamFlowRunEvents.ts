@@ -1,5 +1,5 @@
+import { MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
-  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2Run,
@@ -7,9 +7,8 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
   TEAM_FLOW_APPROVAL_REASON,
-  TurnItemId,
   teamFlowApprovalRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { type TeamFlowTransition, teamFlowProgress } from "@t3tools/shared/teamFlowRuntime";
 import type * as DateTime from "effect/DateTime";
 

@@ -1,27 +1,28 @@
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { TEAM_FLOW_TEXT_MAX_CHARS } from "@t3tools/contracts/orchestrationV2";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   MAX_TEAM_FLOW_FIELDS,
   TEAM_FLOW_FIELD_VALUE_MAX_CHARS,
   TEAM_FLOW_LIMITS,
-  TEAM_FLOW_PROPOSAL_LIMITS,
-  TEAM_FLOW_TEXT_MAX_CHARS,
   TeamFlow,
-  TeamFlowProposalError,
-  isRuntimeModeAbove,
-  teamFlowExecutionEscalations,
   teamFlowReadableAt,
   validateTeamFlow,
-  type ModelSelection,
-  type ProviderOptionDescriptor,
-  type RuntimeMode,
-  type ServerProvider,
   type TeamFlowAgent,
-  type TeamFlowEditorContext,
   type TeamFlowNode,
+  type TeamFlowUsage,
+} from "@t3tools/contracts/teamFlow";
+import type { TeamFlowEditorContext } from "@t3tools/contracts/teamFlowEditor";
+import {
+  TEAM_FLOW_PROPOSAL_LIMITS,
+  TeamFlowProposalError,
+  teamFlowExecutionEscalations,
   type TeamFlowProposal,
   type TeamFlowRunEvidence,
   type TeamFlowRunEvidenceStep,
-  type TeamFlowUsage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlowProposal";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";

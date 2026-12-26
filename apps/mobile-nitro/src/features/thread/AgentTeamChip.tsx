@@ -1,12 +1,9 @@
 import { teamSkillAction, teamSkillDisplayName } from "@t3tools/client-runtime/providerSkills";
 import { latestTeamFlowPick, unmigratedAgentTeams } from "@t3tools/client-runtime/team-flows";
-import type {
-  AgentTeam,
-  ModelSelection,
-  ScopedThreadRef,
-  ServerConfig,
-  ServerProviderSkill,
-} from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerConfig, ServerProviderSkill } from "@t3tools/contracts/server";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";

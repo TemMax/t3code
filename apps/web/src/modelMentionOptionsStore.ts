@@ -1,5 +1,6 @@
 import { modelMentionOptionsKey } from "@t3tools/client-runtime/composer-model-mentions";
-import { ProviderOptionSelection, type ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";

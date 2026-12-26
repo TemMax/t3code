@@ -1,6 +1,8 @@
-import { EnvironmentId, teamFlowPick, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { teamFlowPick } from "@t3tools/contracts/teamFlow";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 type Reply = AsyncResult.Success<{ readonly sequence: number }> | AsyncResult.Failure<never, Error>;

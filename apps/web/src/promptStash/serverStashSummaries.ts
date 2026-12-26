@@ -1,6 +1,7 @@
-import { PromptStashSummary, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PromptStashSummary } from "@t3tools/contracts/promptStash";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentPresentations } from "../state/presentation";
 

@@ -5,7 +5,7 @@ import {
   ClientProfileEntries,
   ClientProfileEntry,
   ClientProfileError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/clientProfile";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

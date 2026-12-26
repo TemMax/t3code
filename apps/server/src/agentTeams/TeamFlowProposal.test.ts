@@ -1,12 +1,9 @@
-import {
-  ProviderInstanceId,
-  TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION,
-  TeamFlow,
-  TeamFlowEditorContext,
-  type RuntimeMode,
-  type ServerProvider,
-  type TeamFlowProposalError,
-} from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { TEAM_FLOW_FILE_EXECUTION_FORMAT_VERSION, TeamFlow } from "@t3tools/contracts/teamFlow";
+import { TeamFlowEditorContext } from "@t3tools/contracts/teamFlowEditor";
+import type { TeamFlowProposalError } from "@t3tools/contracts/teamFlowProposal";
 import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 

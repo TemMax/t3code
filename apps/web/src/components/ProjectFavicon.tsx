@@ -3,14 +3,14 @@ import {
   getProjectFaviconResourceKey,
   isProjectFaviconFallbackUrl,
 } from "@t3tools/shared/projectFavicon";
-import type { ProjectIconOverride, ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectIconOverride, ProjectIconColor } from "@t3tools/contracts/project";
 import { FolderCodeIcon, ListTreeIcon } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { createElement, lazy, Suspense, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
-import { Atom } from "effect/reactivity";
-import type { ProjectIconColor } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
 import {
   projectFaviconColorAtom,
   projectFaviconUrlAtom,

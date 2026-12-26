@@ -1,5 +1,6 @@
 import { boardCardsRefreshKey, layoutBoard } from "@t3tools/client-runtime/state/thread-board";
-import type { OrchestrationV2BoardCardStage, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2BoardCardStage } from "@t3tools/contracts/orchestrationV2";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";

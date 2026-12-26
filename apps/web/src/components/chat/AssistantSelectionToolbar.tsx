@@ -1,12 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-  MessageId,
   type AssistantCitation,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { useGT } from "gt-react";
-import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
+} from "@t3tools/contracts/assistantCitations";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   type MouseEvent,
   use,
@@ -15,8 +13,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
-  type Ref,
 } from "react";
 import { createPortal } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
@@ -30,12 +26,12 @@ import {
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
+  selectionClipRects,
   type SelectionPoint,
 } from "~/lib/selectionActions";
-import { cn } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { Button } from "../ui/button";
+import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 
@@ -75,7 +71,6 @@ export function AssistantSelectionToolbar({
   const backgroundThread = use(BackgroundThreadContext);
   const hiddenThread = use(HiddenThreadContext);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const gt = useGT();
   const view = useOwnerWindow();
   const portalContainer = usePortalContainer();
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -178,26 +173,7 @@ export function AssistantSelectionToolbar({
         if (!fragment.toString().trim()) continue;
         const lines = Array.from(fragment.getClientRects());
         if (!lines.some((line) => isSelectionRectVisible(line, [viewportRect]))) continue;
-        const clips: Pick<DOMRect, "left" | "right" | "top" | "bottom">[] = [viewportRect];
-        for (
-          let element = node.parentElement;
-          element && element !== viewport;
-          element = element.parentElement
-        ) {
-          const style = getComputedStyle(element);
-          const clipX = style.overflowX !== "visible";
-          const clipY = style.overflowY !== "visible";
-          if (!clipX && !clipY) continue;
-          const bounds = element.getBoundingClientRect();
-          const left = bounds.left + element.clientLeft;
-          const top = bounds.top + element.clientTop;
-          clips.push({
-            left: clipX ? left : -Infinity,
-            right: clipX ? left + element.clientWidth : Infinity,
-            top: clipY ? top : -Infinity,
-            bottom: clipY ? top + element.clientHeight : Infinity,
-          });
-        }
+        const clips = [viewportRect, ...selectionClipRects(node.parentElement, viewport)];
         visible = lines.some((line) => isSelectionRectVisible(line, clips));
       }
       if (!visible) {
@@ -280,96 +256,15 @@ export function AssistantSelectionToolbar({
   };
   if (!onCite && !onAskInSideChat && !readable) return null;
   return createPortal(
-    <SelectionToolbar ref={toolbarRef} className="fixed z-50" onDismiss={dismiss}>
-      {onCite ? (
-        <CiteSelectionAction
-          ref={citeButtonRef}
-          shortcutTarget={!hiddenThread}
-          tooLong={tooLong}
-          onCite={cite}
-        />
-      ) : null}
-      {onAskInSideChat ? (
-        <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
-          <MessagesSquareIcon aria-hidden="true" />
-          {gt`Ask in side chat`}
-        </Button>
-      ) : null}
-      {readable ? (
-        <Button type="button" size="sm" variant="ghost" onClick={read}>
-          <Volume2Icon aria-hidden="true" />
-          {gt`Read from here`}
-        </Button>
-      ) : null}
-    </SelectionToolbar>,
+    <AssistantSelectionMenu
+      ref={toolbarRef}
+      citeButtonRef={citeButtonRef}
+      tooLong={tooLong}
+      onCite={onCite && cite}
+      onAskInSideChat={onAskInSideChat && askInSideChat}
+      onRead={readable ? read : undefined}
+      dismiss={dismiss}
+    />,
     portalContainer ?? document.body,
-  );
-}
-
-/** Keeps the source selection on press; the caller positions it. */
-export function SelectionToolbar({
-  ref,
-  className,
-  onDismiss,
-  children,
-}: {
-  ref?: Ref<HTMLDivElement>;
-  className: string;
-  onDismiss: () => void;
-  children: ReactNode;
-}) {
-  const gt = useGT();
-  return (
-    <div
-      ref={ref}
-      role="toolbar"
-      aria-label={gt`Selection actions`}
-      className={cn(
-        "flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg",
-        className,
-      )}
-      onPointerDown={(event) => event.preventDefault()}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          onDismiss();
-        }
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
-export function CiteSelectionAction({
-  ref,
-  tooLong,
-  onCite,
-  shortcutTarget = false,
-}: {
-  ref?: Ref<HTMLButtonElement>;
-  tooLong: boolean;
-  onCite: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** Lets `chat.citeSelection` find this button; only a toolbar that handles the key sets it. */
-  shortcutTarget?: boolean;
-}) {
-  const gt = useGT();
-  return (
-    <Button
-      ref={ref}
-      type="button"
-      size="sm"
-      variant="ghost"
-      disabled={tooLong}
-      data-assistant-cite-action={shortcutTarget ? (tooLong ? "disabled" : "enabled") : undefined}
-      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
-      onClick={onCite}
-    >
-      <QuoteIcon aria-hidden="true" />
-      {tooLong
-        ? gt`Shorten selection`
-        : gt({ context: "verb, button that quotes the selected text" })`Cite`}
-    </Button>
   );
 }

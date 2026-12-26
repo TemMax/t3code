@@ -1,9 +1,9 @@
-import type { AssistantCitation } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { useRoute, type Route } from "@react-navigation/native";
 import { Keyboard } from "react-native";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { requestThreadMessageJump } from "./threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 /** Opens the cited reply's thread at that reply; the thread screen loads history down to it. */

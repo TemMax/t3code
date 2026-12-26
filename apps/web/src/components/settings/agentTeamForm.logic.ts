@@ -3,12 +3,11 @@ import {
   AgentTeamId,
   AgentTeamMember,
   MAX_AGENT_TEAMS,
-  type ModelSelection,
-  type OrchestratorMcpTaskRole,
-  type RuntimeMode,
-  type TeamFlow,
-  type TeamFlowAgent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTeam";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestratorMcpTaskRole } from "@t3tools/contracts/agentTeam";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { TeamFlow, TeamFlowAgent } from "@t3tools/contracts/teamFlow";
 import * as Schema from "effect/Schema";
 
 import { isTeamSkillName } from "../../agentTeamSkill";

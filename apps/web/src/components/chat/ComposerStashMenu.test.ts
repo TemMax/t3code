@@ -26,12 +26,10 @@ describe("stashEntrySnippet", () => {
       unreadableImageNames: [],
       droppedFileNames: [],
     });
-    expect(stashEntrySnippet(summary([attachment("image", "a"), attachment("image", "b")]))).toBe(
-      "(2 images)",
-    );
-    expect(stashEntrySnippet(summary([attachment("file", "notes")]))).toBe("(1 file)");
-    expect(
-      stashEntrySnippet(summary([attachment("image", "a"), attachment("file", "notes")])),
-    ).toBe("(2 attachments)");
+    const text = (...attachments: ReturnType<typeof attachment>[]) =>
+      stashEntrySnippet(summary(attachments)).text;
+    expect(text(attachment("image", "a"), attachment("image", "b"))).toBe("(2 images)");
+    expect(text(attachment("file", "notes"))).toBe("(1 file)");
+    expect(text(attachment("image", "a"), attachment("file", "notes"))).toBe("(2 attachments)");
   });
 });

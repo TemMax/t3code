@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { boardHasUpdates } from "@t3tools/client-runtime/state/thread-board";
 import { resolveThreadGroupFor } from "@t3tools/client-runtime/state/thread-groups";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react-native";
 import { useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type ScrollViewInstance } from "react-native";
@@ -10,7 +10,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
-import { resolveThreadListStatus, type ThreadListStatus } from "./threadList";
+import {
+  resolveThreadListStatus,
+  type ThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-list";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 export function statusDotClass(status: ThreadListStatus) {

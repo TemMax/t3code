@@ -1,19 +1,15 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { EnvironmentTheme } from "@t3tools/contracts";
+import type { EnvironmentTheme } from "@t3tools/contracts/server";
 import {
-  createVividThemeColors as sharedCreateVividThemeColors,
-  getDefaultThemeColors as sharedGetDefaultThemeColors,
   parseStoredTheme as sharedParseStoredTheme,
   publishedThemeDefinitions as sharedPublishedThemeDefinitions,
   singleAppearanceOf as sharedSingleAppearanceOf,
-  toCanonicalThemeColor as sharedToCanonicalThemeColor,
 } from "@t3tools/shared/themeConversion";
 
 import {
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
-  getDefaultThemeColors,
   getStoredCustomThemeCollection,
   invalidateCustomThemes,
   installCustomTheme,
@@ -388,37 +384,6 @@ describe("theme files", () => {
   });
 });
 describe("shared theme conversion parity", () => {
-  it.each(["#191A1C", "#abc", "rgb(56, 113, 225)", "rgba(0, 0, 0, 0.5)", "hsl(220 60% 50%)"])(
-    "converts %s like the web original",
-    (input) => {
-      expect(sharedToCanonicalThemeColor(input)).toEqual(toCanonicalThemeColor(input));
-    },
-  );
-
-  it.each(["oklch(0.6 0.15 250)", "rebeccapurple", "not-a-color", "", 42, null])(
-    "converts %j like the web original",
-    (input) => {
-      expect(sharedToCanonicalThemeColor(input)).toEqual(toCanonicalThemeColor(input));
-    },
-  );
-
-  it.each([
-    ["dark", "#191A1C", "#3871E1"],
-    ["light", "#191A1C", "#3871E1"],
-    ["dark", "#fafafa", "#e11d48"],
-    ["light", "#fafafa", "#e11d48"],
-    ["dark", "#0b1021", "#22c55e"],
-    ["light", "#0b1021", "#22c55e"],
-  ] as const)("generates %s colors from %s and %s like the web original", (appearance, bg, fg) => {
-    expect(sharedCreateVividThemeColors(appearance, bg, fg)).toEqual(
-      createVividThemeColors(appearance, bg, fg),
-    );
-  });
-
-  it.each(["light", "dark"] as const)("returns the %s defaults like the web original", (mode) => {
-    expect(sharedGetDefaultThemeColors(mode)).toEqual(getDefaultThemeColors(mode));
-  });
-
   it("publishes environment themes like the web original", () => {
     const themes: ReadonlyArray<EnvironmentTheme> = [
       {

@@ -4,7 +4,6 @@ import {
   type ThemeAppearance,
   type ThemeColors,
 } from "./themePalettes.ts";
-import { createAssistantTextSelector, type AssistantTextSelector } from "./assistantCitations.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
 import {
   HOST_CONTEXT_CHANGED_METHOD,
@@ -14,11 +13,9 @@ import {
   KEY_DOWN_METHOD,
   OPEN_IMAGE_METHOD,
   SELECTION_METHOD,
-  CLEAR_SELECTION_METHOD,
-  SELECTION_CONTEXT_LENGTH,
-  SELECTION_MAX_TEXT_LENGTH,
   THEME_FRAGMENT_KEY,
   CONTAIN_SCROLL_FRAGMENT_KEY,
+  INERT_LINKS_FRAGMENT_KEY,
   FILE_PREVIEW_SCROLL_METHOD,
   FILE_PREVIEW_RESTORE_SCROLL_METHOD,
   FILE_PREVIEW_SCROLL_RESTORED_METHOD,
@@ -28,6 +25,7 @@ import {
   bootstrap,
   escape,
   nativeOpenImage,
+  selection,
   filePreviewScroll,
 } from "./htmlRender/assets.generated.ts";
 import { graphemeCutIndex } from "./String.ts";
@@ -65,7 +63,7 @@ function readMeasuredHeights(value: unknown) {
     entry[0] <= 10_000 &&
     typeof entry[1] === "number" &&
     Number.isFinite(entry[1])
-      ? [[entry[0] as number, clampHtmlRenderHeight(entry[1])] as const]
+      ? [[entry[0] as number, clampHtmlRenderFitHeight(Math.round(entry[1]))] as const]
       : [],
   );
   return heights.length === value.length
@@ -116,18 +114,8 @@ function measuredHeight(heights: NonNullable<HtmlRenderReference["heights"]>, wi
   return Math.max(heights[low]![1], heights[above]![1]);
 }
 
-/**
- * A page even a few pixels taller than its frame scrolls inside it and takes
- * the reader's scroll, so the frame fits the page. A client that measured the
- * live page passes `contentHeight`, which wins over the agent's height: client
- * fonts often wrap the page taller than the server or agent measured it.
- */
-export function htmlRenderFrameHeight(
-  reference: HtmlRenderReference,
-  width: number,
-  contentHeight?: number,
-) {
-  if (contentHeight !== undefined) return fitHtmlRenderHeight(contentHeight);
+/** Mobile frames scroll internally and retain the smaller height limit. */
+export function htmlRenderFrameHeight(reference: HtmlRenderReference, width: number) {
   const heights = reference.heights;
   if (heights === undefined || heights.length === 0) {
     return clampHtmlRenderHeight(reference.height);
@@ -139,8 +127,25 @@ export function htmlRenderFrameHeight(
   return clampHtmlRenderHeight(Math.min(cap, measuredHeight(heights, width)));
 }
 
-const fitHtmlRenderHeight = (contentHeight: number) =>
+export const clampHtmlRenderFitHeight = (contentHeight: number) =>
   Math.min(HTML_RENDER_MAX_FIT_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)));
+
+/** A fitted frame starts at the closest sampled width until the page reports its actual size. */
+export function htmlRenderFitHeight(
+  reference: HtmlRenderReference,
+  width: number,
+  contentHeight?: number,
+) {
+  if (contentHeight !== undefined) return clampHtmlRenderFitHeight(contentHeight);
+  const heights = reference.heights;
+  if (!heights?.length || width < heights[0]![0] || width > heights[heights.length - 1]![0]) {
+    return htmlRenderFrameHeight(reference, width);
+  }
+  const nearest = heights.reduce((best, sample) =>
+    Math.abs(sample[0] - width) < Math.abs(best[0] - width) ? sample : best,
+  );
+  return clampHtmlRenderFitHeight(nearest[1]);
+}
 
 export function htmlRenderFileName(title: string) {
   const name = title
@@ -303,15 +308,22 @@ export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
 // Served with the fullscreen document so previously published pages get the bridge too.
 export const HTML_RENDER_ESCAPE_SCRIPT = `<script>${escape}</script>`;
 
-export function readHtmlRenderContentHeight(data: unknown): number | undefined {
+export function readHtmlRenderContentSize(data: unknown) {
   if (typeof data !== "object" || data === null) return undefined;
   const { jsonrpc, method, params } = data as Record<string, unknown>;
   if (jsonrpc !== "2.0" || method !== SIZE_CHANGED_METHOD) return undefined;
-  const height =
-    typeof params === "object" && params !== null
-      ? (params as { height?: unknown }).height
-      : undefined;
-  return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { height, width } = params as Record<string, unknown>;
+  if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) return undefined;
+  return {
+    height,
+    width:
+      typeof width === "number" && Number.isSafeInteger(width) && width > 0 ? width : undefined,
+  };
+}
+
+export function readHtmlRenderContentHeight(data: unknown) {
+  return readHtmlRenderContentSize(data)?.height;
 }
 
 /**
@@ -327,7 +339,7 @@ export function htmlRenderHeightFollower() {
   return (reported: number, now: number): number => {
     if (held !== undefined) return held;
     // Flips count as the frame shows them, so a page past the fit cap is never held.
-    const height = fitHtmlRenderHeight(reported);
+    const height = clampHtmlRenderFitHeight(reported);
     const next = previous === undefined ? 0 : Math.sign(height - previous);
     if (next !== 0 && next === -direction) {
       flips = [...flips.filter((at) => now - at < 1000), now];
@@ -451,67 +463,6 @@ export function readHtmlRenderKeyDown(data: unknown):
   };
 }
 
-export interface HtmlRenderSelection {
-  readonly selector: AssistantTextSelector;
-  /** The selection's last line box, in the page's viewport. */
-  readonly rect: {
-    readonly left: number;
-    readonly top: number;
-    readonly right: number;
-    readonly bottom: number;
-  };
-}
-
-/** Undefined for other messages; null once the page's selection is gone. */
-export function readHtmlRenderSelection(data: unknown): HtmlRenderSelection | null | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || method !== SELECTION_METHOD) return undefined;
-  if (typeof params !== "object" || params === null) return null;
-  const { text, before, after, offset, rect } = params as Record<string, unknown>;
-  if (
-    typeof text !== "string" ||
-    text.length > SELECTION_MAX_TEXT_LENGTH ||
-    typeof before !== "string" ||
-    before.length > SELECTION_CONTEXT_LENGTH ||
-    typeof after !== "string" ||
-    after.length > SELECTION_CONTEXT_LENGTH ||
-    typeof offset !== "number" ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    typeof rect !== "object" ||
-    rect === null
-  ) {
-    return null;
-  }
-  const { left, top, right, bottom } = rect as Record<string, unknown>;
-  if (
-    typeof left !== "number" ||
-    typeof top !== "number" ||
-    typeof right !== "number" ||
-    typeof bottom !== "number" ||
-    ![left, top, right, bottom].every(Number.isFinite)
-  ) {
-    return null;
-  }
-  const selector = createAssistantTextSelector(
-    before + text + after,
-    before.length,
-    before.length + text.length,
-  );
-  if (selector === null) return null;
-  // The page counts normalized characters before the selection; the context window starts that much later.
-  const base = Math.max(0, offset - before.replace(/\s+/g, " ").length);
-  return {
-    selector: { ...selector, start: selector.start + base, end: selector.end + base },
-    rect: { left, top, right, bottom },
-  };
-}
-
-export function htmlRenderClearSelectionMessage() {
-  return { jsonrpc: "2.0", method: CLEAR_SELECTION_METHOD } as const;
-}
-
 export interface HtmlRenderShortcut {
   readonly key: string;
   readonly metaKey: boolean;
@@ -537,6 +488,9 @@ export function htmlRenderThemeFragment(theme: HtmlRenderTheme): string {
 
 /** Appended after the theme fragment for a frame whose page must not scroll the host. */
 export const HTML_RENDER_CONTAIN_SCROLL_FRAGMENT = `&${CONTAIN_SCROLL_FRAGMENT_KEY}`;
+
+/** For a frame whose sandbox cannot open links such as `mailto:`; clicking one does nothing. */
+export const HTML_RENDER_INERT_LINKS_FRAGMENT = `&${INERT_LINKS_FRAGMENT_KEY}`;
 
 export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
   return {
@@ -677,4 +631,28 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
     method: FILE_PREVIEW_RESTORE_SCROLL_METHOD,
     params: { x: scroll.x, y: scroll.y },
   } as const;
+}
+
+export const HTML_RENDER_SELECTION_PARAM = "t3-selection";
+export const HTML_RENDER_SELECTION_SCRIPT = `<script>${selection}</script>`;
+export const HTML_RENDER_NATIVE_SELECTION_SCRIPT = `${selection}true;`;
+
+export function readHtmlRenderSelection(data: unknown) {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== SELECTION_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { text, left, top, bottom } = params as Record<string, unknown>;
+  if (
+    typeof text !== "string" ||
+    text.length > 8001 ||
+    typeof left !== "number" ||
+    !Number.isFinite(left) ||
+    typeof top !== "number" ||
+    !Number.isFinite(top) ||
+    typeof bottom !== "number" ||
+    !Number.isFinite(bottom)
+  )
+    return undefined;
+  return text.trim() ? { text, left, top, bottom } : null;
 }

@@ -32,8 +32,8 @@ describe("client profile keys", () => {
 
   it("limits each surface to its keys", () => {
     expect(clientProfileBaseKeys(M)).toHaveLength(14);
-    expect(clientProfileBaseKeys(B)).toHaveLength(81);
-    expect(clientProfileBaseKeys(D)).toHaveLength(100);
+    expect(clientProfileBaseKeys(B)).toHaveLength(83);
+    expect(clientProfileBaseKeys(D)).toHaveLength(103);
     expect(isClientProfileBaseKey("browserLinkTarget", D)).toBe(true);
     expect(isClientProfileBaseKey("browserLinkTarget", B)).toBe(false);
     expect(isClientProfileBaseKey("snapShotShortcut", D)).toBe(true);

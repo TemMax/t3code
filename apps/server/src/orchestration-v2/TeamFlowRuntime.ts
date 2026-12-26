@@ -4,28 +4,28 @@
  * back through `team-flow.apply`, which decides what happens next. It keeps nothing that a
  * restart would lose: every decision is on the run.
  */
+import type { AgentTeamMember } from "@t3tools/contracts/agentTeam";
+import { CommandId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+  OrchestrationV2TeamFlowInput,
+  OrchestrationV2TeamFlowRunState,
+  OrchestrationV2TeamFlowStep,
+  OrchestrationV2TeamFlowStepOutcome,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
-  type AgentTeamMember,
-  CommandId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2TeamFlowInput,
-  type OrchestrationV2TeamFlowRunState,
-  type OrchestrationV2TeamFlowStep,
-  type OrchestrationV2TeamFlowStepOutcome,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  RunId,
-  type ServerProvider,
   type TeamFlow,
   type TeamFlowAgent,
   type TeamFlowNode,
   type TeamFlowUsage,
-  type ThreadId,
   addTeamFlowUsage,
   isTextOnlyTeamFlowAgent,
   teamFlowAgentLeanSession,
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";

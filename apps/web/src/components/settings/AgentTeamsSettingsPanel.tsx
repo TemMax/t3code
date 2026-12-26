@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  AuthSettingsWriteScope,
-  isManagedSettingPath,
   MAX_AGENT_TEAMS,
   type AgentTeam,
   type AgentTeamMember,
-  type EnvironmentId,
-  type ModelSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTeam";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, PlusIcon, Trash2Icon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";

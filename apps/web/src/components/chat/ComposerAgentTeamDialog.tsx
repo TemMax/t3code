@@ -1,4 +1,5 @@
-import type { AgentTeam, EnvironmentId } from "@t3tools/contracts";
+import type { AgentTeam } from "@t3tools/contracts/agentTeam";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useEffect } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";

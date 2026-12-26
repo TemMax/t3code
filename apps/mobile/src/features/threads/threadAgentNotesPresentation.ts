@@ -1,5 +1,6 @@
 import { groupPendingNotes } from "@t3tools/client-runtime/state/thread-notes";
-import type { OrchestrationV2ThreadNote, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadNote } from "@t3tools/contracts/orchestrationV2";
 
 export function presentThreadAgentNotes(input: {
   readonly notes: ReadonlyArray<OrchestrationV2ThreadNote>;

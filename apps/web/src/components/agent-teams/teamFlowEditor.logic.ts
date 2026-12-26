@@ -11,9 +11,9 @@ import {
   type TeamFlowNodeKind,
   type TeamFlowPosition,
   type TeamFlowSubflow,
-  teamFlowJson,
   teamFlowReliableInputs,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/teamFlow";
+import { teamFlowJson } from "@t3tools/contracts/teamFlowProposal";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { teamFlowEdgeKey } from "@t3tools/shared/teamFlowSimulation";
 import * as Equal from "effect/Equal";

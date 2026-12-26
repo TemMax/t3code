@@ -6,9 +6,9 @@ import {
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   searchSettings,
-  settingsNavGroups,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
+  settingsNavGroups,
   type SettingsSearchItem,
 } from "./settingsSearch";
 
@@ -82,18 +82,11 @@ describe("searchSettings", () => {
     }
   });
 
-  it.each([
-    { path: "/settings/tools", query: "mcp", flag: "hasMcpGatewayEnvironment" },
-    { path: "/settings/agent-teams", query: "agent teams", flag: "hasAgentTeamsEnvironment" },
-  ] as const)("shows $path in nav and search only with $flag", ({ path, query, flag }) => {
+  it("shows the Agent teams page in nav and search only when an environment keeps agent teams", () => {
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(
-        false,
-        enabled && flag === "hasMcpGatewayEnvironment",
-        enabled && flag === "hasAgentTeamsEnvironment",
-      ).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
-        query,
+        "agent teams",
         filterAvailableSettingsSearchItems({
           hasCloudPublicConfig: false,
           hasEnvironment: true,
@@ -101,11 +94,11 @@ describe("searchSettings", () => {
           canManageLocalBackend: false,
           isWslSettingsRowVisible: false,
           hasThreadAutoSettlement: false,
-          [flag]: enabled,
+          hasAgentTeamsEnvironment: enabled,
         }),
       ).map((item) => item.to);
-      expect(navPaths.includes(path)).toBe(enabled);
-      expect(searchPaths.includes(path)).toBe(enabled);
+      expect(navPaths.includes("/settings/agent-teams")).toBe(enabled);
+      expect(searchPaths.includes("/settings/agent-teams")).toBe(enabled);
     }
   });
 
@@ -121,6 +114,8 @@ describe("searchSettings", () => {
     expect(ids("confirmations")).toEqual(
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
+    expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
+    expect(ids("checkouts")).toContain("project-overview");
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
@@ -192,7 +187,6 @@ describe("searchSettings", () => {
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
-      hasMcpGatewayEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems

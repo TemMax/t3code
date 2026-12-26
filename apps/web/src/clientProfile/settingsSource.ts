@@ -1,4 +1,4 @@
-import { EditorId } from "@t3tools/contracts";
+import { EditorId } from "@t3tools/contracts/editor";
 import { ClientSettingsSchema, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   clientProfileBaseKeys,

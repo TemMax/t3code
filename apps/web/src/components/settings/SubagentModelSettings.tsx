@@ -5,12 +5,9 @@ import {
   subagentModelLabels,
 } from "@t3tools/client-runtime/state/subagent-models";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type {
-  AcpSubagentModelsResult,
-  AcpSubagentPool,
-  EnvironmentId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { AcpSubagentModelsResult, AcpSubagentPool } from "@t3tools/contracts/acpRegistry";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 import { serverEnvironment } from "../../state/server";

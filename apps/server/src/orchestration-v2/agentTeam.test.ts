@@ -1,28 +1,28 @@
 import { assert, describe, expect, it } from "@effect/vitest";
+import { type AgentTeam, ThreadAgentTeamId } from "@t3tools/contracts/agentTeam";
 import {
-  type AgentTeam,
   CommandId,
   EventId,
   GuestMessageId,
   MessageId,
   NodeId,
-  type OrchestrationV2DelegatedCompletionTaskDelivery,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
-  type RuntimeMode,
   ScheduledTaskId,
-  type ServerProvider,
-  ThreadAgentTeamId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DelegatedCompletionTaskDelivery,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
