@@ -219,19 +219,23 @@ export function reviewSummary(review: GroupReview) {
 export const CHANGED_SINCE_REVIEW =
   "The PR changed after this review. Return the work or assign a new review.";
 
-export function reviewDetails(review: GroupReview, unreviewedReply?: string) {
+/** The review for an agent. `full` leaves nothing shortened. */
+export function reviewDetails(
+  review: GroupReview,
+  { unreviewedReply, full = false }: { unreviewedReply?: string | undefined; full?: boolean } = {},
+) {
   const { status, text } = reviewSummary(review);
   const version = review.version;
   const next = {
     assigned: "The worker must submit its linked PR with t3_group_review before ending its turn.",
     reviewing:
-      "The worker wakes on completion. Do not poll. Read each task_status once when notified.",
+      "The worker wakes on completion. Do not poll. Then read the verdicts once with t3_group_review read.",
     changes_requested:
       "The worker should verify the findings and CI, fix confirmed issues within scope and permissions, then submit the new head once. Dispute anything uncertain. The lead steps in only if the worker stopped without submitting.",
     waiting_ci: review.decision
       ? "Accepted once CI passes. T3 tells the lead only if it fails."
       : "End the turn. T3 tells the lead when CI passes and wakes the worker if it fails.",
-    ready: `The lead decides with t3_group_review accept (expectedHeadSha) or return. Open a diff only for risk, dispute or user request.${
+    ready: `The lead decides with t3_group_review accept (workerThreadId, expectedHeadSha: the full head) or return. Open a diff only for risk, dispute or user request.${
       version?.checks === null ? " This commit reports no CI: accept only if that is expected." : ""
     }`,
     merged: "The PR was merged without a decision. Nothing is left to accept.",
@@ -245,12 +249,17 @@ export function reviewDetails(review: GroupReview, unreviewedReply?: string) {
       "The reviewed version changed. The worker may resubmit if a round remains. Otherwise the lead must decide.",
   }[status];
   let cut = false;
-  const field = (value: string, limit: number) => {
+  const shorten = (value: string, limit: number, onCut?: () => void) => {
+    if (full) return value.trim();
     const line = value.replace(/\s+/g, " ").trim();
     if (line.length <= limit) return line;
-    cut = true;
+    onCut?.();
     return `${line.slice(0, limit)}…`;
   };
+  const field = (value: string, limit: number) =>
+    shorten(value, limit, () => {
+      cut = true;
+    });
   const lines = [
     text,
     ...(review.issue === "stale" && status !== "stale" ? [CHANGED_SINCE_REVIEW] : []),
@@ -259,7 +268,7 @@ export function reviewDetails(review: GroupReview, unreviewedReply?: string) {
       : []),
     ...(version
       ? [
-          `${version.url} · head ${version.headSha} · base ${version.baseBranch} @ ${version.mergeBase.slice(0, 10)}`,
+          `${version.url} · head ${version.headSha} · base ${version.baseBranch} @ ${full ? version.mergeBase : version.mergeBase.slice(0, 10)}`,
         ]
       : []),
     ...review.jobs.map(({ verdict }, index) => {
@@ -268,7 +277,8 @@ export function reviewDetails(review: GroupReview, unreviewedReply?: string) {
             verdict.verdict,
             field(verdict.risks, 300),
             field(verdict.findings, 400),
-            field(verdict.evidence, 600),
+            // Short evidence is no reason to read the rest: the verdict stands on its own.
+            shorten(verdict.evidence, 300),
           ]
             .filter(Boolean)
             .join(" · ")
@@ -287,7 +297,7 @@ export function reviewDetails(review: GroupReview, unreviewedReply?: string) {
 }
 
 export function reviewReport(review: GroupReview, unreviewedReply?: string) {
-  const { report, next } = reviewDetails(review, unreviewedReply);
+  const { report, next } = reviewDetails(review, { unreviewedReply });
   return `${report}\n${next}`;
 }
 
@@ -298,13 +308,30 @@ export function reviewPrompt(
 ) {
   return [
     "Independently review this exact PR revision. Read only. Do not edit, publish, push, merge, or delegate.",
-    `${version.url} against ${version.baseBranch}. Run git diff ${version.mergeBase} ${version.headSha}. Inspect files at that commit with git show, never the moving working tree.`,
-    "Check the change against the lead's requirements. Give blocking findings with locations and reproduction steps. Use needs_decision only for what the lead must settle: a real risk, a dispute or a scope change. Say why in risks, and leave risks empty otherwise. Say in evidence what you verified and what you did not run. Hand in with t3_submit_output, then summarize in a few lines. T3 tracks this review, so link no PR and call no other T3 tool.",
+    `${version.url} against ${version.baseBranch}. The change is git diff ${version.mergeBase} ${version.headSha}. Inspect files at that commit with git show, never the moving working tree. Read what you need in few calls: one command can show several files.`,
+    "Check the change against the lead's requirements. Give blocking findings with locations and reproduction steps. Use needs_decision only for what the lead must settle: a real risk, a dispute or a scope change. Say why in risks, and leave risks empty otherwise. Say in evidence, in under 300 characters, what you verified and what you did not run. Hand in with t3_submit_output, then end with one line. T3 tracks this review, so link no PR and call no other T3 tool.",
     "The lead's assignment to the worker, for its requirements only. Its steps are not yours:",
     review.brief,
     ...(previous ? ["Earlier review and objections:", previous] : []),
   ].join("\n");
 }
+
+/** What a reviewer starts from: the whole change, or only what is new since an earlier review. */
+export interface ReviewDiff {
+  /** Absent when it is too large for a prompt. */
+  readonly text?: string | undefined;
+  /** The commit reviewed earlier. */
+  readonly since?: string;
+}
+
+/** Follows the prompt, whose git diff gives the whole change. */
+export const reviewDiffText = ({ text, since }: ReviewDiff, version: GroupReviewVersion) =>
+  [
+    since === undefined
+      ? "The whole change, so do not run that git diff again:"
+      : `Start with what changed since the commit reviewed earlier, git diff ${since} ${version.headSha}: check that it settles the earlier findings and breaks nothing. Read the rest of the change as needed.`,
+    ...(text === undefined ? [] : ["<diff>", text.trimEnd(), "</diff>"]),
+  ].join("\n");
 
 /** Each verdict takes only findings that fit it, so a mismatch is refused while it can be fixed. */
 export const reviewOutputSchema = (version: GroupReviewVersion) => {
@@ -319,7 +346,7 @@ export const reviewOutputSchema = (version: GroupReviewVersion) => {
     properties: {
       headSha: { type: "string", enum: [version.headSha] },
       verdict: { type: "string", enum: [verdict] },
-      evidence: { type: "string", minLength: 1, maxLength: 600 },
+      evidence: { type: "string", minLength: 1, maxLength: 1500 },
       risks: { type: "string", maxLength: 500, ...risks },
       findings: { type: "string", maxLength: 3000, ...findings },
     },

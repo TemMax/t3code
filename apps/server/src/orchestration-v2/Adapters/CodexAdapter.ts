@@ -1011,6 +1011,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
+    readonly reviewer?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1056,6 +1057,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               device: input.deviceToolsAvailable ?? false,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              reviewer: input.reviewer === true,
             },
           )
         : undefined;
@@ -1971,6 +1973,8 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const reviewer = mcpSession?.reviewer;
+  const hidesSkills = reviewer?.skills.length === 0;
   const mcpServerConfig: Record<string, Schema.Json> =
     t3Server === undefined
       ? {}
@@ -1984,15 +1988,19 @@ function codexThreadRuntimeParams(input: {
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
           // keeps polling it. A second, direct-only registration makes it a plain tool call.
-          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-            ...t3Server,
-            http_headers: {
-              ...t3Server.http_headers,
-              [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
-            },
-            enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-            omit_tools_from: ["code_mode", "deferred"],
-          },
+          ...(reviewer
+            ? {}
+            : {
+                [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                  ...t3Server,
+                  http_headers: {
+                    ...t3Server.http_headers,
+                    [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                  },
+                  enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                  omit_tools_from: ["code_mode", "deferred"],
+                },
+              }),
         };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
@@ -2041,7 +2049,8 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (tools.disabledAgentMcpServers ?? [])
+        // A reviewer starts none of the user's own servers.
+        (reviewer ? (input.mcpServerNames?.all ?? []) : (tools.disabledAgentMcpServers ?? []))
           .filter(
             (name) =>
               (input.mcpServerNames?.all ?? []).includes(name) &&
@@ -2051,10 +2060,11 @@ function codexThreadRuntimeParams(input: {
       ),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
-      ...(tools.disabledSkills.length === 0
+      ...(tools.disabledSkills.length === 0 && !hidesSkills
         ? {}
         : {
             skills: {
+              ...(hidesSkills ? { include_instructions: false } : {}),
               config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
             },
           }),
@@ -9545,6 +9555,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,
               ),
+              reviewer: mcpSession?.reviewer !== undefined,
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

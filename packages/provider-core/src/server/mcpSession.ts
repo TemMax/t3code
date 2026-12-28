@@ -63,6 +63,8 @@ export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly subagent?: boolean;
+  /** A group reviewer: T3 lists only the tool that hands in its result. */
+  readonly reviewer?: { readonly skills: ReadonlyArray<string> };
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;

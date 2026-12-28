@@ -744,7 +744,7 @@ export type GroupReviewVersion = typeof GroupReviewVersion.Type;
 export const GroupReviewVerdict = Schema.Struct({
   headSha: TrimmedNonEmptyString,
   verdict: Schema.Literals(["clean", "changes_requested", "needs_decision"]),
-  evidence: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),
+  evidence: TrimmedNonEmptyString.check(Schema.isMaxLength(1500)),
   risks: Schema.String.check(Schema.isMaxLength(500)),
   findings: Schema.String.check(Schema.isMaxLength(3000)),
 });
@@ -755,6 +755,8 @@ export const GroupReview = Schema.Struct({
   revision: TrimmedNonEmptyString,
   brief: TrimmedNonEmptyString.check(Schema.isMaxLength(8000)),
   reviewers: Schema.Array(ModelSelection).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  /** Skills the reviewers may use. They start with none. */
+  skills: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   round: Schema.Literals([0, 1, 2]),
   version: Schema.optional(GroupReviewVersion),
   jobs: Schema.Array(
@@ -784,6 +786,8 @@ export const GroupReviewLaunch = Schema.Struct({
   round: Schema.Literals([1, 2]),
   index: NonNegativeInt,
   version: GroupReviewVersion,
+  /** The changes the reviewer starts from, kept out of the worker's own thread. */
+  diff: Schema.optional(Schema.String),
 });
 export type GroupReviewLaunch = typeof GroupReviewLaunch.Type;
 

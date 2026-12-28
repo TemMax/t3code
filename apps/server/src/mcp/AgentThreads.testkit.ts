@@ -205,7 +205,7 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     /** Models the provider offers besides `modelSelection`. */
     readonly models?: ServerProvider["models"];
-    readonly reviewSource?: GroupReviewSource.GroupReviewSource["Service"];
+    readonly reviewSource?: Partial<GroupReviewSource.GroupReviewSource["Service"]>;
   } = {},
 ) {
   const cwd = yield* checkpointWorkspace(name);
@@ -291,12 +291,11 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
     GroupReportReactor.layer,
   ).pipe(
     Layer.provide(
-      Layer.succeed(
-        GroupReviewSource.GroupReviewSource,
-        options.reviewSource ?? {
-          read: () => Effect.die("Unexpected group review"),
-        },
-      ),
+      Layer.succeed(GroupReviewSource.GroupReviewSource, {
+        read: () => Effect.die("Unexpected group review"),
+        diff: () => Effect.undefined,
+        ...options.reviewSource,
+      }),
     ),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(layerSupport),

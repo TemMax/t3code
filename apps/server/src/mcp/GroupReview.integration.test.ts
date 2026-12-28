@@ -35,7 +35,14 @@ it.live(
     Effect.gen(function* () {
       let current = initial;
       const { layer, use } = yield* agentThreadsHarness(McpServer.McpServer, "group-review", {
-        reviewSource: { read: () => Effect.succeed(current) },
+        reviewSource: {
+          read: () => Effect.succeed(current),
+          diff: (_worker, version, reviewed) =>
+            Effect.succeed({
+              text: `patch of ${version.headSha}`,
+              ...(reviewed ? { since: reviewed.headSha } : {}),
+            }),
+        },
       });
       yield* Effect.gen(function* () {
         const h = yield* use;
@@ -65,7 +72,12 @@ it.live(
             ),
           );
         yield* h.startTurn(lead, "Assign independent review.");
-        const assign = yield* review(lead, "assign", { workerThreadId: author, brief, reviewers });
+        const assign = yield* review(lead, "assign", {
+          workerThreadId: author,
+          brief,
+          reviewers,
+          skills: ["csv-rules"],
+        });
         assert.equal(assign.status, "assigned");
         yield* h.startTurn(author, "Implement.");
         assert.include(h.prompts(author)[0], "t3_group_review");
@@ -81,6 +93,18 @@ it.live(
             assert.include(h.prompts(child)[0], brief);
             assert.include(h.prompts(child)[0], current.headSha);
             if (clean) assert.include(h.prompts(child)[0], "lost on restart");
+            // The reviewer starts from the patch, which stays out of the worker's own thread.
+            assert.include(h.prompts(child)[0], `<diff>\npatch of ${current.headSha}\n</diff>`);
+            assert.equal(h.prompts(child)[0]!.includes(`git diff ${initial.headSha}`), clean);
+            assert.notInclude(
+              JSON.stringify(yield* h.orchestrator.getThreadProjection(author)),
+              "patch of",
+            );
+            assert.deepEqual((yield* h.projections.getThread(child)).leanSession, {
+              level: "tools",
+              skills: ["csv-rules"],
+              reviewer: true,
+            });
             yield* h.reactor.handle(yield* h.endTurn(author));
             assert.lengthOf(yield* reports, 0);
             const submitted = yield* h.invokeAs(child, "t3_submit_output", {
@@ -146,7 +170,10 @@ it.live(
         current = { ...current, checks: "pending" };
         assert.equal((yield* review(lead, "accept", accept)).status, "waiting_ci");
         current = { ...current, checks: "passing" };
-        assert.equal((yield* review(lead, "accept", accept)).status, "accepted");
+        const accepted = yield* review(lead, "accept", accept);
+        assert.equal(accepted.status, "accepted");
+        // The lead has read the report, so the answer to its decision does not repeat it.
+        assert.isUndefined(accepted.report);
         current = { ...current, headSha: "d".repeat(40) };
         const waited = yield* h.invokeAs(lead, "t3_thread_wait", { threadId: author });
         assert.include(JSON.stringify(waited.structuredContent), "review stale");
@@ -201,7 +228,7 @@ it.live(
         assert.isDefined(refusal(yield* action(author, { action: "assign", brief, reviewers })));
         const reason = "Requirement conflicts with offline use.";
         const dispute = yield* action(author, { action: "dispute", reason });
-        assert.deepInclude(dispute.structuredContent, { status: "needs_decision", reason });
+        assert.deepInclude(dispute.structuredContent, { status: "needs_decision" });
         yield* h.reactor.handle(yield* h.endTurn(author));
         const { messages } = yield* h.projections.getThreadRecords(lead, ["messages"], {
           groupWorkerNotificationsOnly: true,
@@ -214,7 +241,7 @@ it.live(
             workerThreadId: author,
             reason: "Keep offline support.",
           })).structuredContent,
-          { status: "returned", reason: "Keep offline support." },
+          { status: "returned" },
         );
         assert.deepInclude(
           (yield* action(lead, { action: "disable", workerThreadId: author })).structuredContent,
@@ -370,12 +397,13 @@ it.live(
         assert.isUndefined((yield* stored).decision);
         // Nothing would ask the lead again, so its decision holds while CI runs.
         host = Effect.succeed({ ...initial, checks: "pending" });
-        assert.deepInclude(yield* answer, { status: "waiting_ci", reason });
+        assert.equal((yield* answer).status, "waiting_ci");
         host = Effect.succeed(initial);
-        assert.deepInclude(
-          (yield* h.invokeAs(author, "t3_group_review", { action: "read" })).structuredContent,
-          { status: "accepted", reason },
-        );
+        const read = yield* h
+          .invokeAs(author, "t3_group_review", { action: "read" })
+          .pipe(Effect.flatMap((result) => decodeReview(result.structuredContent)));
+        assert.equal(read.status, "accepted");
+        assert.include(read.report, reason);
 
         const reopen = (change: Partial<GroupReview>) =>
           Effect.gen(function* () {

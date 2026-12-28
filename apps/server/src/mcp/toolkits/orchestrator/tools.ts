@@ -409,7 +409,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 export const GroupReviewToolkit = Toolkit.make(
   Tool.make("t3_group_review", {
     description:
-      "Independent PR review for a worker group. Lead: assign with workerThreadId, brief (full task and criteria) and reviewers, then tell the worker. Worker: submit with linked PR url, dispute with reason. Either: read. Lead: accept with workerThreadId and full expectedHeadSha (plus reason when it needs a decision), return with reason, or disable. No hosting action.",
+      "Independent PR review for a worker group. Lead: assign with workerThreadId, brief (full task and criteria) and reviewers, then tell the worker. Reviewers get no skills or MCP servers but skills named here. Worker: submit with linked PR url, dispute with reason. Either: read. Lead: accept with workerThreadId and full expectedHeadSha (plus reason when it needs a decision), return with reason, or disable. No hosting action.",
     parameters: OrchestratorMcpGroupReviewInput,
     success: OrchestratorMcpGroupReviewResult,
     failure: OrchestratorMcpFailure,

@@ -675,6 +675,13 @@ export const layerWithOptions = (
           ).flatMap(([name, config]) => (config.transport ? [name] : [])),
         ),
       });
+      /** A reviewer works without the user's MCP servers; what is switched off stays off. */
+      const threadTools = (settings: ServerSettingsValue, thread: OrchestrationV2AppThread) => {
+        const tools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+        return thread.leanSession?.reviewer === true
+          ? agentTools([], tools.disabledSkills, tools.disabledAgentMcpServers)
+          : tools;
+      };
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
@@ -691,8 +698,10 @@ export const layerWithOptions = (
             const thread = yield* projectionStore.getThread(threadId);
             const mcp = {
               mcpProject: mcpProjectFor(settings, thread),
-              tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+              tools: threadTools(settings, thread),
             };
+            if (thread.leanSession?.reviewer === true)
+              return { ...mcp, browser: false, device: false };
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -901,7 +910,7 @@ export const layerWithOptions = (
               Effect.orElseSucceed(() => undefined),
             );
             if (!mcpGatewayEnabled || settings === undefined) return session;
-            const configured = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+            const configured = threadTools(settings, thread);
             // Compare before shell expansion and OAuth routing so unchanged turns do neither.
             if (configured.fingerprint === fingerprint) return session;
             const tools = yield* withEnvironmentReferences(threadId, configured);
@@ -958,10 +967,11 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
+            const caller = yield* projectionStore
+              .getThread(threadId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const subagent = caller?.lineage.relationshipToParent === "subagent";
+            const reviewer = caller?.leanSession?.reviewer === true;
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -987,7 +997,8 @@ export const layerWithOptions = (
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
-                (resolved.thread.subagent === true) === subagent
+                (resolved.thread.subagent === true) === subagent &&
+                (resolved.thread.reviewer === true) === reviewer
               ) {
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
@@ -1027,10 +1038,12 @@ export const layerWithOptions = (
               browserToolsAvailable,
               capabilities,
               subagent,
+              reviewer,
             });
             yield* mcpSessions.set({
               ...credential.config,
               subagent,
+              ...(reviewer ? { reviewer: { skills: caller.leanSession.skills } } : {}),
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),
               tools: yield* routeThroughGateway(credential.config, tools),

@@ -175,6 +175,11 @@ export const OrchestratorMcpGroupReviewInput = Schema.Struct({
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
   ),
+  skills: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).check(
+      Schema.isMaxLength(10),
+    ),
+  ),
   url: Schema.optional(TrimmedNonEmptyString),
   expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
   reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1200))),
@@ -188,8 +193,7 @@ export const OrchestratorMcpGroupReviewResult = Schema.Struct({
   report: Schema.optional(TrimmedNonEmptyString),
   brief: Schema.optional(TrimmedNonEmptyString),
   reason: Schema.optional(TrimmedNonEmptyString),
-  tasks: Schema.optional(GroupReview.fields.jobs),
-  version: GroupReview.fields.version,
+  reviewThreadIds: Schema.optional(Schema.Array(ThreadId)),
   reviewers: Schema.optional(GroupReview.fields.reviewers),
   next: Schema.optional(TrimmedNonEmptyString),
 });

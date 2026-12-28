@@ -2049,6 +2049,49 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("starts a group reviewer without the user's servers, skills or T3 guidance", () =>
+    Effect.gen(function* () {
+      const scenario = "reviewer";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-reviewer"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: false,
+        reviewer: { skills: [] },
+      });
+      const { controller, thread } = yield* openCodexHarness({
+        scenario,
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: { mcp_servers: { own: { command: "node" }, "t3-code": { url: "x" } } },
+                  origins: {},
+                })
+              : fallback(),
+        },
+      });
+      yield* thread.turn("Review it");
+      const paramsOf = (method: string) =>
+        controller.requests().find((request) => request.method === method)?.params as {
+          readonly config?: Record<string, unknown>;
+          readonly additionalContext?: Record<string, unknown>;
+        };
+      const config = paramsOf("thread/start").config ?? {};
+      assert.equal(config["mcp_servers.own.enabled"], false);
+      assert.notProperty(config, "mcp_servers.t3-code.enabled");
+      assert.isDefined(config["mcp_servers.t3-code"]);
+      assert.notProperty(config, "mcp_servers.t3-code-direct");
+      assert.deepEqual(config.skills, { include_instructions: false, config: [] });
+      assert.deepEqual(Object.keys(paramsOf("turn/start").additionalContext ?? {}), [
+        "t3_code_runtime",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("asks Codex to refresh MCP tools when a server says its list changed", () =>
     Effect.gen(function* () {
       const { controller } = yield* openCodexHarness({ scenario: "mcp-tool-list-changed" });

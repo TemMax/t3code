@@ -66,7 +66,12 @@ const layerTest = ProviderReplayHarness.layerWithRegistry(
 
 const layerReviewedBy = (read: GroupReviewSource.GroupReviewSource["Service"]["read"]) =>
   GroupReportReactor.layer.pipe(
-    Layer.provide(Layer.succeed(GroupReviewSource.GroupReviewSource, { read })),
+    Layer.provide(
+      Layer.succeed(GroupReviewSource.GroupReviewSource, {
+        read,
+        diff: () => Effect.undefined,
+      }),
+    ),
     Layer.provideMerge(layerTest),
   );
 const layerReactorTest = layerReviewedBy((worker) => Effect.succeed(worker.groupReview!.version!));

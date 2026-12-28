@@ -186,7 +186,7 @@ export function groupTurnSummary(input: {
         ]),
     ...(isLead && workers.some((worker) => worker.review)
       ? [
-          "Use t3_group_review read for evidence. Decide on a ready version with accept or return. Open a diff only for risk, dispute or user request.",
+          "Decide on a ready version from its report with t3_group_review accept or return, always naming workerThreadId. Use read only without a report or for one marked shortened. Open a diff only for risk, dispute or user request.",
         ]
       : []),
     ...(!isLead && workers.some((worker) => worker.threadId === self && worker.review)

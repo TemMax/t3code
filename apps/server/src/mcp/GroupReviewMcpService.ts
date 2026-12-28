@@ -14,6 +14,7 @@ import {
   CHANGED_SINCE_REVIEW,
   fullyReviewed,
   worthRechecking,
+  reviewDiffText,
   reviewPrompt,
   reviewStatus,
   reviewDetails,
@@ -46,24 +47,27 @@ export class GroupReviewMcpService extends Context.Service<
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-function result(workerThreadId: ThreadId, review: GroupReview | undefined, details = false) {
+/** What an action changed. The report itself already reached the lead, so only a read repeats it. */
+function result(workerThreadId: ThreadId, review: GroupReview | undefined) {
   if (!review) return { workerThreadId, status: "disabled" as const };
-  const reason = review.decisionReason ?? review.dispute;
+  const { status, next } = reviewDetails(review);
   return {
     workerThreadId,
-    ...reviewDetails(review),
+    status,
+    next,
     ...(review.version ? { headSha: review.version.headSha } : {}),
-    ...(details
-      ? {
-          brief: review.brief,
-          reviewers: review.reviewers,
-          ...(review.version ? { version: review.version } : {}),
-        }
-      : {}),
+  };
+}
+
+function readResult(workerThreadId: ThreadId, review: GroupReview | undefined, reason?: string) {
+  if (!review) return result(workerThreadId, review);
+  return {
+    ...result(workerThreadId, review),
+    report: reviewDetails(review, { full: true }).report,
+    brief: review.brief,
+    reviewers: review.reviewers,
+    reviewThreadIds: review.jobs.map((job) => job.threadId),
     ...(reason ? { reason } : {}),
-    tasks: details
-      ? review.jobs
-      : review.jobs.map(({ taskId, threadId, runId }) => ({ taskId, threadId, runId })),
   };
 }
 
@@ -163,14 +167,16 @@ const make = Effect.gen(function* () {
           : yield* load(input.workerThreadId);
       const isLead = worker.groupParentThreadId === self.id;
       if (!worker.groupParentThreadId || (!isLead && worker.id !== self.id))
-        return yield* invalid("Use your own assignment or name one of your group's workers.");
+        return yield* invalid(
+          "Pass workerThreadId: one of your group's workers. Only a worker may leave it out.",
+        );
       const review = worker.groupReview;
       if (input.action === "read") {
         if (review && worthRechecking(review)) {
           const { shown, reason } = yield* recheck(worker, review);
-          return { ...result(worker.id, shown, true), ...(reason ? { reason } : {}) };
+          return readResult(worker.id, shown, reason);
         }
-        return result(worker.id, review, true);
+        return readResult(worker.id, review);
       }
       const workerAction = input.action === "submit" || input.action === "dispute";
       if (isLead === workerAction)
@@ -202,6 +208,7 @@ const make = Effect.gen(function* () {
           revision: id,
           brief: input.brief,
           reviewers,
+          ...(input.skills?.length ? { skills: input.skills } : {}),
           round: 0,
           jobs: [],
           ...(review?.decision === "returned" ? { previous: reviewHistory(review) } : {}),
@@ -288,6 +295,7 @@ const make = Effect.gen(function* () {
       const round = same ? review.round : nextReviewRound(review, version);
       if (!round) return yield* invalid("No autonomous review round available. Consult the lead.");
       const task = reviewPrompt(review, version, same ? review.previous : reviewHistory(review));
+      const diff = yield* source.diff(worker, version, same ? undefined : review.version);
       const launch = Effect.gen(function* () {
         for (const [index, reviewer] of review.reviewers.entries()) {
           if (same && index < review.jobs.length) continue;
@@ -304,7 +312,16 @@ const make = Effect.gen(function* () {
                 options: reviewer.options ?? [],
               },
             },
-            { launch: { id: review.id, index, round, version }, modelSelection: reviewer },
+            {
+              launch: {
+                id: review.id,
+                index,
+                round,
+                version,
+                ...(diff ? { diff: reviewDiffText(diff, version) } : {}),
+              },
+              modelSelection: reviewer,
+            },
           );
         }
       });

@@ -133,6 +133,39 @@ it.live(
       assert.deepInclude(yield* Effect.flip(read), { reason: "draft", headSha });
       answer = { headSha: "c".repeat(40) };
       assert.deepInclude(yield* Effect.flip(read), { reason: "missing", headSha: "c".repeat(40) });
+      const version = {
+        ...reference,
+        url,
+        headSha,
+        baseBranch: "main",
+        mergeBase,
+        checks: "passing" as const,
+      };
+      yield* git("checkout", "--quiet", headSha);
+      const push = (text: string) =>
+        fs
+          .writeFileString(`${cwd}/filter.txt`, text)
+          .pipe(Effect.andThen(git("add", "filter.txt")), Effect.andThen(commit("fix")));
+      const reviewed = { ...version, headSha: yield* push("first\n") };
+      const fixed = { ...version, headSha: yield* push("first\nsecond\n") };
+      const large = { ...version, headSha: yield* push("x".repeat(30_000)) };
+      const diff = (next: typeof version, previous?: typeof version) =>
+        Effect.gen(function* () {
+          return yield* (yield* GroupReviewSource.GroupReviewSource).diff(worker, next, previous);
+        }).pipe(Effect.provide(GroupReviewSource.layer.pipe(Layer.provide(pr.layer))));
+      const whole = yield* diff(fixed);
+      assert.include(whole?.text, "+first\n+second");
+      assert.isUndefined(whole?.since);
+      const since = yield* diff(fixed, reviewed);
+      assert.equal(since?.since, reviewed.headSha);
+      assert.include(since?.text, " first\n+second");
+      // A rebased branch would show the target's own changes as the worker's.
+      assert.deepEqual(yield* diff(fixed, { ...reviewed, mergeBase: current }), whole);
+      assert.deepEqual(yield* diff(fixed, { ...reviewed, headSha: "c".repeat(40) }), whole);
+      assert.deepEqual(yield* diff(fixed, fixed), whole);
+      assert.isUndefined(yield* diff(large));
+      assert.deepEqual(yield* diff(large, reviewed), { since: reviewed.headSha, text: undefined });
+      yield* git("checkout", "--quiet", "main");
       assert.equal(yield* git("rev-parse", "HEAD"), current);
       assert.equal(yield* git("for-each-ref", "refs/t3/fetch-ref"), "");
     }).pipe(Effect.provide(gitLayer)),

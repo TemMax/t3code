@@ -8,10 +8,11 @@ import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { ownPullRequestRepositories } from "../pullRequest/pullRequestSyncKey.ts";
-import { refreshedReview, refusedReview } from "./GroupReview.ts";
+import { type ReviewDiff, refreshedReview, refusedReview } from "./GroupReview.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -65,6 +66,12 @@ export class GroupReviewSource extends Context.Service<
       worker: OrchestrationV2AppThread,
       key: ThreadPullRequestKey,
     ) => Effect.Effect<GroupReviewVersion, ReviewVersionUnavailable>;
+    /** What a reviewer starts from, or undefined to leave it to the command in its task. */
+    readonly diff: (
+      worker: OrchestrationV2AppThread,
+      version: GroupReviewVersion,
+      reviewed: GroupReviewVersion | undefined,
+    ) => Effect.Effect<ReviewDiff | undefined>;
   }
 >()("t3/orchestration-v2/GroupReviewSource") {}
 
@@ -86,6 +93,9 @@ export const recheckReview = Effect.fn("GroupReviewSource.recheckReview")(functi
     }),
   );
 });
+
+/** A larger diff is read in parts by the reviewer, which picks what matters. */
+const REVIEW_DIFF_MAX_BYTES = 24_000;
 
 const isVersionUnavailable = Schema.is(ReviewVersionUnavailable);
 
@@ -177,6 +187,48 @@ const make = Effect.gen(function* () {
         : new ReviewVersionUnavailable({ reason: "unavailable", cause }),
     ),
   );
-  return GroupReviewSource.of({ read });
+  const diff: GroupReviewSource["Service"]["diff"] = Effect.fn("GroupReviewSource.diff")(
+    function* (worker, version, reviewed) {
+      const project = yield* pr.addressedProject(worker.projectId);
+      if (!project) return undefined;
+      const patch = (from: string) =>
+        git
+          .execute({
+            cwd: project.workspaceRoot,
+            operation: "GroupReviewSource.diff",
+            args: [
+              "-c",
+              "diff.relative=false",
+              "diff",
+              "--no-color",
+              "--no-ext-diff",
+              "--no-textconv",
+              from,
+              version.headSha,
+            ],
+            maxOutputBytes: REVIEW_DIFF_MAX_BYTES,
+          })
+          .pipe(
+            Effect.map(({ stdout }) => stdout),
+            // Too large to embed: the reviewer runs git itself.
+            Effect.orElseSucceed(() => undefined),
+          );
+      // On another merge base the difference would also show what the target branch changed.
+      if (reviewed && reviewed.mergeBase === version.mergeBase) {
+        const since = reviewed.headSha;
+        const kept = yield* git
+          .resolveCommit({ cwd: project.workspaceRoot, revision: since })
+          .pipe(Effect.option);
+        if (Option.isSome(kept)) {
+          const text = yield* patch(since);
+          if (text !== "") return { since, text };
+        }
+      }
+      const text = yield* patch(version.mergeBase);
+      return text ? { text } : undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+  return GroupReviewSource.of({ read, diff });
 });
 export const layer = Layer.effect(GroupReviewSource, make);

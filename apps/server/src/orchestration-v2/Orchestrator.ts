@@ -13514,6 +13514,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.groupReview === undefined
+          ? {}
+          : {
+              leanSession: {
+                level: "tools" as const,
+                skills: parentProjection.thread.groupReview?.skills ?? [],
+                reviewer: true as const,
+              },
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -13637,7 +13646,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: childThreadId,
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
-        text: command.task,
+        text:
+          command.groupReview?.diff === undefined
+            ? command.task
+            : `${command.task}\n${command.groupReview.diff}`,
         attachments: [],
         ...(command.groupReview === undefined
           ? {}
