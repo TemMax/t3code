@@ -1114,6 +1114,7 @@ export function pullRequestLookup(changeRequest: {
 
 export interface GitHubPullRequestSummary {
   readonly number: number;
+  readonly headSha: string;
   readonly title: string;
   readonly url: string;
   readonly headBranch: string;
@@ -1139,6 +1140,7 @@ export function toPullRequestSummary(
 ): GitHubPullRequestSummary {
   return {
     number: pr.number,
+    headSha: pr.headRefOid,
     title: pr.title,
     url: pr.url,
     headBranch: pr.headRefName,

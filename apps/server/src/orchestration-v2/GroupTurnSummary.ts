@@ -17,6 +17,7 @@ export interface GroupSummaryMember {
   readonly snoozed: boolean;
   readonly question: { readonly askedOf: "user" | "lead"; readonly text: string } | null;
   readonly openPullRequests: ReadonlyArray<number>;
+  readonly review?: string;
 }
 
 const QUESTION_TEXT_LIMIT = 200;
@@ -86,6 +87,7 @@ export function groupSummaryMember(
     | "latestRunCompletedAt"
     | "pendingGuestMessageCount"
     | "pullRequests"
+    | "groupReviewSummary"
   >,
   nowMs: number,
   asked?: { readonly askedOf: "user" | "lead"; readonly text: string },
@@ -115,6 +117,7 @@ export function groupSummaryMember(
     settled,
     snoozed: isSnoozed(thread, nowMs),
     question,
+    ...(thread.groupReviewSummary ? { review: thread.groupReviewSummary.text } : {}),
     openPullRequests: (thread.pullRequests ?? [])
       .filter((link) => link.source !== "stack-dismissed" && link.snapshot?.state === "open")
       .map((link) => link.number)
@@ -134,7 +137,8 @@ export function groupTurnSummary(input: {
   readonly lead: GroupSummaryMember;
   readonly workers: ReadonlyArray<GroupSummaryMember>;
   readonly boardChanges: ReadonlyArray<GroupBoardChange>;
-}): { readonly text: string; readonly fingerprint: string } {
+  readonly previousMembers?: ReadonlyMap<ThreadId, string>;
+}) {
   const { self, lead, workers, boardChanges } = input;
   const isLead = lead.threadId === self;
   const line = (member: GroupSummaryMember, marks: ReadonlyArray<string>) => {
@@ -152,13 +156,26 @@ export function groupTurnSummary(input: {
             .map((number) => `#${number}`)
             .join(", ")} open`;
     const flags = [member.settled ? ", settled" : "", member.snoozed ? ", snoozed" : ""].join("");
-    return `- ${member.title}${label}: ${member.state}${ask}${pullRequests}${flags}`;
+    const review = member.review ? `, ${member.review} (workerThreadId ${member.threadId})` : "";
+    return `- ${member.title}${label}: ${member.state}${ask}${pullRequests}${review}${flags}`;
   };
   const you = (member: GroupSummaryMember) => (member.threadId === self ? ["you"] : []);
+  const memberLines = new Map(
+    [lead, ...workers].map((member) => [
+      member.threadId,
+      line(member, member === lead ? ["lead", ...you(member)] : you(member)),
+    ]),
+  );
+  const previous =
+    isLead && workers.some((worker) => worker.review) ? input.previousMembers : undefined;
   const text = [
-    `T3 group "${lead.title}" (you are ${isLead ? "the lead" : "a worker"}):`,
-    line(lead, ["lead", ...you(lead)]),
-    ...workers.map((worker) => line(worker, you(worker))),
+    `T3 group "${lead.title}" (you are ${isLead ? "the lead" : "a worker"})${previous ? " · changes" : ""}:`,
+    ...[...memberLines].flatMap(([id, rendered]) =>
+      previous?.get(id) === rendered ? [] : [rendered],
+    ),
+    ...[...(previous?.keys() ?? [])].flatMap((id) =>
+      memberLines.has(id) ? [] : [`- Left the group: ${id}`],
+    ),
     ...(boardChanges.length === 0
       ? []
       : [
@@ -167,6 +184,16 @@ export function groupTurnSummary(input: {
             .join("; ")}`,
           "Read the board with t3_thread_board.",
         ]),
+    ...(isLead && workers.some((worker) => worker.review)
+      ? [
+          "Use t3_group_review read for evidence. Decide on a ready version with accept or return. Open a diff only for risk, dispute or user request.",
+        ]
+      : []),
+    ...(!isLead && workers.some((worker) => worker.threadId === self && worker.review)
+      ? [
+          "Use t3_group_review read for your assignment. If assigned, submit the linked PR before finishing. On changes_requested, verify and fix within scope and permissions, then submit once more. Dispute objections. Do not send duplicate reports or launch your own reviewer.",
+        ]
+      : []),
     // The user answers a worker's own request in that worker's thread; a message cannot.
     ...(isLead && workers.some((worker) => worker.question?.askedOf === "lead")
       ? [
@@ -186,8 +213,9 @@ export function groupTurnSummary(input: {
       member.question?.askedOf ?? null,
       member.question?.text ?? null,
       member.openPullRequests,
+      member.review,
     ]),
     ...boardChanges.map((change) => [change.topicId, change.updatedAt]),
   ]);
-  return { text, fingerprint };
+  return { text, fingerprint, memberLines };
 }

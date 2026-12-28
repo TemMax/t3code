@@ -118,6 +118,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         pinScope: _pinScope,
         // The source's board and notes stay keyed to the source, so their counters stay there too.
         groupReportNow: _groupReportNow,
+        groupReview: _groupReview,
         boardTopicCount: _boardTopicCount,
         boardUpdatedAt: _boardUpdatedAt,
         boardViewedAt: _boardViewedAt,

@@ -148,6 +148,7 @@ export function withCreationProvenance(
       const {
         linkOrigin: _linkOrigin,
         groupParentThreadId: _groupParentThreadId,
+        groupReviewers: _groupReviewers,
         delegatedFrom: _delegatedFrom,
         launchedFrom: _launchedFrom,
         initialMessage: _initialMessage,
@@ -164,10 +165,13 @@ export function withCreationProvenance(
       const { groupQuestion: _groupQuestion, ...rest } = command;
       return { ...rest, ...provenance };
     }
+    case "delegated_task.request": {
+      const { groupReview: _groupReview, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
     default:
       return command;

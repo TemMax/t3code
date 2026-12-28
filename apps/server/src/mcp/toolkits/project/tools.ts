@@ -18,6 +18,7 @@ import {
   clampedPositiveInt,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpGroupWake,
+  OrchestratorMcpGroupReviewInput,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
@@ -230,6 +231,10 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
     wake: Schema.optional(OrchestratorMcpGroupWake),
+    reviewers: OrchestratorMcpGroupReviewInput.fields.reviewers.annotate({
+      description:
+        "Lead only. Independent review for this worker's PR. Message contains the task and criteria (max 8000 characters). Worker submits via t3_group_review.",
+    }),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description: "As in `t3_thread_send`. Needs `message`.",

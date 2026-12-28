@@ -236,6 +236,10 @@ export const hiddenFromOutsideClients = (): boolean => {
   return scope === undefined || scope.thread !== undefined;
 };
 
+/** `hiddenFromOutsideClients`, and hidden from a delegated child. */
+export const hiddenOutsideMainThreads = (): boolean =>
+  hiddenFromOutsideClients() && hiddenFromSubagents();
+
 /** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
 export const hiddenWithoutBackgroundWait = (): boolean => {
   const fiber = Fiber.getCurrent();

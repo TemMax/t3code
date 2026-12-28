@@ -181,6 +181,11 @@ describe("threadBoard", () => {
         },
       }),
     ).not.toBe(baseKey);
+    expect(
+      keyOf({
+        source: { ...base.source, groupReviewSummary: { status: "ready", text: "Review ready" } },
+      }),
+    ).not.toBe(baseKey);
     expect(keyOf({ activity: { phase: "implementing", label: "Editing" } })).not.toBe(baseKey);
     expect(keyOf({ activity: { phase: "testing", label: "Testing" } })).not.toBe(
       keyOf({ activity: { phase: "implementing", label: "Editing" } }),

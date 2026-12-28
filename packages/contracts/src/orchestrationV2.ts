@@ -715,6 +715,78 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+export const GroupReviewStatus = Schema.Literals([
+  "assigned",
+  "reviewing",
+  "changes_requested",
+  "needs_decision",
+  "failed",
+  "waiting_ci",
+  "unverified",
+  "stale",
+  "ready",
+  "accepted",
+  "returned",
+  "merged",
+]);
+export type GroupReviewStatus = typeof GroupReviewStatus.Type;
+
+export const GroupReviewVersion = Schema.Struct({
+  ...ThreadPullRequestKey.fields,
+  url: TrimmedNonEmptyString,
+  headSha: TrimmedNonEmptyString,
+  baseBranch: GitRefName,
+  mergeBase: TrimmedNonEmptyString,
+  checks: Schema.NullOr(PullRequestChecksState),
+});
+export type GroupReviewVersion = typeof GroupReviewVersion.Type;
+
+export const GroupReviewVerdict = Schema.Struct({
+  headSha: TrimmedNonEmptyString,
+  verdict: Schema.Literals(["clean", "changes_requested", "needs_decision"]),
+  evidence: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),
+  risks: Schema.String.check(Schema.isMaxLength(500)),
+  findings: Schema.String.check(Schema.isMaxLength(3000)),
+});
+export type GroupReviewVerdict = typeof GroupReviewVerdict.Type;
+
+export const GroupReview = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  revision: TrimmedNonEmptyString,
+  brief: TrimmedNonEmptyString.check(Schema.isMaxLength(8000)),
+  reviewers: Schema.Array(ModelSelection).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  round: Schema.Literals([0, 1, 2]),
+  version: Schema.optional(GroupReviewVersion),
+  jobs: Schema.Array(
+    Schema.Struct({
+      taskId: NodeId,
+      threadId: ThreadId,
+      runId: RunId,
+      verdict: Schema.optional(Schema.NullOr(GroupReviewVerdict)),
+    }),
+  ),
+  firstRunOrdinal: Schema.optional(NonNegativeInt),
+  decidedThrough: Schema.optional(NonNegativeInt),
+  previous: Schema.optional(Schema.String),
+  /** Why the lead returned the work, or accepted it over an objection or a risk. */
+  decisionReason: Schema.optional(Schema.String),
+  dispute: Schema.optional(Schema.String),
+  /** `unverified` is only shown: a host that cannot be read never changes the stored review. */
+  issue: Schema.optional(Schema.Literals(["stale", "unverified", "failed", "merged"])),
+  /** When the status last changed. It tells a second "ready" from the one already reported. */
+  statusAt: Schema.optional(IsoDateTime),
+  decision: Schema.optional(Schema.Literals(["accepted", "returned"])),
+});
+export type GroupReview = typeof GroupReview.Type;
+
+export const GroupReviewLaunch = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  round: Schema.Literals([1, 2]),
+  index: NonNegativeInt,
+  version: GroupReviewVersion,
+});
+export type GroupReviewLaunch = typeof GroupReviewLaunch.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -777,6 +849,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   groupLaunchedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** The lead asked for this worker's report at once instead of with the whole group's. */
   groupReportNow: Schema.optional(Schema.Boolean),
+  groupReview: Schema.optional(GroupReview),
   boardTopicCount: Schema.optional(NonNegativeInt),
   pendingNoteCount: Schema.optional(NonNegativeInt),
   pendingNotesUpdatedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -3473,6 +3546,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   pinScope: Schema.optional(Schema.NullOr(ThreadPinScope)),
   groupParentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  groupReviewSummary: Schema.optional(
+    Schema.Struct({ status: GroupReviewStatus, text: TrimmedNonEmptyString }),
+  ),
   groupOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   groupLaunchedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   boardTopicCount: Schema.optional(NonNegativeInt),
@@ -3579,6 +3655,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   pinScope: OrchestrationV2ThreadShell.fields.pinScope,
   groupParentThreadId: OrchestrationV2ThreadShell.fields.groupParentThreadId,
+  groupReviewSummary: OrchestrationV2ThreadShell.fields.groupReviewSummary,
   groupOrderKey: OrchestrationV2ThreadShell.fields.groupOrderKey,
   groupLaunchedByThreadId: OrchestrationV2ThreadShell.fields.groupLaunchedByThreadId,
   boardTopicCount: OrchestrationV2ThreadShell.fields.boardTopicCount,
@@ -4323,6 +4400,7 @@ export const OrchestrationV2Command = Schema.Union([
     /** Only the server sets this; a client's thread.create never carries one. */
     groupParentThreadId: Schema.optional(ThreadId),
     groupReportNow: Schema.optional(Schema.Boolean),
+    groupReviewers: Schema.optional(GroupReview.fields.reviewers),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread another thread's agent launched. */
@@ -4873,6 +4951,7 @@ export const OrchestrationV2Command = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     role: Schema.optional(OrchestratorMcpTaskRole),
     teamStep: Schema.optional(AgentTeamStep),
+    groupReview: Schema.optional(GroupReviewLaunch),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -4933,6 +5012,14 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.group-review.update"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    leadThreadId: ThreadId,
+    expectedRevision: Schema.NullOr(TrimmedNonEmptyString),
+    review: Schema.NullOr(GroupReview),
+  }),
   // The team flow runtime, or the intake for a signed-in person's decision or control.
   Schema.Struct({
     type: Schema.Literal("team-flow.apply"),

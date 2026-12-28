@@ -17,6 +17,8 @@ import {
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpGroupReviewInput,
+  OrchestratorMcpGroupReviewResult,
   OrchestratorMcpDeleteScheduledTaskInput,
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpEnvironmentTarget,
@@ -60,6 +62,7 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as GroupReviewMcpService from "../../GroupReviewMcpService.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 
@@ -402,6 +405,25 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+
+export const GroupReviewToolkit = Toolkit.make(
+  Tool.make("t3_group_review", {
+    description:
+      "Independent PR review for a worker group. Lead: assign with workerThreadId, brief (full task and criteria) and reviewers, then tell the worker. Worker: submit with linked PR url, dispute with reason. Either: read. Lead: accept with workerThreadId and full expectedHeadSha (plus reason when it needs a decision), return with reason, or disable. No hosting action.",
+    parameters: OrchestratorMcpGroupReviewInput,
+    success: OrchestratorMcpGroupReviewResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService.ThreadManagementService,
+      GroupReviewMcpService.GroupReviewMcpService,
+    ],
+  })
+    .annotate(Tool.Title, "Review a group assignment")
+    .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideMainThreads),
+);
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,

@@ -540,6 +540,77 @@ it.effect("a worker launched by a thread starts with that thread's tool override
   ),
 );
 
+it.effect("a group lead can pin the worker's independent reviewer at launch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const lead = liveThreadShell(ThreadId.make("thread:lead"), {
+        activeRunId: RunId.make("run:lead"),
+      });
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        callerThread: lead,
+        pullRequests: true,
+        providers: (
+          [
+            [lead.providerInstanceId, "authenticated"],
+            [ProviderInstanceId.make("signed-out"), "unauthenticated"],
+          ] as const
+        ).map(([instanceId, auth]) => ({
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: auth },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: ["claude-opus", "reviewer"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: null,
+          })),
+          slashCommands: [],
+          skills: [],
+        })),
+      });
+      const reviewers = [
+        {
+          providerInstanceId: lead.providerInstanceId,
+          model: "reviewer",
+          options: [{ id: "effort", value: "high" }],
+        },
+      ];
+      const request = { projectId, title: "Worker", modelSelection, reviewers };
+      yield* call("t3_thread_launch", request);
+      yield* call("t3_thread_launch", {
+        ...request,
+        message: "Check input validation.",
+        reviewers: [{ ...reviewers[0], model: "missing" }],
+      });
+      yield* call("t3_thread_launch", {
+        ...request,
+        message: "Check input validation.",
+        reviewers: [{ ...reviewers[0], providerInstanceId: "signed-out" }],
+      });
+      expect(launched).toHaveLength(0);
+      yield* call("t3_thread_launch", { ...request, message: "Check input validation." });
+      expect(launched[0]).toMatchObject({
+        groupParentThreadId: lead.id,
+        groupReviewers: [
+          {
+            instanceId: lead.providerInstanceId,
+            model: "reviewer",
+            options: reviewers[0]!.options,
+          },
+        ],
+      });
+    }),
+  ),
+);
+
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -57,6 +57,23 @@ A worker's message to its lead is a note read at the lead's next turn; mode "ask
   ).toEqual([`T3 group "Ship groups" (you are the lead):`, "- Ship groups (lead, you): working"]);
 });
 
+it("restores all review decisions in a new context and otherwise reports only changed workers", () => {
+  const ready = { ...worker1, review: "PR #42 · review ready" };
+  const input = { self: lead.threadId, lead, workers: [ready, worker2], boardChanges: [] };
+  const first = groupTurnSummary(input);
+  const updated = groupTurnSummary({
+    ...input,
+    previousMembers: first.memberLines,
+    workers: [{ ...ready, review: "PR #42 · review accepted" }, worker2],
+  });
+  expect(first.text).toContain("workerThreadId worker-1");
+  expect(first.text).toContain("Mobile side");
+  expect(updated.fingerprint).not.toBe(first.fingerprint);
+  expect(updated.text).toContain("review accepted");
+  expect(updated.text).not.toContain("Mobile side");
+  expect(groupTurnSummary(input).text).toBe(first.text);
+});
+
 it("lists board changes after the members and fingerprints them", () => {
   const change = (topicId: string, updatedAt: string, title: string, editorTitle: string) => ({
     topicId,

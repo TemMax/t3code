@@ -118,6 +118,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   pinOrderKey: "null",
   pinScope: "keep",
   groupParentThreadId: "keep",
+  groupReviewSummary: "keep",
   groupOrderKey: "keep",
   groupLaunchedByThreadId: "keep",
   boardTopicCount: "keep",

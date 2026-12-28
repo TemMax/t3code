@@ -154,6 +154,7 @@ export interface ThreadLaunchInput {
   /** The thread whose group the new thread joins; the decider validates it. */
   readonly groupParentThreadId?: ThreadId;
   readonly groupReportNow?: boolean;
+  readonly groupReviewers?: ReadonlyArray<ModelSelection>;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The thread whose agent asked for this launch. */
@@ -1771,6 +1772,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { groupParentThreadId: input.groupParentThreadId }),
               ...(input.groupReportNow === true ? { groupReportNow: true } : {}),
+              ...(input.groupReviewers ? { groupReviewers: input.groupReviewers } : {}),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
