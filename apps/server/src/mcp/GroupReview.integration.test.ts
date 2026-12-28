@@ -94,7 +94,8 @@ it.live(
             assert.include(h.prompts(child)[0], current.headSha);
             if (clean) assert.include(h.prompts(child)[0], "lost on restart");
             // The reviewer starts from the patch, which stays out of the worker's own thread.
-            assert.include(h.prompts(child)[0], `<diff>\npatch of ${current.headSha}\n</diff>`);
+            const tag = `diff-${current.headSha}`;
+            assert.include(h.prompts(child)[0], `<${tag}>\npatch of ${current.headSha}\n</${tag}>`);
             assert.equal(h.prompts(child)[0]!.includes(`git diff ${initial.headSha}`), clean);
             assert.notInclude(
               JSON.stringify(yield* h.orchestrator.getThreadProjection(author)),
@@ -504,8 +505,15 @@ it.live("a lead whose context was replaced is told its review decisions again", 
 it.live("a commit pushed during the first review replaces its reviewer", () =>
   Effect.gen(function* () {
     let current = initial;
+    const startedFrom: Array<string | undefined> = [];
     const { layer, use } = yield* agentThreadsHarness(McpServer.McpServer, "group-review-push", {
-      reviewSource: { read: () => Effect.succeed(current) },
+      reviewSource: {
+        read: () => Effect.succeed(current),
+        diff: (_worker, _version, reviewed) => {
+          startedFrom.push(reviewed?.headSha);
+          return Effect.undefined;
+        },
+      },
     });
     yield* Effect.gen(function* () {
       const h = yield* use;
@@ -544,6 +552,8 @@ it.live("a commit pushed during the first review replaces its reviewer", () =>
       assert.equal(replaced?.status, "interrupted");
       const [fresh] = yield* h.runs(second.jobs[0]!.threadId);
       assert.notEqual(fresh?.status, "interrupted");
+      // Nobody finished the first commit, so the new reviewer gets the whole change.
+      assert.deepEqual(startedFrom, [undefined, undefined]);
     }).pipe(Effect.provide(layer));
   }),
 );

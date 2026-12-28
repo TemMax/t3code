@@ -1948,6 +1948,16 @@ function codexMcpServerNames(config: {
   };
 }
 
+// Codex plugins stay on: they can carry the user's hooks, which a reviewer keeps.
+const CODEX_REVIEWER_CONFIG = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  // Catalog models declaring multi_agent_version still get agent tools without this.
+  "agents.enabled": false,
+  "features.apps": false,
+  "features.connectors": false,
+};
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
@@ -2007,6 +2017,7 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(reviewer ? CODEX_REVIEWER_CONFIG : {}),
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
       ...(!input.backgroundCompaction
         ? {}
@@ -2907,6 +2918,31 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.orElseSucceed(() => false),
           ),
         );
+        /** Codex can only switch skills off, so a reviewer's allowed ones leave the rest to name. */
+        const withReviewerSkills = Effect.fnUntraced(function* (
+          session: McpProviderSession.McpProviderSessionConfig,
+          allowed: ReadonlyArray<string>,
+          cwd: string | null,
+        ) {
+          // Before remote plugins load, their skills are missing from the list.
+          yield* pluginSkillsReady;
+          const names = yield* readSkillNames(cwd, "");
+          const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+          return {
+            ...session,
+            // Without the list, no skill is safer than every skill.
+            ...(names.size === 0 ? { reviewer: { skills: [] } } : {}),
+            tools: {
+              ...tools,
+              disabledSkills: [
+                ...new Set([
+                  ...tools.disabledSkills,
+                  ...[...names].filter((name) => !allowed.includes(name)),
+                ]),
+              ],
+            },
+          };
+        });
         /** The session as Codex gets it. Only what builds a thread's config needs this one. */
         const readThreadMcpSession = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
@@ -2914,7 +2950,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           codexServers: CodexMcpServerNames,
         ) {
           if (threadId === null) return undefined;
-          const session = yield* mcpSessions.read(threadId);
+          const stored = yield* mcpSessions.read(threadId);
+          const session = stored?.reviewer?.skills.length
+            ? yield* withReviewerSkills(stored, stored.reviewer.skills, cwd ?? null)
+            : stored;
           // Codex merges our entry into its own of that name, and one with both a command and a URL
           // fails the thread. Without its config, any name could clash.
           const clashes = (name: string) =>

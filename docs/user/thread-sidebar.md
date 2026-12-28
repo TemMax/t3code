@@ -126,8 +126,8 @@ A reviewed pull request that gets a new commit, or a review only the lead can se
 lead at once. The lead can accept over a risk or an objection by giving its reason; that counts once CI passes.
 When the lead accepts work, that is recorded in T3 Code only: nothing is approved,
 merged or published on the host. Reviewers are told to only read, but work in the same project folder.
-With Claude and Codex they start without your skills and MCP servers, which keeps a review cheap. If
-reviews need a skill, name it when you ask the lead.
+With Claude and Codex they start without your skills and MCP servers, which keeps a review cheap; Codex
+plugins may still add their own servers. If reviews need a skill, name it when you ask the lead.
 
 A lead can remove a finished worker's worktree to free disk space and archive workers it no longer
 needs. The worker's branch and conversation stay; a worker you unarchive is back in its group, and

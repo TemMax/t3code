@@ -66,6 +66,7 @@ function readResult(workerThreadId: ThreadId, review: GroupReview | undefined, r
     report: reviewDetails(review, { full: true }).report,
     brief: review.brief,
     reviewers: review.reviewers,
+    ...(review.skills?.length ? { skills: review.skills } : {}),
     reviewThreadIds: review.jobs.map((job) => job.threadId),
     ...(reason ? { reason } : {}),
   };
@@ -295,7 +296,9 @@ const make = Effect.gen(function* () {
       const round = same ? review.round : nextReviewRound(review, version);
       if (!round) return yield* invalid("No autonomous review round available. Consult the lead.");
       const task = reviewPrompt(review, version, same ? review.previous : reviewHistory(review));
-      const diff = yield* source.diff(worker, version, same ? undefined : review.version);
+      // A commit replaced before every verdict was in still needs a review of the whole change.
+      const reviewed = !same && fullyReviewed(review) ? review.version : undefined;
+      const diff = yield* source.diff(worker, version, reviewed);
       const launch = Effect.gen(function* () {
         for (const [index, reviewer] of review.reviewers.entries()) {
           if (same && index < review.jobs.length) continue;

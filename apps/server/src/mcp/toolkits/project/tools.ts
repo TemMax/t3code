@@ -233,7 +233,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     wake: Schema.optional(OrchestratorMcpGroupWake),
     reviewers: OrchestratorMcpGroupReviewInput.fields.reviewers.annotate({
       description:
-        "Lead only. Independent review for this worker's PR. Message contains the task and criteria (max 8000 characters). Worker submits via t3_group_review.",
+        "Lead only. Independent review for this worker's PR. Message contains the task and criteria (max 8000 characters). Worker submits via t3_group_review. If they need skills, omit this and assign there.",
     }),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({

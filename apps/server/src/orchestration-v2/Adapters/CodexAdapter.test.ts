@@ -2049,9 +2049,33 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("starts a group reviewer without the user's servers, skills or T3 guidance", () =>
+  it.effect.each([
+    {
+      name: "no skill allowed",
+      allowed: [],
+      listed: ["alpha", "beta"],
+      skills: { include_instructions: false, config: [{ name: "off", enabled: false }] },
+    },
+    {
+      name: "one skill allowed",
+      allowed: ["alpha", "off"],
+      listed: ["alpha", "beta"],
+      skills: {
+        config: [
+          { name: "off", enabled: false },
+          { name: "beta", enabled: false },
+        ],
+      },
+    },
+    {
+      name: "one skill allowed but the list is unavailable",
+      allowed: ["alpha"],
+      listed: [],
+      skills: { include_instructions: false, config: [{ name: "off", enabled: false }] },
+    },
+  ])("starts a lean group reviewer: $name", ({ name, allowed, listed, skills }) =>
     Effect.gen(function* () {
-      const scenario = "reviewer";
+      const scenario = `reviewer-${name.replaceAll(" ", "-")}`;
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-reviewer"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -2060,7 +2084,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: false,
-        reviewer: { skills: [] },
+        reviewer: { skills: allowed },
+        tools: { servers: [], disabledSkills: ["off"], fingerprint: "reviewer" },
       });
       const { controller, thread } = yield* openCodexHarness({
         scenario,
@@ -2071,7 +2096,25 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                   config: { mcp_servers: { own: { command: "node" }, "t3-code": { url: "x" } } },
                   origins: {},
                 })
-              : fallback(),
+              : method === "skills/list"
+                ? Effect.succeed({
+                    data: [
+                      {
+                        cwd: "/",
+                        errors: [],
+                        skills: listed.map((skill) => ({
+                          name: skill,
+                          description: "",
+                          enabled: true,
+                          path: `/${skill}/SKILL.md`,
+                          scope: "user",
+                        })),
+                      },
+                    ],
+                  })
+                : method === "plugin/installed"
+                  ? Effect.succeed({ marketplaces: [], marketplaceLoadErrors: [] })
+                  : fallback(),
         },
       });
       yield* thread.turn("Review it");
@@ -2085,7 +2128,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.notProperty(config, "mcp_servers.t3-code.enabled");
       assert.isDefined(config["mcp_servers.t3-code"]);
       assert.notProperty(config, "mcp_servers.t3-code-direct");
-      assert.deepEqual(config.skills, { include_instructions: false, config: [] });
+      assert.equal(config["agents.enabled"], false);
+      assert.equal(config["features.multi_agent"], false);
+      assert.deepEqual(config.skills, skills);
       assert.deepEqual(Object.keys(paramsOf("turn/start").additionalContext ?? {}), [
         "t3_code_runtime",
       ]);

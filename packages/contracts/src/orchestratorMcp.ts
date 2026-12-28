@@ -195,6 +195,7 @@ export const OrchestratorMcpGroupReviewResult = Schema.Struct({
   reason: Schema.optional(TrimmedNonEmptyString),
   reviewThreadIds: Schema.optional(Schema.Array(ThreadId)),
   reviewers: Schema.optional(GroupReview.fields.reviewers),
+  skills: GroupReview.fields.skills,
   next: Schema.optional(TrimmedNonEmptyString),
 });
 
