@@ -2049,6 +2049,94 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    {
+      name: "no skill allowed",
+      allowed: [],
+      listed: ["alpha", "beta"],
+      skills: { include_instructions: false, config: [{ name: "off", enabled: false }] },
+    },
+    {
+      name: "one skill allowed",
+      allowed: ["alpha", "off"],
+      listed: ["alpha", "beta"],
+      skills: {
+        config: [
+          { name: "off", enabled: false },
+          { name: "beta", enabled: false },
+        ],
+      },
+    },
+    {
+      name: "one skill allowed but the list is unavailable",
+      allowed: ["alpha"],
+      listed: [],
+      skills: { include_instructions: false, config: [{ name: "off", enabled: false }] },
+    },
+  ])("starts a lean group reviewer: $name", ({ name, allowed, listed, skills }) =>
+    Effect.gen(function* () {
+      const scenario = `reviewer-${name.replaceAll(" ", "-")}`;
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-reviewer"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: false,
+        reviewer: { skills: allowed },
+        tools: { servers: [], disabledSkills: ["off"], fingerprint: "reviewer" },
+      });
+      const { controller, thread } = yield* openCodexHarness({
+        scenario,
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: { mcp_servers: { own: { command: "node" }, "t3-code": { url: "x" } } },
+                  origins: {},
+                })
+              : method === "skills/list"
+                ? Effect.succeed({
+                    data: [
+                      {
+                        cwd: "/",
+                        errors: [],
+                        skills: listed.map((skill) => ({
+                          name: skill,
+                          description: "",
+                          enabled: true,
+                          path: `/${skill}/SKILL.md`,
+                          scope: "user",
+                        })),
+                      },
+                    ],
+                  })
+                : method === "plugin/installed"
+                  ? Effect.succeed({ marketplaces: [], marketplaceLoadErrors: [] })
+                  : fallback(),
+        },
+      });
+      yield* thread.turn("Review it");
+      const paramsOf = (method: string) =>
+        controller.requests().find((request) => request.method === method)?.params as {
+          readonly config?: Record<string, unknown>;
+          readonly additionalContext?: Record<string, unknown>;
+        };
+      const config = paramsOf("thread/start").config ?? {};
+      assert.equal(config["mcp_servers.own.enabled"], false);
+      assert.notProperty(config, "mcp_servers.t3-code.enabled");
+      assert.isDefined(config["mcp_servers.t3-code"]);
+      assert.notProperty(config, "mcp_servers.t3-code-direct");
+      assert.equal(config["agents.enabled"], false);
+      assert.equal(config["features.multi_agent"], false);
+      assert.deepEqual(config.skills, skills);
+      assert.deepEqual(Object.keys(paramsOf("turn/start").additionalContext ?? {}), [
+        "t3_code_runtime",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("asks Codex to refresh MCP tools when a server says its list changed", () =>
     Effect.gen(function* () {
       const { controller } = yield* openCodexHarness({ scenario: "mcp-tool-list-changed" });

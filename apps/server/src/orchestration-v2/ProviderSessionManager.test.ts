@@ -348,6 +348,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly leanSession?: OrchestrationV2AppThread["leanSession"];
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -389,6 +390,7 @@ function makeThreadCreatedEvent(input: {
       lastVisitedAt: null,
       deletedAt: null,
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+      ...(input.leanSession === undefined ? {} : { leanSession: input.leanSession }),
     };
     return {
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
@@ -989,6 +991,7 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly leanSession?: OrchestrationV2AppThread["leanSession"];
   readonly settingsUnreadable?: boolean;
   readonly settingsReadsBeforeFailure?: number;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
@@ -1025,6 +1028,7 @@ function runBrowserAccessScenario(input: {
               projectId,
               ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.leanSession === undefined ? {} : { leanSession: input.leanSession }),
             }),
           ],
         });
@@ -3173,6 +3177,32 @@ it.effect.each(["missing", "file"] as const)(
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("gives a group reviewer no browser and none of the user's MCP servers", () =>
+  Effect.gen(function* () {
+    const scenario = {
+      enableAgentBrowserAccess: true,
+      projectOverride: true,
+      mcpServers: {
+        linear: {
+          enabled: true,
+          transport: { type: "http" as const, url: "https://example.com/mcp", headers: [] },
+        },
+      },
+    };
+    const worker = yield* runBrowserAccessScenario(scenario);
+    assert.lengthOf(worker?.tools?.servers ?? [], 1);
+    assert.isTrue(worker?.browserToolsAvailable);
+    assert.isUndefined(worker?.reviewer);
+    const reviewer = yield* runBrowserAccessScenario({
+      ...scenario,
+      leanSession: { level: "tools", skills: ["csv-rules"], reviewer: true },
+    });
+    assert.lengthOf(reviewer?.tools?.servers ?? [], 0);
+    assert.isFalse(reviewer?.browserToolsAvailable);
+    assert.deepEqual(reviewer?.reviewer, { skills: ["csv-rules"] });
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 withholds device tools while device support is off", () =>

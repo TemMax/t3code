@@ -117,6 +117,18 @@ wait for the others: its report reaches the lead at once. A worker still waiting
 started in the background counts as working. A lead whose next step depends on one worker can
 ask for that worker's report as soon as it stops.
 
+Ask a lead to have its workers' pull requests reviewed independently, and it picks one to three
+reviewer models. The worker sends its linked pull request to them, fixes what they find and may
+submit once more to fresh reviewers. The lead then gets one short report about that exact commit,
+and reads the changes itself only for a risk, a disagreement or when you ask. If CI fails after the
+first review, the worker is woken to look at it. While CI runs, the board shows the review as waiting.
+A reviewed pull request that gets a new commit, or a review only the lead can settle, reaches the
+lead at once. The lead can accept over a risk or an objection by giving its reason; that counts once CI passes.
+When the lead accepts work, that is recorded in T3 Code only: nothing is approved,
+merged or published on the host. Reviewers are told to only read, but work in the same project folder.
+With Claude and Codex they start without your skills and MCP servers, which keeps a review cheap; Codex
+plugins may still add their own servers. If reviews need a skill, name it when you ask the lead.
+
 A lead can remove a finished worker's worktree to free disk space and archive workers it no longer
 needs. The worker's branch and conversation stay; a worker you unarchive is back in its group, and
 its next turn recreates the worktree. A worktree with uncommitted changes or new files is kept.

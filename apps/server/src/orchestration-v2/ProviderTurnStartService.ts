@@ -539,12 +539,19 @@ export const layer: Layer.Layer<
     const deliveredGroupSummaries = yield* Ref.make(
       new Map<
         string,
-        { readonly fingerprint: string; readonly boardSeen: ReadonlyMap<string, string> }
+        {
+          readonly fingerprint: string;
+          readonly boardSeen: ReadonlyMap<string, string>;
+          readonly session: string;
+          /** Finished compactions when it was sent: one more can have dropped it. */
+          readonly compactions: number;
+          readonly memberLines: ReadonlyMap<ThreadId, string>;
+        }
       >(),
     );
 
     const loadGroupTurnSummary = Effect.fn("ProviderTurnStartService.loadGroupTurnSummary")(
-      function* (threadId: ThreadId) {
+      function* (threadId: ThreadId, session: string) {
         const self = yield* projectionStore.getThreadShell(threadId);
         if (self === null) return undefined;
         const leadId = self.groupParentThreadId ?? self.id;
@@ -582,7 +589,17 @@ export const layer: Layer.Layer<
             groupSummaryMember(worker, nowMs, questions.get(worker.id)),
           ),
         };
-        const delivered = (yield* Ref.get(deliveredGroupSummaries)).get(threadId);
+        let delivered = (yield* Ref.get(deliveredGroupSummaries)).get(threadId);
+        const reviewed = workers.some((worker) => worker.groupReviewSummary);
+        // A compaction can replace the prompt without changing the native session id.
+        const compactions = reviewed
+          ? (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+              turnItemTypes: ["compaction"],
+              turnItemStatuses: ["completed"],
+            })).turnItems.length
+          : 0;
+        if (reviewed && (delivered?.session !== session || delivered.compactions !== compactions))
+          delivered = undefined;
         const topics = yield* projectionStore.listBoardTopics(leadId);
         const changed = topics
           .filter((topic) => {
@@ -613,13 +630,22 @@ export const layer: Layer.Layer<
             }),
           ),
         );
-        const summary = groupTurnSummary({ ...members, boardChanges });
+        const summary = groupTurnSummary({
+          ...members,
+          boardChanges,
+          ...(delivered ? { previousMembers: delivered.memberLines } : {}),
+        });
         if (delivered?.fingerprint === summary.fingerprint) return undefined;
         return {
           text: summary.text,
           delivered: {
             // Once accepted, the listed changes are known, so an unchanged next turn matches this.
-            fingerprint: groupTurnSummary({ ...members, boardChanges: [] }).fingerprint,
+            fingerprint: boardChanges.length
+              ? groupTurnSummary({ ...members, boardChanges: [] }).fingerprint
+              : summary.fingerprint,
+            session,
+            compactions,
+            memberLines: summary.memberLines,
             // Changes past the listed few stay unseen, so a later turn lists them.
             boardSeen: new Map(
               topics.flatMap((topic) => {
@@ -3774,8 +3800,14 @@ export const layer: Layer.Layer<
           ],
         });
       });
-      const groupSummary = goalCommand ? undefined : yield* loadGroupTurnSummary(input.threadId);
-      // Unlike the group summary, a slash command never consumes notes: its text is sent alone.
+      const groupSummaryFor = (target: OrchestrationV2ProviderThread) =>
+        loadGroupTurnSummary(
+          input.threadId,
+          [target.id, target.nativeThreadRef?.nativeId, contextBoundary].join("\0"),
+        );
+      const groupSummary =
+        goalCommand || slashCommand ? undefined : yield* groupSummaryFor(runningProviderThread);
+      // A slash command's text is sent alone, so it consumes neither the summary nor the notes.
       const pendingNotes =
         goalCommand || slashCommand ? NO_PENDING_NOTES : yield* loadPendingNotes(input.threadId);
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
@@ -3787,10 +3819,11 @@ export const layer: Layer.Layer<
         budget,
         deliveredItemIds,
         retryHandoff,
+        groupSummary,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
-          const { providerThread: targetThread, retryHandoff } = deliveryTarget;
+          const { providerThread: targetThread, retryHandoff, groupSummary } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           // Delivery is what first stores a retry handoff; every other one is already stored.
           const unstoredHandoffIds = new Set(retryHandoffIds);
@@ -4139,6 +4172,8 @@ export const layer: Layer.Layer<
             budget: freshContext.budget,
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
+            groupSummary:
+              goalCommand || slashCommand ? undefined : yield* groupSummaryFor(recoveredThread),
           };
           yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
           return recoveredThread;

@@ -2988,6 +2988,9 @@ To wait for background work (not dev servers), call \`t3_background_wait\` befor
 `;
 
 // Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
+// Everything a group reviewer needs, so the other tools' long descriptions stay out of its context.
+const CLAUDE_REVIEWER_TOOLS = ["Bash", "Read"] as const;
+
 const CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS = `
 
 "Manually backgrounded by user" means T3 Code moved it to deliver a message, not the user.`;
@@ -3093,7 +3096,13 @@ export function makeClaudeQueryOptions(input: {
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
-  const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const presetTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const reviewer = input.leanSession?.reviewer === true;
+  // A read-only sandbox already brings a shorter list, without Bash.
+  const selectedTools =
+    reviewer && !isClaudeAgentSdkQueryToolList(presetTools)
+      ? [...CLAUDE_REVIEWER_TOOLS, ...(input.leanSession.skills.length === 0 ? [] : ["Skill"])]
+      : presetTools;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -3224,7 +3233,8 @@ export function makeClaudeQueryOptions(input: {
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+          // A reviewer's task names the one T3 tool it has.
+          (reviewer || input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,

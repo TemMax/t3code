@@ -11,6 +11,7 @@ import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.t
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as GroupReportReactor from "./orchestration-v2/GroupReportReactor.ts";
+import * as GroupReviewSource from "./orchestration-v2/GroupReviewSource.ts";
 import * as ThreadActivitySummaryService from "./orchestration-v2/ThreadActivitySummaryService.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -858,7 +859,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       const service = yield* GroupReportReactor.GroupReportReactor;
       yield* service.start();
     }),
-  ).pipe(Layer.provide(GroupReportReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(
+    Layer.provide(GroupReportReactor.layer),
+    Layer.provide(GroupReviewSource.layer),
+    Layer.provide(layerPullRequestService),
+    Layer.provide(GitVcsDriver.layer),
+    Layer.provide(ProjectionStoreV2.layer),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* ThreadActivitySummaryService.ThreadActivitySummaryService;

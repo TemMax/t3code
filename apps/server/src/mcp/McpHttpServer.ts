@@ -95,7 +95,9 @@ import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
-import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { OrchestratorToolkit, GroupReviewToolkit } from "./toolkits/orchestrator/tools.ts";
+import * as GroupReviewMcpService from "./GroupReviewMcpService.ts";
+import * as GroupReviewSource from "../orchestration-v2/GroupReviewSource.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
 import {
   PreviewSnapshotTool,
@@ -1415,6 +1417,10 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorHandlers.layer,
 ).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
+export const layerGroupReviewToolkit = servedToolkitRegistration(
+  GroupReviewToolkit,
+  OrchestratorHandlers.layerGroupReview,
+).pipe(Layer.provide(GroupReviewMcpService.layer), Layer.provide(OrchestratorMcpService.layer));
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 const layerTeamEditorToolkit = servedToolkitRegistration(
@@ -1516,7 +1522,9 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
-  layerOrchestratorToolkit,
+  Layer.merge(layerOrchestratorToolkit, layerGroupReviewToolkit).pipe(
+    Layer.provide(GroupReviewSource.layer),
+  ),
   layerThreadToolkit,
   layerWorkflowToolkit,
   layerTeamEditorToolkit,
@@ -1744,7 +1752,9 @@ const layerDeferredListing = McpServer.visibility(
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const caller = Option.getOrUndefined(scope)?.thread;
+      if (caller?.reviewer === true) return McpToolExposure.REVIEWER_TOOLS.has(target);
+      const providerSessionId = caller?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&

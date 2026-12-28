@@ -17,6 +17,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  type GroupReviewLaunch,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -72,8 +73,9 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type OrchestratorMcpGroupReviewInput,
 } from "@t3tools/contracts/orchestratorMcp";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -153,6 +155,15 @@ import {
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { groupWorkerReply } from "../orchestration-v2/GroupWorkerReply.ts";
+import {
+  reviewReport,
+  reviewForRun,
+  reviewReportKey,
+  reviewStatus,
+  stampReview,
+  worthRechecking,
+} from "../orchestration-v2/GroupReview.ts";
+import * as GroupReviewSource from "../orchestration-v2/GroupReviewSource.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -249,7 +260,14 @@ export interface OrchestratorMcpServiceShape {
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
+    /** A group review's launch, with exactly the reviewer its lead assigned. */
+    groupReview?: { readonly launch: GroupReviewLaunch; readonly modelSelection: ModelSelection },
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  /** Checks reviewers a group lead names, and fixes the model and options each will run with. */
+  readonly resolveReviewers: (
+    scope: McpInvocationScope,
+    reviewers: NonNullable<OrchestratorMcpGroupReviewInput["reviewers"]>,
+  ) => Effect.Effect<ReadonlyArray<ModelSelection>, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -621,6 +639,29 @@ function providerConstraints(
   }
   return constraints;
 }
+
+/** Refuses a reviewer that could not start later, when the worker has already done its work. */
+export const requireReviewerProvider = (
+  provider: ServerProvider | undefined,
+  instanceId: ProviderInstanceId,
+  enabledForProject: boolean,
+) => {
+  const constraints =
+    provider === undefined
+      ? ["It is not registered."]
+      : [
+          ...providerConstraints(provider, true),
+          ...(enabledForProject ? [] : ["It is not enabled for this project."]),
+        ];
+  return constraints.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "provider_unavailable",
+          message: `Provider ${instanceId} cannot review: ${constraints.join(" ")}`,
+        }),
+      );
+};
 
 /** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
 function knownOptions(
@@ -1822,6 +1863,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const reviewSource = yield* Effect.serviceOption(GroupReviewSource.GroupReviewSource);
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -2429,6 +2471,33 @@ const make = Effect.gen(function* () {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
+  });
+
+  const resolveReviewers = Effect.fnUntraced(function* (
+    parent: Parameters<typeof resolveTarget>[0]["parent"],
+    reviewers: NonNullable<OrchestratorMcpGroupReviewInput["reviewers"]>,
+  ) {
+    const providers = yield* loadProviders;
+    const cwd = yield* parentWorkspaceCwd(parent);
+    return yield* Effect.forEach(reviewers, (target) =>
+      Effect.gen(function* () {
+        const { modelSelection } = yield* resolveTargetRechecking({
+          parent,
+          target,
+          providers,
+          cwd,
+        });
+        yield* requireReviewerProvider(
+          providers.find(({ instanceId }) => instanceId === modelSelection.instanceId),
+          modelSelection.instanceId,
+          yield* threadManagement.isProviderInstanceEnabledForProject({
+            projectId: parent.thread.projectId,
+            instanceId: modelSelection.instanceId,
+          }),
+        );
+        return modelSelection;
+      }),
+    );
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -3619,15 +3688,15 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (from, input, review) {
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
           ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          : PeerForwarding.remoteTarget(from, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
-        yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* requireCapability(from);
+        const scope = yield* requireThreadScope(from, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3638,7 +3707,7 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const { scope, parent } = yield* loadThreadCaller(from, "delegate_task");
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3669,9 +3738,11 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const delegation = isRetryOfAcceptedDelegation
-        ? undefined
-        : AgentTeams.teamDelegation(parent.thread, parentRun, input.role);
+      // The lead picked a group's reviewers, so no team role replaces them.
+      const delegation =
+        isRetryOfAcceptedDelegation || review !== undefined
+          ? undefined
+          : AgentTeams.teamDelegation(parent.thread, parentRun, input.role);
       if (delegation?.type === "refused") {
         return yield* failure("invalid_request", delegation.reason);
       }
@@ -3696,8 +3767,9 @@ const make = Effect.gen(function* () {
         skipAgentModeRefusal: isRetryOfAcceptedDelegation || member !== undefined,
       });
       // Exactly what the user saved, so an option left out stays at the provider's default.
+      const fixedSelection = review?.modelSelection ?? member?.modelSelection;
       const target =
-        member === undefined ? resolved : { ...resolved, modelSelection: member.modelSelection };
+        fixedSelection === undefined ? resolved : { ...resolved, modelSelection: fixedSelection };
       const requestedMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3824,6 +3896,7 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: taskPrompt(input),
               role: input.role ?? "general",
+              ...(review ? { groupReview: review.launch } : {}),
               ...(input.teamStep === undefined ? {} : { teamStep: input.teamStep }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
@@ -3880,6 +3953,12 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
+    resolveReviewers: Effect.fn("OrchestratorMcpService.resolveReviewers")(
+      function* (callerScope, reviewers) {
+        const { parent } = yield* loadThreadCaller(callerScope, "t3_group_review");
+        return yield* resolveReviewers(parent, reviewers);
+      },
+    ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true);
@@ -4117,6 +4196,21 @@ const make = Effect.gen(function* () {
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
         yield* assertCanStartThreads(parent.thread);
+        if (
+          input.threads.some(
+            (t) =>
+              t.reviewers &&
+              (parent.thread.groupParentThreadId ||
+                !scope.capabilities.has("pull-requests") ||
+                !t.prompt?.trim() ||
+                t.prompt.length > 8000),
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "Assign reviewers from a group lead with PR tools and a task of at most 8000 characters.",
+          );
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -4177,6 +4271,10 @@ const make = Effect.gen(function* () {
                 request.interactionMode,
               );
               yield* assertTargetEnabledForProject(parent, commandId, target);
+              const groupReviewers =
+                request.reviewers && !isRetryOfAcceptedCreation
+                  ? yield* resolveReviewers(parent, request.reviewers)
+                  : undefined;
               const title = threadTitle({
                 parentTitle: parent.thread.title,
                 prompt: request.prompt,
@@ -4213,6 +4311,7 @@ const make = Effect.gen(function* () {
                   worktreePath: parent.thread.worktreePath,
                   groupParentThreadId: scope.thread.threadId,
                   ...(request.wake === "now" ? { groupReportNow: true } : {}),
+                  ...(groupReviewers === undefined ? {} : { groupReviewers }),
                   ...(parent.thread.toolOverrides === undefined
                     ? {}
                     : { toolOverrides: parent.thread.toolOverrides }),
@@ -4910,15 +5009,66 @@ const make = Effect.gen(function* () {
           : undefined;
       const reply =
         workerRun === undefined
-          ? undefined
-          : groupWorkerReply(
-              (yield* threadManagement
-                .getThreadRecords(input.threadId, ["messages"], {
-                  messageRoles: ["assistant"],
-                  messageRunIds: [workerRun.id],
-                })
-                .pipe(Effect.mapError(threadManagementFailure))).messages,
-            );
+          ? {}
+          : yield* threadManagement
+              .getThreadRecords(input.threadId, ["messages"], {
+                messageRoles: ["assistant"],
+                messageRunIds: [workerRun.id],
+              })
+              .pipe(
+                Effect.mapError(threadManagementFailure),
+                Effect.flatMap(
+                  Effect.fnUntraced(function* ({ thread, messages }) {
+                    let review = reviewForRun(thread.groupReview, workerRun.ordinal);
+                    if (
+                      !review ||
+                      !thread.groupParentThreadId ||
+                      thread.groupParentThreadId !== parent?.thread.id ||
+                      workerRun.status === "failed"
+                    )
+                      return { reply: groupWorkerReply(messages) };
+                    let unavailable: string | undefined;
+                    if (Option.isSome(reviewSource) && worthRechecking(review)) {
+                      const checked = yield* GroupReviewSource.recheckReview(
+                        reviewSource.value,
+                        thread,
+                        review,
+                      );
+                      unavailable = checked.unavailable;
+                      if (reviewStatus(checked.review) !== reviewStatus(review)) {
+                        const revision = `wait:${yield* random.uuidV4().pipe(Effect.orDie)}`;
+                        const updated = stampReview(
+                          review,
+                          { ...checked.review, revision },
+                          yield* DateTime.now,
+                        );
+                        yield* threadManagement
+                          .dispatch({
+                            type: "thread.group-review.update",
+                            commandId: CommandId.make(`group-review:${revision}`),
+                            threadId: thread.id,
+                            leadThreadId: thread.groupParentThreadId,
+                            expectedRevision: review.revision,
+                            review: updated,
+                          })
+                          .pipe(
+                            // Whoever changed the assignment meanwhile stored a newer state.
+                            Effect.catch(() => Effect.void),
+                          );
+                        review = updated;
+                      }
+                    }
+                    const report = reviewReport(
+                      review,
+                      reviewStatus(review) === "ready" ? undefined : groupWorkerReply(messages),
+                    );
+                    return {
+                      reply: unavailable === undefined ? report : `${report}\n${unavailable}`,
+                      reviewKey: reviewReportKey(thread.id, review, workerRun.id),
+                    };
+                  }),
+                ),
+              );
       // A question answered by message blocks the task only once a restart cancelled the run that
       // asked it, which can be a later run than the one this wait names.
       if (
@@ -4950,7 +5100,7 @@ const make = Effect.gen(function* () {
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
         timedOut: result.timedOut,
-        ...(reply === undefined ? {} : { reply }),
+        ...reply,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

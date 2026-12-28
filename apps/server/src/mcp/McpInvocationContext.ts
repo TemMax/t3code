@@ -35,6 +35,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** A group reviewer: it lists only the tools in `REVIEWER_TOOLS`. */
+  readonly reviewer?: boolean;
 }
 
 export interface McpClientCaller {
@@ -235,6 +237,10 @@ export const hiddenFromOutsideClients = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope === undefined || scope.thread !== undefined;
 };
+
+/** `hiddenFromOutsideClients`, and hidden from a delegated child. */
+export const hiddenOutsideMainThreads = (): boolean =>
+  hiddenFromOutsideClients() && hiddenFromSubagents();
 
 /** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
 export const hiddenWithoutBackgroundWait = (): boolean => {

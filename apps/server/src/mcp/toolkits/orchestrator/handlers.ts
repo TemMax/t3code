@@ -1,5 +1,9 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import { OrchestratorToolkit } from "./tools.ts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpGroupReviewInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorToolkit, GroupReviewToolkit } from "./tools.ts";
+import * as GroupReviewMcpService from "../../GroupReviewMcpService.ts";
 import * as Effect from "effect/Effect";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -323,4 +327,18 @@ const handlers = {
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
+const groupReview = Effect.fn("mcp.groupReview")(function* (
+  input: OrchestratorMcpGroupReviewInput,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const service = yield* GroupReviewMcpService.GroupReviewMcpService;
+  return yield* service.run(scope, input);
+});
+export const layerGroupReview = McpToolAccess.toLayer(GroupReviewToolkit, {
+  t3_group_review: McpToolAccess.either(
+    (input) => input.action === "read",
+    McpToolAccess.readsAsCaller(groupReview),
+    McpToolAccess.writesThreads((input) => [input.workerThreadId], groupReview),
+  ),
+});
 export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);

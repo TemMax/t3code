@@ -246,6 +246,14 @@ import {
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import { boardCardOf } from "./BoardCards.ts";
 import {
+  finishReviewJob,
+  refusedReview,
+  reviewOutputSchema,
+  stampReview,
+  startReviewJob,
+  syncedReview,
+} from "./GroupReview.ts";
+import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
   releasedGuestAttachmentIds,
@@ -983,12 +991,15 @@ const threadInGroup = (
   groupParentThreadId: group.parentThreadId,
   groupOrderKey: group.orderKey,
   groupLaunchedByThreadId: group.launchedByThreadId,
-  ...(thread.groupParentThreadId === group.parentThreadId ? {} : withLeadQuestionClosed(thread)),
+  ...(thread.groupParentThreadId === group.parentThreadId
+    ? {}
+    : { ...withLeadQuestionClosed(thread), groupReview: undefined }),
 });
 
 const threadOutsideGroup = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread => ({
   ...thread,
   groupParentThreadId: null,
+  groupReview: undefined,
   groupOrderKey: null,
   groupLaunchedByThreadId: null,
   ...(thread.groupReportNow === true ? { groupReportNow: false } : {}),
@@ -1147,6 +1158,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.note.submit":
     case "thread.notes.deliver":
     case "thread.lead-question.discard":
+    case "thread.group-review.update":
       return command.threadId;
     case "delegated_task.request":
     case "delegated_task.remote.request":
@@ -5843,6 +5855,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     if (command.groupParentThreadId !== undefined) {
       const resolved = yield* resolveGroupParent(command.groupParentThreadId, command.threadId);
+      const brief = command.initialMessage?.text.trim();
+      if (
+        command.groupReviewers &&
+        (!brief ||
+          brief.length > 8000 ||
+          Result.isFailure(resolved) ||
+          resolved.success.parent.id !== command.groupParentThreadId)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "Only a group lead can assign reviewers. Include a task of at most 8000 characters.",
+        });
+      }
       if (Result.isSuccess(resolved)) {
         const siblings = yield* groupMemberThreads(resolved.success.parent.id);
         yield* emitGroupAttached(
@@ -5855,6 +5882,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               launchedByThreadId: resolved.success.launchedByThreadId,
             }),
             ...(command.groupReportNow === true ? { groupReportNow: true } : {}),
+            ...(command.groupReviewers && brief
+              ? {
+                  groupReview: stampReview(
+                    undefined,
+                    {
+                      id: thread.id,
+                      revision: thread.id,
+                      reviewers: command.groupReviewers,
+                      brief,
+                      round: 0,
+                      jobs: [],
+                    },
+                    now,
+                  ),
+                }
+              : {}),
           },
           now,
         );
@@ -7830,6 +7873,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             pullRequests,
+            ...(command.type === "thread.pull-request.unlink" &&
+            thread.groupReview?.version &&
+            threadPullRequestKeysEqual(thread.groupReview.version, key)
+              ? {
+                  groupReview: stampReview(
+                    thread.groupReview,
+                    {
+                      ...(refusedReview(thread.groupReview, { reason: "unlinked" }) ??
+                        thread.groupReview),
+                      revision: command.commandId,
+                    },
+                    now,
+                  ),
+                }
+              : {}),
             linkedPullRequest:
               thread.linkedPullRequest &&
               pullRequests.some(
@@ -8113,6 +8171,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
       if (link === undefined) return;
+      const review = thread.groupReview;
+      if (
+        command.type === "thread.pull-request-link.sync" &&
+        review?.version &&
+        link.snapshot &&
+        threadPullRequestKeysEqual(review.version, link)
+      ) {
+        const synced = syncedReview(review, link.snapshot);
+        if (synced !== review) {
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "thread.pull-request-synced",
+            threadId: thread.id,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...updatedThread,
+              groupReview: stampReview(review, { ...synced, revision: command.commandId }, now),
+            },
+          });
+          return;
+        }
+      }
       yield* emit(
         events,
         command,
@@ -13431,6 +13514,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.groupReview === undefined
+          ? {}
+          : {
+              leanSession: {
+                level: "tools" as const,
+                skills: parentProjection.thread.groupReview?.skills ?? [],
+                reviewer: true as const,
+              },
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -13554,8 +13646,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: childThreadId,
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
-        text: command.task,
+        text:
+          command.groupReview?.diff === undefined
+            ? command.task
+            : `${command.task}\n${command.groupReview.diff}`,
         attachments: [],
+        ...(command.groupReview === undefined
+          ? {}
+          : { outputSchema: reviewOutputSchema(command.groupReview.version) }),
         modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined
@@ -13571,6 +13669,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Delegated child thread ${childThreadId} did not create a run.`,
+        });
+      }
+      if (command.groupReview) {
+        const thread = parentProjection.thread;
+        const groupReview = startReviewJob(
+          thread.groupReview,
+          command.groupReview,
+          command.modelSelection,
+          taskNodeId,
+          childThreadId,
+          childRun.id,
+        );
+        const version = command.groupReview.version;
+        if (
+          !groupReview ||
+          !thread.groupParentThreadId ||
+          command.role !== "review" ||
+          !threadPullRequestsOf(thread).some(
+            (link) =>
+              link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, version),
+          )
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "The assignment changed or this review round is not available. Read the group review again.",
+          });
+        }
+        yield* emitEvent({
+          type: "thread.metadata-updated",
+          threadId: thread.id,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...thread, groupReview: stampReview(thread.groupReview, groupReview, now) },
         });
       }
       const spawnTransferId = yield* mapDispatchError(command)(
@@ -20211,7 +20344,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         consumedAt: now,
       };
 
+      const review = parentProjection.thread.groupReview;
+      // The reviewer can end in a later run than the one asked for the result, which keeps it.
+      const reviewRuns = review?.jobs.some((job) => job.taskId === task.id)
+        ? (yield* projectionStore.getThreadRecords(childThreadId, ["runs"])).runs
+        : [];
+      const groupReview = finishReviewJob(
+        review,
+        task.id,
+        childThreadId,
+        terminalStatus === "completed",
+        reviewRuns.findLast((run) => run.output !== undefined)?.output?.value,
+      );
       const completionEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> = [
+        ...(groupReview
+          ? [
+              {
+                type: "thread.metadata-updated" as const,
+                threadId: parentThreadId,
+                providerInstanceId: parentProjection.thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...parentProjection.thread,
+                  groupReview: stampReview(review, groupReview, now),
+                },
+              },
+            ]
+          : []),
         {
           type: "subagent.updated",
           threadId: parentThreadId,
@@ -20863,6 +21022,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.visit":
         yield* dispatchThreadVisit(command, events);
         break;
+      case "thread.group-review.update": {
+        const { thread, runs } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"], { latestRunLimit: 1 })
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        if (
+          thread.groupParentThreadId !== command.leadThreadId ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null ||
+          (thread.groupReview?.revision ?? null) !== command.expectedRevision
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The worker or assignment changed. Read the group review again.",
+          });
+        }
+        const latest = runs[0];
+        const review = command.review;
+        const groupReview =
+          review === null
+            ? undefined
+            : {
+                ...review,
+                ...(review.id !== thread.groupReview?.id && latest
+                  ? { firstRunOrdinal: latest.ordinal + (isActiveRun(latest) ? 0 : 1) }
+                  : {}),
+                ...(review.decision && review.decision !== thread.groupReview?.decision
+                  ? { decidedThrough: latest?.ordinal ?? 0 }
+                  : {}),
+              };
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: thread.id,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...thread, groupReview },
+        });
+        break;
+      }
       case "thread.group.attach":
       case "thread.group.detach":
       case "thread.group.reorder":
@@ -23515,7 +23720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const workers = shells.filter((shell) => shell !== null).toSorted(compareGroupWorkers);
       const briefs = yield* projectionStore
-        .listFirstUserMessageTexts(workers.map((worker) => worker.id))
+        .listBoardBriefs(workers.map((worker) => worker.id))
         .pipe(
           Effect.mapError(
             (cause) => new OrchestratorProjectionError({ threadId: board.lead.id, cause }),

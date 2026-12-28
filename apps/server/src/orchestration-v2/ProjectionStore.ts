@@ -1,4 +1,5 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
+import { reviewSummary } from "./GroupReview.ts";
 import {
   type PlanId,
   type GuestShareId,
@@ -918,7 +919,11 @@ export interface ThreadWaitCall {
   /** The call ran to its end and stored a result; a call cut off with its turn did not. */
   readonly completed: boolean;
   /** What a completed call returned, when this server can read the stored result. */
-  readonly returned: { readonly runId: string | null; readonly timedOut: boolean } | null;
+  readonly returned: {
+    readonly runId: string | null;
+    readonly timedOut: boolean;
+    readonly reviewKey?: string;
+  } | null;
   readonly updatedAt: DateTime.Utc;
 }
 
@@ -1106,7 +1111,7 @@ export interface ProjectionStoreV2Shape {
     leadThreadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2BoardTopic>, ProjectionStoreV2Error>;
   /** The text of each thread's earliest user message; a thread without one is absent. */
-  readonly listFirstUserMessageTexts: (
+  readonly listBoardBriefs: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<ReadonlyMap<ThreadId, string>, ProjectionStoreV2Error>;
   /** Each member's open question to the user or to its lead; a member without one is absent. */
@@ -2304,6 +2309,7 @@ const ThreadWaitReturn = Schema.Struct({
   runId: Schema.NullOr(Schema.String),
   timedOut: Schema.Boolean,
   resultRun: Schema.optional(Schema.Struct({ runId: Schema.String })),
+  reviewKey: Schema.optional(Schema.String),
 });
 const decodeThreadWaitReturn = Schema.decodeUnknownOption(ThreadWaitReturn);
 const decodeThreadWaitReturnText = Schema.decodeUnknownOption(
@@ -2327,7 +2333,11 @@ const threadWaitReturn = (output: string | null): ThreadWaitCall["returned"] => 
   );
   if (found === undefined) return null;
   // The reply a wait carries is the result run's when there is one.
-  return { runId: found.resultRun?.runId ?? found.runId, timedOut: found.timedOut };
+  return {
+    runId: found.resultRun?.runId ?? found.runId,
+    timedOut: found.timedOut,
+    ...(found.reviewKey ? { reviewKey: found.reviewKey } : {}),
+  };
 };
 // A worker asks, writes a closing line and stops; later output means it went on without an answer.
 const QUESTION_STOP_WINDOW_SECONDS = 60;
@@ -2946,6 +2956,9 @@ export function threadShellFromProjection(
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     pinScope: projection.thread.pinScope ?? null,
     groupParentThreadId: projection.thread.groupParentThreadId ?? null,
+    ...(projection.thread.groupReview
+      ? { groupReviewSummary: reviewSummary(projection.thread.groupReview) }
+      : {}),
     groupOrderKey: projection.thread.groupOrderKey ?? null,
     groupLaunchedByThreadId: projection.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(projection.thread),
@@ -3249,6 +3262,9 @@ function shellFromState(input: {
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     pinScope: input.state.thread.pinScope ?? null,
     groupParentThreadId: input.state.thread.groupParentThreadId ?? null,
+    ...(input.state.thread.groupReview
+      ? { groupReviewSummary: reviewSummary(input.state.thread.groupReview) }
+      : {}),
     groupOrderKey: input.state.thread.groupOrderKey ?? null,
     groupLaunchedByThreadId: input.state.thread.groupLaunchedByThreadId ?? null,
     ...boardShellFields(input.state.thread),
@@ -15548,33 +15564,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
     );
 
-    const listFirstUserMessageTexts = Effect.fn("ProjectionStore.listFirstUserMessageTexts")(
-      function* (threadIds: ReadonlyArray<ThreadId>) {
-        if (threadIds.length === 0) return new Map<ThreadId, string>();
-        // A launch message can be 120000 characters and a card shows 600: cut it in SQL.
-        const rows = yield* sql<{ readonly thread_id: string; readonly text: string | null }>`
+    const listBoardBriefs = Effect.fn("ProjectionStore.listBoardBriefs")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      if (threadIds.length === 0) return new Map<ThreadId, string>();
+      // A launch message can be 120000 characters and a card shows 600: cut it in SQL.
+      const rows = yield* sql<{ readonly thread_id: string; readonly text: string | null }>`
           SELECT
             thread.thread_id AS thread_id,
-            substr(json_extract(message.payload_json, '$.text'), 1, 2000) AS text
-          FROM orchestration_v2_projection_threads AS thread
-          CROSS JOIN orchestration_v2_projection_messages AS message
-          WHERE thread.thread_id IN ${sql.in(threadIds)}
-            AND message.message_id = (
-              SELECT first.message_id
+            substr(coalesce(json_extract(thread.payload_json, '$.groupReview.brief'), (
+              SELECT json_extract(first.payload_json, '$.text')
               FROM orchestration_v2_projection_messages AS first
               WHERE first.thread_id = thread.thread_id AND first.role = 'user'
               ORDER BY first.created_at, first.message_id
               LIMIT 1
-            )
+            )), 1, 2000) AS text
+          FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id IN ${sql.in(threadIds)}
         `;
-        return new Map(
-          rows.flatMap((row) =>
-            row.text === null ? [] : [[ThreadId.make(row.thread_id), row.text] as const],
-          ),
-        );
-      },
-      Effect.mapError(shellSnapshotReadError),
-    );
+      return new Map(
+        rows.flatMap((row) =>
+          row.text === null ? [] : [[ThreadId.make(row.thread_id), row.text] as const],
+        ),
+      );
+    }, Effect.mapError(shellSnapshotReadError));
 
     const listGroupQuestions = Effect.fn("ProjectionStore.listGroupQuestions")(function* (
       leadThreadId: ThreadId,
@@ -15891,7 +15904,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadShell: readOnReader(getThreadShell),
       listGroupMemberThreadIds: readOnReader(listGroupMemberThreadIds),
       listBoardTopics: readOnReader(listBoardTopics),
-      listFirstUserMessageTexts: readOnReader(listFirstUserMessageTexts),
+      listBoardBriefs: readOnReader(listBoardBriefs),
       listGroupQuestions: readOnReader(listGroupQuestions),
       listThreadWaitCalls: readOnReader(listThreadWaitCalls),
       listPendingThreadNotes: readOnReader(listPendingThreadNotes),

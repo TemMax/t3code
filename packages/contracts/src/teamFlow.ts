@@ -565,6 +565,8 @@ export const isTextOnlyTeamFlowAgent = (agent: Pick<TeamFlowAgent, "execution"> 
 export const ThreadLeanSession = Schema.Struct({
   level: TeamFlowAgentLean,
   skills: Schema.Array(Schema.String),
+  /** A group reviewer: it reads code, runs commands and hands in one result, nothing else. */
+  reviewer: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ThreadLeanSession = typeof ThreadLeanSession.Type;
 

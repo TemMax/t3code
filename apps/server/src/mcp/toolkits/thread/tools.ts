@@ -15,6 +15,7 @@ import {
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2BoardTopic,
+  OrchestrationV2BoardCard,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -98,12 +99,24 @@ const ThreadBoardTool = Tool.make("t3_thread_board", {
     "Read or write your group's board: one topic per title, current state not a log. Only a topic's author edits or removes it; the lead may remove or claim a topic whose author left.",
   parameters: Schema.Struct({
     action: Schema.Literals(["read", "write", "remove", "claim"]),
+    summary: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "For read: worker cards with PR review state and questions, and topics without their text.",
+      }),
+    ),
     title: Schema.optional(OrchestrationV2BoardTopic.fields.title),
     text: Schema.optional(OrchestrationV2BoardTopic.fields.text),
     topicId: Schema.optional(OrchestrationV2BoardTopic.fields.id),
   }),
   success: Schema.Union([
-    Schema.Struct({ leadThreadId: ThreadId, topics: Schema.Array(boardTopic) }),
+    Schema.Struct({
+      leadThreadId: ThreadId,
+      topics: Schema.Array(
+        Schema.Struct({ ...boardTopic.fields, text: Schema.optional(boardTopic.fields.text) }),
+      ),
+      cards: Schema.optional(Schema.Array(OrchestrationV2BoardCard)),
+    }),
     boardTopic,
     Schema.Struct({ removed: Schema.Literal(true) }),
   ]),

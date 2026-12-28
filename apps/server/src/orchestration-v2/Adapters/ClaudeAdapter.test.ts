@@ -740,6 +740,28 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.deepEqual(withDisallowed.disallowedTools, ["Agent", "Bash"]);
   });
 
+  it("gives a group reviewer only what a review needs", () => {
+    const optionsFor = (skills: ReadonlyArray<string>, reviewer = true) =>
+      ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-reviewer",
+        resume: false,
+        cwd: "/workspace",
+        mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+        leanSession: { level: "tools", skills, ...(reviewer ? { reviewer } : {}) },
+      });
+    const prompt = (options: ReturnType<typeof optionsFor>) =>
+      JSON.stringify(options.systemPrompt ?? "");
+    const options = optionsFor([]);
+    assert.deepEqual(options.tools, ["Bash", "Read"]);
+    assert.notProperty(options, "settingSources");
+    assert.notInclude(prompt(options), "T3 Code orchestration");
+    assert.deepEqual(optionsFor(["review"]).tools, ["Bash", "Read", "Skill"]);
+    const agent = optionsFor([], false);
+    assert.deepEqual(agent.tools, { type: "preset", preset: "claude_code" });
+    assert.include(prompt(agent), "T3 Code orchestration");
+  });
+
   it("keeps user settings out of a project-level lean session", () => {
     const options = leanOptionsFor({ leanSession: { level: "project", skills: ["review"] } });
     assert.deepEqual(options.settingSources, ["project", "local"]);

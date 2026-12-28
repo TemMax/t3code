@@ -69,6 +69,7 @@ export function makeSubagentChildThread(input: {
     handoff: _handoff,
     group: _group,
     groupReportNow: _groupReportNow,
+    groupReview: _groupReview,
     boardTopicCount: _boardTopicCount,
     boardUpdatedAt: _boardUpdatedAt,
     boardViewedAt: _boardViewedAt,

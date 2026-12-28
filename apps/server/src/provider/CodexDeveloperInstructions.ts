@@ -15,6 +15,8 @@ export interface T3CodeToolAvailability {
   readonly device: boolean;
   readonly nativeSubagents?: boolean;
   readonly homeWidgets?: boolean;
+  /** A group reviewer gets no T3 tool but the one its task names, so no guidance on them. */
+  readonly reviewer?: boolean;
 }
 
 const normalizeAvailability = (
@@ -47,10 +49,13 @@ export function buildCodexAdditionalContext(
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
-      t3CodeOrchestrationSections(availability.nativeSubagents, {
-        themeRouting: true,
-        widgetRouting: availability.homeWidgets === true,
-      }).map((section, index) => [
+      (availability.reviewer === true
+        ? []
+        : t3CodeOrchestrationSections(availability.nativeSubagents, {
+            themeRouting: true,
+            widgetRouting: availability.homeWidgets === true,
+          })
+      ).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },
       ]),

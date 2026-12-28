@@ -1011,6 +1011,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
+    readonly reviewer?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1056,6 +1057,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               device: input.deviceToolsAvailable ?? false,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              reviewer: input.reviewer === true,
             },
           )
         : undefined;
@@ -1946,6 +1948,16 @@ function codexMcpServerNames(config: {
   };
 }
 
+// Codex plugins stay on: they can carry the user's hooks, which a reviewer keeps.
+const CODEX_REVIEWER_CONFIG = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  // Catalog models declaring multi_agent_version still get agent tools without this.
+  "agents.enabled": false,
+  "features.apps": false,
+  "features.connectors": false,
+};
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
@@ -1971,6 +1983,8 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const reviewer = mcpSession?.reviewer;
+  const hidesSkills = reviewer?.skills.length === 0;
   const mcpServerConfig: Record<string, Schema.Json> =
     t3Server === undefined
       ? {}
@@ -1984,21 +1998,26 @@ function codexThreadRuntimeParams(input: {
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
           // keeps polling it. A second, direct-only registration makes it a plain tool call.
-          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-            ...t3Server,
-            http_headers: {
-              ...t3Server.http_headers,
-              [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
-            },
-            enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-            omit_tools_from: ["code_mode", "deferred"],
-          },
+          ...(reviewer
+            ? {}
+            : {
+                [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                  ...t3Server,
+                  http_headers: {
+                    ...t3Server.http_headers,
+                    [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                  },
+                  enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                  omit_tools_from: ["code_mode", "deferred"],
+                },
+              }),
         };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(reviewer ? CODEX_REVIEWER_CONFIG : {}),
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
       ...(!input.backgroundCompaction
         ? {}
@@ -2041,7 +2060,8 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (tools.disabledAgentMcpServers ?? [])
+        // A reviewer starts none of the user's own servers.
+        (reviewer ? (input.mcpServerNames?.all ?? []) : (tools.disabledAgentMcpServers ?? []))
           .filter(
             (name) =>
               (input.mcpServerNames?.all ?? []).includes(name) &&
@@ -2051,10 +2071,11 @@ function codexThreadRuntimeParams(input: {
       ),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
-      ...(tools.disabledSkills.length === 0
+      ...(tools.disabledSkills.length === 0 && !hidesSkills
         ? {}
         : {
             skills: {
+              ...(hidesSkills ? { include_instructions: false } : {}),
               config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
             },
           }),
@@ -2897,6 +2918,31 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.orElseSucceed(() => false),
           ),
         );
+        /** Codex can only switch skills off, so a reviewer's allowed ones leave the rest to name. */
+        const withReviewerSkills = Effect.fnUntraced(function* (
+          session: McpProviderSession.McpProviderSessionConfig,
+          allowed: ReadonlyArray<string>,
+          cwd: string | null,
+        ) {
+          // Before remote plugins load, their skills are missing from the list.
+          yield* pluginSkillsReady;
+          const names = yield* readSkillNames(cwd, "");
+          const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+          return {
+            ...session,
+            // Without the list, no skill is safer than every skill.
+            ...(names.size === 0 ? { reviewer: { skills: [] } } : {}),
+            tools: {
+              ...tools,
+              disabledSkills: [
+                ...new Set([
+                  ...tools.disabledSkills,
+                  ...[...names].filter((name) => !allowed.includes(name)),
+                ]),
+              ],
+            },
+          };
+        });
         /** The session as Codex gets it. Only what builds a thread's config needs this one. */
         const readThreadMcpSession = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
@@ -2904,7 +2950,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           codexServers: CodexMcpServerNames,
         ) {
           if (threadId === null) return undefined;
-          const session = yield* mcpSessions.read(threadId);
+          const stored = yield* mcpSessions.read(threadId);
+          const session = stored?.reviewer?.skills.length
+            ? yield* withReviewerSkills(stored, stored.reviewer.skills, cwd ?? null)
+            : stored;
           // Codex merges our entry into its own of that name, and one with both a command and a URL
           // fails the thread. Without its config, any name could clash.
           const clashes = (name: string) =>
@@ -9545,6 +9594,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,
               ),
+              reviewer: mcpSession?.reviewer !== undefined,
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

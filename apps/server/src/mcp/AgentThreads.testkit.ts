@@ -40,6 +40,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as GroupReportReactor from "../orchestration-v2/GroupReportReactor.ts";
+import * as GroupReviewSource from "../orchestration-v2/GroupReviewSource.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -204,6 +205,7 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     /** Models the provider offers besides `modelSelection`. */
     readonly models?: ServerProvider["models"];
+    readonly reviewSource?: Partial<GroupReviewSource.GroupReviewSource["Service"]>;
   } = {},
 ) {
   const cwd = yield* checkpointWorkspace(name);
@@ -285,8 +287,16 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
   const layer = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
+    McpHttpServer.layerGroupReviewToolkit,
     GroupReportReactor.layer,
   ).pipe(
+    Layer.provide(
+      Layer.succeed(GroupReviewSource.GroupReviewSource, {
+        read: () => Effect.die("Unexpected group review"),
+        diff: () => Effect.undefined,
+        ...options.reviewSource,
+      }),
+    ),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(layerSupport),
   );
@@ -421,7 +431,11 @@ export const agentThreadsHarness = Effect.fn("agentThreadsHarness")(function* (
             providerInstanceId: instanceId,
           },
           client: undefined,
-          capabilities: new Set(["orchestration"] as const),
+          capabilities: new Set(
+            options.reviewSource
+              ? (["orchestration", "pull-requests"] as const)
+              : (["orchestration"] as const),
+          ),
           issuedAt: 1,
         }),
         Effect.provideService(McpSchema.McpServerClient, client),

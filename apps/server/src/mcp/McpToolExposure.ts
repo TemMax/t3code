@@ -20,6 +20,9 @@ const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "t3_submit_output",
 ]);
 
+/** All a group reviewer lists: it reads code with its own tools and hands in one result. */
+export const REVIEWER_TOOLS: ReadonlySet<string> = new Set(["t3_submit_output"]);
+
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;

@@ -30,6 +30,7 @@ import * as ThreadImportService from "../../../orchestration-v2/ThreadImportServ
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -355,6 +356,21 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (
+        input.reviewers &&
+        (!caller ||
+          caller.groupParentThreadId ||
+          !scope.capabilities.has("pull-requests") ||
+          !input.message?.trim() ||
+          input.message.length > 8000 ||
+          input.reviewPullRequest)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Assign reviewers from a group lead with PR tools and a task of at most 8000 characters.",
+        });
+      }
       if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -523,11 +539,16 @@ const launchesThread = McpToolAccess.startsThreads(
                 (settings) => resolveProjectSettings(settings, projectId, project).settings,
               ),
             );
-      let validatedModelSelection = input.modelSelection;
-      if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
+      const validateModelSelection = Effect.fnUntraced(function* (
+        requestedSelection: ModelSelection,
+        reviewer: boolean,
+      ) {
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const enabledForProject =
+          !reviewer ||
+          (yield* threads.isProviderInstanceEnabledForProject({ projectId, instanceId }));
         // The thread runs in this folder, whose own provider config can add models and options.
         const cwd =
           workspaceStrategy?.type === "existing_worktree"
@@ -549,6 +570,13 @@ const launchesThread = McpToolAccess.startsThreads(
                 ? caller.modelSelection.options
                 : undefined,
           });
+          if (reviewer) {
+            yield* OrchestrationMcp.requireReviewerProvider(
+              provider,
+              instanceId,
+              enabledForProject,
+            );
+          }
           if (provider === undefined) return requestedSelection;
           const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
             provider,
@@ -559,10 +587,10 @@ const launchesThread = McpToolAccess.startsThreads(
             yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
           }
           // A task delegated over a link takes this environment's saved options, as a local one does.
+          // So does a reviewer, which is delegated later with exactly the options fixed here.
           const savedOptions =
             requestedSelection.options === undefined &&
-            linkOrigin !== undefined &&
-            input.delegatedFrom !== undefined &&
+            (reviewer || (linkOrigin !== undefined && input.delegatedFrom !== undefined)) &&
             projectSettings !== undefined
               ? OrchestrationMcp.savedModelOptions(projectSettings, provider, model)
               : undefined;
@@ -578,7 +606,7 @@ const launchesThread = McpToolAccess.startsThreads(
             : { ...requestedSelection, options };
         });
         const checked = validateSelection(yield* registry.getProviders);
-        validatedModelSelection = yield* cwd === undefined
+        return yield* cwd === undefined
           ? checked
           : checked.pipe(
               Effect.catchIf(
@@ -593,7 +621,22 @@ const launchesThread = McpToolAccess.startsThreads(
                   ),
               ),
             );
-      }
+      });
+      const validatedModelSelection =
+        replaying || input.modelSelection === undefined
+          ? input.modelSelection
+          : yield* validateModelSelection(input.modelSelection, false);
+      const groupReviewers =
+        replaying || input.reviewers === undefined
+          ? undefined
+          : yield* Effect.forEach(
+              input.reviewers,
+              ({ providerInstanceId: instanceId, model, options }) =>
+                validateModelSelection(
+                  { instanceId, model, ...(options === undefined ? {} : { options }) },
+                  true,
+                ),
+            );
       // An outside caller that names no workspace follows the new-threads-in-a-worktree
       // default, as the composer does.
       const requestedStrategy =
@@ -707,6 +750,7 @@ const launchesThread = McpToolAccess.startsThreads(
         creationSource: "mcp",
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
         ...(caller === undefined ? {} : { groupParentThreadId: caller.id }),
+        ...(groupReviewers === undefined ? {} : { groupReviewers }),
         // `notifyOnCompletion` on the caller's own worker is its group report, sent at once.
         ...(input.wake === "now" ||
         (input.wake === undefined &&

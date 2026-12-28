@@ -197,6 +197,7 @@ const readBoard = Effect.fn("mcp.readBoard")(function* () {
     threads,
     caller,
     leadThreadId: board.leadThreadId,
+    cards: board.cards ?? [],
     topics: board.topics.map(
       ({
         id,
@@ -558,8 +559,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_board: McpToolAccess.either(
     (input) => input.action === "read",
-    McpToolAccess.readsAsCaller(() =>
-      readBoard().pipe(Effect.map(({ leadThreadId, topics }) => ({ leadThreadId, topics }))),
+    McpToolAccess.readsAsCaller((input) =>
+      readBoard().pipe(
+        Effect.map(({ leadThreadId, topics, cards }) =>
+          input.summary
+            ? { leadThreadId, topics: topics.map(({ text: _text, ...topic }) => topic), cards }
+            : { leadThreadId, topics },
+        ),
+      ),
     ),
     McpToolAccess.actsAsCaller((input) =>
       Effect.gen(function* () {

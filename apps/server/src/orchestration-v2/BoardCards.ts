@@ -16,6 +16,7 @@ export function boardCardStage(input: {
   readonly settled: boolean;
   readonly archived: boolean;
   readonly hasOpenPullRequest: boolean;
+  readonly reviewPending?: boolean;
   readonly waitsOnLeadOnly: boolean;
 }): OrchestrationV2BoardCardStage {
   if (input.settled || input.archived) return "done";
@@ -29,7 +30,7 @@ export function boardCardStage(input: {
     case "idle":
       return "in_progress";
     case "done":
-      return input.hasOpenPullRequest ? "in_progress" : "done";
+      return input.hasOpenPullRequest || input.reviewPending ? "in_progress" : "done";
   }
 }
 
@@ -86,12 +87,19 @@ export function boardCardOf(input: {
   return {
     threadId: shell.id,
     title: shell.title,
-    brief: boardCardBrief(input.firstUserMessageText),
+    brief: shell.groupReviewSummary
+      ? boardCardBrief(
+          [shell.groupReviewSummary.text, input.firstUserMessageText].filter(Boolean).join("\n"),
+        )
+      : boardCardBrief(input.firstUserMessageText),
     stage: boardCardStage({
       state,
       settled,
       archived,
       hasOpenPullRequest: pullRequests.some((pullRequest) => pullRequest.state === "open"),
+      reviewPending:
+        shell.groupReviewSummary !== undefined &&
+        !["accepted", "merged"].includes(shell.groupReviewSummary.status),
       // The lead answers it; a request to the user in the worker's own thread still needs them.
       waitsOnLeadOnly: question?.askedOf === "lead" && summaryState !== "needs input",
     }),

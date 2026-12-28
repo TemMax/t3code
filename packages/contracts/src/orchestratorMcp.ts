@@ -40,6 +40,8 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  GroupReview,
+  GroupReviewStatus,
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -159,6 +161,43 @@ export const OrchestratorMcpTarget = Schema.Struct({
   ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
+
+export const OrchestratorMcpGroupReviewInput = Schema.Struct({
+  action: Schema.Literals(["assign", "submit", "read", "dispute", "accept", "return", "disable"]),
+  workerThreadId: Schema.optional(ThreadId),
+  brief: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(8000))),
+  reviewers: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        providerInstanceId: ProviderInstanceId,
+        model: TrimmedNonEmptyString,
+        options: Schema.optional(OrchestratorMcpTargetOptions),
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  ),
+  skills: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).check(
+      Schema.isMaxLength(10),
+    ),
+  ),
+  url: Schema.optional(TrimmedNonEmptyString),
+  expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
+  reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1200))),
+});
+export type OrchestratorMcpGroupReviewInput = typeof OrchestratorMcpGroupReviewInput.Type;
+
+export const OrchestratorMcpGroupReviewResult = Schema.Struct({
+  status: Schema.Union([GroupReviewStatus, Schema.Literal("disabled")]),
+  workerThreadId: ThreadId,
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  report: Schema.optional(TrimmedNonEmptyString),
+  brief: Schema.optional(TrimmedNonEmptyString),
+  reason: Schema.optional(TrimmedNonEmptyString),
+  reviewThreadIds: Schema.optional(Schema.Array(ThreadId)),
+  reviewers: Schema.optional(GroupReview.fields.reviewers),
+  skills: GroupReview.fields.skills,
+  next: Schema.optional(TrimmedNonEmptyString),
+});
 
 export const OrchestratorMcpRuntimeMode = Schema.Union([Schema.Literal("inherit"), RuntimeMode]);
 export type OrchestratorMcpRuntimeMode = typeof OrchestratorMcpRuntimeMode.Type;
@@ -372,6 +411,7 @@ export const OrchestratorMcpGroupWake = Schema.Literals(["with_group", "now"]).a
 
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
+  reviewers: OrchestratorMcpGroupReviewInput.fields.reviewers,
   wake: Schema.optional(OrchestratorMcpGroupWake),
   title: Schema.optional(OrchestratorMcpTitle),
   target: Schema.optional(OrchestratorMcpTarget),
@@ -828,6 +868,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   output: Schema.optional(Schema.Json),
   /** For a lead waiting on its own group worker: the worker's final reply, in place of a group report. */
   reply: Schema.optional(Schema.String),
+  reviewKey: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadWaitResult = typeof OrchestratorMcpThreadWaitResult.Type;
 
